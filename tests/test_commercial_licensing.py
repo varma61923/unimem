@@ -124,5 +124,7 @@ def test_gateway_and_hub_enforce_commercial_license_when_enabled(tmp_path, monke
         license_id="lic-hub",
     )
     monkeypatch.setenv("HUB_LICENSE_KEY", hub_token)
-    hub_claims = licensing.enforce_hub_license(SimpleNamespace(sso_enabled=True, oidc_issuer="", connectors_enabled=False))
+    hub_claims = licensing.enforce_hub_license(
+        SimpleNamespace(sso_enabled=True, oidc_issuer="", connectors_enabled=False)
+    )
     assert hub_claims is not None and hub_claims["org_id"] == "hub-ent"

@@ -144,9 +144,8 @@ def sync(
     host, route = PROVIDERS[provider]
     if provider == "github":
         parts = resource.split("/")
-        if (
-            len(parts) != 2
-            or not all(re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", part) and part not in (".", "..") for part in parts)
+        if len(parts) != 2 or not all(
+            re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", part) and part not in (".", "..") for part in parts
         ):
             raise ValueError("GitHub provider resource must be owner/repo")
     elif provider in ("zendesk", "servicenow", "salesforce"):

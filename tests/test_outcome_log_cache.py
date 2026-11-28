@@ -176,7 +176,9 @@ def test_concurrent_readers_see_isolated_dicts_and_bounded_root_lru(tmp_path):
     log_path = holdout_io.holdout_log_path(root)
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     with open(log_path, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps({"lesson": "a", "occasion_id": "occ-z", "injected": True, "at": "2026-01-01T00:00:00Z"}) + "\n")
+        fh.write(
+            json.dumps({"lesson": "a", "occasion_id": "occ-z", "injected": True, "at": "2026-01-01T00:00:00Z"}) + "\n"
+        )
     rows, corrupt = holdout_io.read_log(root)
     assert corrupt == 0 and len(rows) == 1 and rows[0].at is not None and rows[0].at.utcoffset().total_seconds() == 0
 

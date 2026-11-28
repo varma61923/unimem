@@ -19,10 +19,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import inspect
 import ipaddress
 import json
 import logging
 import math
+from typing import Any
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from starlette.applications import Starlette
@@ -1629,6 +1631,51 @@ def build_mcp_server(config: HubConfig, session_factory: async_sessionmaker, rat
     return mcp
 
 
+def _is_compiled_http_handler(endpoint: Any) -> bool:
+    """Return True when `endpoint` is a Cython callable Starlette skips in `Route.__init__`."""
+    target = endpoint
+    while isinstance(target, functools.partial):
+        target = target.func
+    if inspect.isfunction(target) or inspect.ismethod(target):
+        return False
+    if type(target).__name__ == "cython_function_or_method":
+        return True
+    bound_func = getattr(target, "__func__", None)
+    return bound_func is not None and type(bound_func).__name__ == "cython_function_or_method"
+
+
+def _wrap_compiled_http_routes(app: Any) -> None:
+    """Ensure Cython-compiled `(request)` endpoints run through `request_response`.
+
+    Starlette's `Route.__init__` only checks `inspect.isfunction` / `inspect.ismethod`,
+    which are `False` for Cython's `cython_function_or_method` objects. Leaving `route.app`
+    bound directly to a `(request)` handler causes Starlette to invoke it as a raw ASGI
+    `(scope, receive, send)` callable.
+    """
+    from starlette.routing import Mount, Route, request_response
+
+    for route in getattr(app, "routes", ()):
+        if isinstance(route, Mount):
+            if route.app is not None and hasattr(route.app, "routes"):
+                _wrap_compiled_http_routes(route.app)
+            continue
+        if not isinstance(route, Route) or route.app is not route.endpoint:
+            continue
+        if not _is_compiled_http_handler(route.endpoint):
+            continue
+        target = route.endpoint
+        while isinstance(target, functools.partial):
+            target = target.func
+        code = getattr(target, "__code__", None)
+        if code is not None and bool(getattr(code, "co_flags", 0) & inspect.CO_COROUTINE):
+            if not inspect.iscoroutinefunction(route.endpoint):
+                with contextlib.suppress(AttributeError, TypeError):
+                    inspect.markcoroutinefunction(route.endpoint)
+        route.app = request_response(route.endpoint)
+        if route.methods is None:
+            route.methods = {"GET", "HEAD"}
+
+
 def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlette:
     enforce_hub_license(config)
     if config.ledger_signing_key:
@@ -1758,6 +1805,7 @@ def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlet
     )
     add_disclosure_route(inner_app, config)
     add_openapi_route(inner_app)
+    _wrap_compiled_http_routes(inner_app)
     inner_app.add_middleware(
         ApiKeyAuthMiddleware,
         session_factory=session_factory,

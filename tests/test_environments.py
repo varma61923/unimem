@@ -238,7 +238,14 @@ class TestHistory:
         )  # 13:00Z, after 12:00Z
         environments.promote(str(tmp_path), second.release_id, "dev", activate_at=later_with_offset)
         environments.promote(str(tmp_path), first.release_id, "dev", activate_at=naive_past)
-        assert environments.current(str(tmp_path), "dev", now=datetime.datetime(2025, 1, 1, 12, 30, 0)) == first.release_id
-        assert environments.current(str(tmp_path), "dev", now=datetime.datetime(2025, 1, 1, 13, 30, 0, tzinfo=datetime.timezone.utc)) == second.release_id
+        assert (
+            environments.current(str(tmp_path), "dev", now=datetime.datetime(2025, 1, 1, 12, 30, 0)) == first.release_id
+        )
+        assert (
+            environments.current(
+                str(tmp_path), "dev", now=datetime.datetime(2025, 1, 1, 13, 30, 0, tzinfo=datetime.timezone.utc)
+            )
+            == second.release_id
+        )
         future = environments.pending(str(tmp_path), "dev", now=datetime.datetime(2025, 1, 1, 12, 30, 0))
         assert [row["release_id"] for row in future] == [second.release_id]

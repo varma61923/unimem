@@ -246,8 +246,6 @@ def test_conflicting_and_duplicate_container_tag_headers_rejected_before_dispatc
     ):
         wait_until(lambda: server.connection_slots._value == 1)
         with connect(server) as client:
-            client.sendall(
-                b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" + extra + b"\r\n"
-            )
+            client.sendall(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" + extra + b"\r\n")
             assert b" 400 " in client.recv(4096).split(b"\r\n")[0]
         assert_health_available(server)
