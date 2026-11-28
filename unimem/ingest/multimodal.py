@@ -614,7 +614,10 @@ _MPEG_MODE_LABEL = {0: "stereo", 1: "joint stereo", 2: "dual channel", 3: "mono"
 def _mpeg_header_at(data: bytes, pos: int) -> dict | None:
     if pos + 4 > len(data):
         return None
-    b0, b1, b2, b3 = data[pos : pos + 4]
+    b0 = data[pos]
+    b1 = data[pos + 1]
+    b2 = data[pos + 2]
+    b3 = data[pos + 3]
     if b0 != 0xFF or (b1 & 0xE0) != 0xE0:
         return None
     ver = (b1 >> 3) & 0x03
