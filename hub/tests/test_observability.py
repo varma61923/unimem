@@ -121,6 +121,25 @@ class TestJsonLogFormatter:
     def test_request_id_absent_when_unset(self):
         assert "request_id" not in json.loads(observability.JsonLogFormatter().format(self._record()))
 
+    def test_exception_preserves_multiline_tail_while_redacting_secrets(self):
+        import sys
+
+        try:
+            raise RuntimeError("boom with sk-live-secret-token-1234567890abcdef " + ("x" * 320))
+        except RuntimeError:
+            record = logging.LogRecord(
+                name="test.logger",
+                level=logging.ERROR,
+                pathname="p",
+                lineno=1,
+                msg="failed",
+                args=(),
+                exc_info=sys.exc_info(),
+            )
+        out = json.loads(observability.JsonLogFormatter().format(record))
+        assert "RuntimeError: boom" in out["exception"]
+        assert "1234567890abcdef" not in out["exception"]
+
 
 class TestResolveRequestId:
     def test_accepts_a_reasonable_client_supplied_id(self):

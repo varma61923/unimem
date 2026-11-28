@@ -45,8 +45,9 @@ class JsonLogFormatter(logging.Formatter):
         request_id = current_request_id.get()
         if request_id:
             payload["request_id"] = request_id
+        exc_text: str | None = None
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            exc_text = self.formatException(record.exc_info)
         for key, value in record.__dict__.items():
             if key not in _STANDARD_LOGRECORD_ATTRS and not key.startswith("_"):
                 try:
@@ -54,9 +55,19 @@ class JsonLogFormatter(logging.Formatter):
                     payload[key] = value
                 except (TypeError, ValueError):
                     payload[key] = repr(value)
+        from unimem import memory_guard
         from unimem.telemetry import _safe_fields
 
-        return json.dumps(_safe_fields(payload), default=str)
+        safe_payload = _safe_fields(payload)
+        if exc_text is not None:
+            if len(exc_text) > 8192:
+                exc_text = "...\n" + exc_text[-8188:]
+            clean_exc, _ = memory_guard.sanitize_metadata(
+                exc_text,
+                pii=memory_guard.privacy_redaction_enabled(),
+            )
+            safe_payload["exception"] = clean_exc
+        return json.dumps(safe_payload, default=str)
 
 
 def configure_logging(level: str = "INFO") -> None:
