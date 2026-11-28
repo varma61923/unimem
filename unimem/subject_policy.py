@@ -221,7 +221,7 @@ def evaluate(
                 deadline = min(deadline, fp.moment(parent["expires_at"]))
             result["retention_deadline"] = min(result["retention_deadline"] or deadline, deadline)
     priority = {"allow": 0, "review": 1, "quarantine": 2, "deny": 3}
-    result["decision"] = max(["allow", *decisions], key=priority.__getitem__)
+    result["decision"] = max(["allow"] + decisions, key=priority.__getitem__)
     result["reasons"] = sorted(set(result["reasons"])) or ["enrolled-rule-packs-allow"]
     return result
 
