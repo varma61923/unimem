@@ -161,8 +161,12 @@ class RemoteMemoryClient:
 
     def _open_json(self, request: urllib.request.Request) -> dict[str, Any]:
         opener = urllib.request.build_opener(_NoRedirect())
-        with opener.open(request, timeout=self.timeout) as response:
-            raw = _read_bounded(response, self.max_response_bytes, self.timeout)
+        try:
+            with opener.open(request, timeout=self.timeout) as response:
+                raw = _read_bounded(response, self.max_response_bytes, self.timeout)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             raise ValueError("gateway response must be a JSON object")

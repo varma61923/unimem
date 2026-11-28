@@ -105,6 +105,8 @@ def test_thin_python_sdk_remote_calls_send_bearer_and_container_tag_and_block_re
             )
     finally:
         server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
     post_reflect = next(r for r in recorded if r[1] == "/v1/memory/reflect")
     assert post_reflect[2]["Authorization"] == "Bearer secret-token"

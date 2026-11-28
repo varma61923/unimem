@@ -142,6 +142,7 @@ def build_cython_extensions(
     if not modules:
         return []
     from Cython.Build import cythonize
+    from Cython.Compiler import Options as cython_options
     from setuptools import Distribution, Extension
 
     root = Path(root).resolve()
@@ -154,11 +155,12 @@ def build_cython_extensions(
         )
         for dotted, src in modules
     ]
+    cython_options.docstrings = False
     directives = {
         "language_level": "3",
         "binding": True,
         "embedsignature": True,
-        "docstrings": False,
+        "emit_code_comments": False,
         "always_allow_keywords": True,
         "annotation_typing": False,
     }
@@ -167,16 +169,18 @@ def build_cython_extensions(
         os.chdir(parent_dir)
         with tempfile.TemporaryDirectory(prefix="unimem-cython-") as tmp:
             tmp_path = Path(tmp)
+            workers = max(2, min(4, os.cpu_count() or 2))
             ext_modules = cythonize(
                 extensions,
                 compiler_directives=directives,
                 build_dir=str(tmp_path / "c"),
-                nthreads=max(2, os.cpu_count() or 2),
+                nthreads=workers,
                 quiet=True,
             )
             dist = Distribution({"name": "unimem-compiled", "ext_modules": ext_modules})
             cmd = dist.get_command_obj("build_ext")
             cmd.inplace = True
+            cmd.parallel = workers
             cmd.build_temp = str(tmp_path / "obj")
             cmd.build_lib = str(tmp_path / "lib")
             cmd.ensure_finalized()

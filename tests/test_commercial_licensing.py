@@ -5,11 +5,15 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
-from hub import licensing
-from unimem import capabilities, gateway
+pytest.importorskip("cryptography")
+pytest.importorskip("hub.licensing")
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat  # noqa: E402
+
+from hub import licensing  # noqa: E402
+from unimem import capabilities, gateway  # noqa: E402
 
 
 def _keypair() -> tuple[bytes, bytes]:

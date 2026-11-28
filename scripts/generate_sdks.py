@@ -72,7 +72,9 @@ def checked_jar(path: Path) -> Path:
                             output.write(chunk)
                     break
                 except urllib.error.HTTPError as exc:
-                    if exc.code not in (404, 408, 429, 500, 502, 503, 504) or attempt == len(urls) - 1:
+                    code = exc.code
+                    exc.close()
+                    if code not in (404, 408, 429, 500, 502, 503, 504) or attempt == len(urls) - 1:
                         raise
                 except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead):
                     if attempt == len(urls) - 1:
