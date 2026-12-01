@@ -1,0 +1,33 @@
+{
+  "id": "unimem",
+  "name": "UniMem Memory",
+  "description": "Self-learning memory: recalls what helped before, captures what happened, and measures by randomized holdout which memories actually improve outcomes.",
+  "version": "1.0.0",
+  "kind": "memory",
+  "categories": ["memory"],
+  "contracts": {"tools": ["memory_recall", "memory_store", "memory_feedback"]},
+  "toolMetadata": {
+    "memory_store": {"sideEffecting": true},
+    "memory_feedback": {"sideEffecting": true}
+  },
+  "skills": ["skills/unimem-memory"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "url": {"type": "string", "default": "http://127.0.0.1:8787", "description": "UniMem gateway URL (HTTPS unless loopback)."},
+      "token": {"type": "string", "description": "Gateway bearer token (memory/gateway.token for a local gateway)."},
+      "autoRecall": {"type": "boolean", "default": true},
+      "autoCapture": {"type": "boolean", "default": true},
+      "budget": {"type": "integer", "minimum": 50, "maximum": 4000, "default": 600},
+      "recallTimeoutMs": {"type": "integer", "minimum": 50, "maximum": 10000, "default": 1500},
+      "context": {"type": "array", "items": {"type": "string"}, "maxItems": 32, "description": "Extra scope labels applied to every call."}
+    }
+  },
+  "uiHints": {
+    "url": {"label": "Gateway URL", "placeholder": "http://127.0.0.1:8787"},
+    "token": {"label": "Gateway token", "sensitive": true},
+    "recallTimeoutMs": {"label": "Recall timeout (ms)", "advanced": true},
+    "context": {"label": "Scope labels", "advanced": true}
+  }
+}
