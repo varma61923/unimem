@@ -711,6 +711,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Pin an ephemeral license authority and issue a one-day test license
+        # Compiled Hub images refuse to start without a license from the pinned authority,
+        # exactly as shipped. CI exercises that path with a throwaway key pair.
+        run: |
+          python -m pip install --quiet "cryptography>=50.0.2,<51" PyYAML
+          python scripts/license_admin.py keygen --out "$RUNNER_TEMP/ci-license.key" > "$RUNNER_TEMP/ci-license.pub"
+          python scripts/license_admin.py embed-key --public-key "$(cat "$RUNNER_TEMP/ci-license.pub")"
+          license=$(python scripts/license_admin.py issue --key "$RUNNER_TEMP/ci-license.key" --org ci --plan enterprise --days 1 --mode onprem)
+          echo "::add-mask::$license"
+          echo "HUB_LICENSE_KEY=$license" >> "$GITHUB_ENV"
+
       - name: Build the Hub image
         run: docker build -t unimem-hub:ci .
 
@@ -729,6 +744,7 @@ jobs:
           docker run -d --name hub-ci -p 8420:8420 \
             -e HUB_DATABASE_URL=postgresql+asyncpg://nobody:nobody@127.0.0.1:5432/nodb \
             -e HUB_ALLOW_INSECURE_HTTP=true \
+            -e HUB_LICENSE_KEY \
             unimem-hub:ci
           for i in $(seq 1 30); do
             if curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:8420/healthz; then echo "healthz OK"; exit 0; fi
@@ -773,6 +789,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Pin an ephemeral license authority and issue a one-day test license
+        # Compiled Hub images refuse to start without a license from the pinned authority,
+        # exactly as shipped. CI exercises that path with a throwaway key pair.
+        run: |
+          python -m pip install --quiet "cryptography>=50.0.2,<51" PyYAML
+          python scripts/license_admin.py keygen --out "$RUNNER_TEMP/ci-license.key" > "$RUNNER_TEMP/ci-license.pub"
+          python scripts/license_admin.py embed-key --public-key "$(cat "$RUNNER_TEMP/ci-license.pub")"
+          license=$(python scripts/license_admin.py issue --key "$RUNNER_TEMP/ci-license.key" --org ci --plan enterprise --days 1 --mode onprem)
+          echo "::add-mask::$license"
+          echo "HUB_LICENSE_KEY=$license" >> "$GITHUB_ENV"
 
       - name: Bring up the documented stack
         env:
