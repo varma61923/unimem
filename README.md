@@ -254,6 +254,18 @@ unimem serve --transport stdio --dest ./mem
 unimem install --target claude-code     # also: cursor, windsurf, codex, copilot, gemini, devin, opencode, generic-mcp
 ```
 
+**OpenClaw.** A memory-slot plugin adds auto-recall, auto-capture and outcome feedback ([distribution/openclaw](distribution/openclaw/README.md)):
+
+```bash
+openclaw plugins install @unimem/openclaw-memory
+```
+
+**Hermes Agent.** A `MemoryProvider` with per-turn recall, capture and outcome feedback ([distribution/hermes](distribution/hermes/README.md)):
+
+```bash
+pip install unimem-hermes && hermes memory setup
+```
+
 **Frameworks.**
 - Native middleware: LangGraph, OpenAI Agents SDK, Pydantic AI, Google ADK and Microsoft Agent Framework.
 - Tool factories: LangChain, CrewAI, LlamaIndex, AutoGen/AG2 and Strands.
@@ -282,8 +294,12 @@ local action-policy methods require the local gateway; see the
 Deployment assets: a pinned Docker image, `docker-compose.yml` (database, migrations, Hub, gateway and MCP), a Helm chart, Kubernetes manifests, and Terraform for AWS and GCP.
 
 ```bash
+export HUB_LICENSE_KEY="<your Team or Enterprise key>"   # compiled Hub images refuse to start without one
 docker compose up    # set POSTGRES_PASSWORD and HUB_CONSOLE_SECRET for anything beyond a local trial
+python -m hub.manage create-org acme && python -m hub.manage issue-key <org_id> 365 read,write   # inside the hub container
 ```
+
+The self-hosted Hub is a paid edition ([Editions](docs/editions.md)); the local gateway is free. The compose file enables the authenticated `/v1` memory, learning and records API that the SDKs and plugins use (`HUB_REST_API_ENABLED`).
 
 For production rollout, secret provisioning, health checks, database connection
 budgets, monitoring, backup/restore and release verification, use the
@@ -443,6 +459,8 @@ results. Optional integrations use mocks or local fixtures; CI does not exercise
 live vendor requests, payments, enclaves or robot actuation.
 
 ## License
+
+Community Edition is free to use, including in production, under the Community grant in [LICENSE](LICENSE) §1A. Team, Scale, Enterprise and Sovereign features need a license key; see [Editions](docs/editions.md).
 
 Proprietary commercial license (`LicenseRef-UniMem-Commercial`) for the `unimem` runtime engine, `hub` server, and sealed/compiled distributions; see [LICENSE](LICENSE). Thin client SDKs under `sdk/`, protocol schemas under `protocol/`, and editor manifests under `distribution/` are licensed under `Apache-2.0` (see [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt)).
 
