@@ -78,29 +78,6 @@ async def record(
     return entry
 
 
-async def prune_audit_logs(
-    session: AsyncSession,
-    *,
-    older_than_days: int = 90,
-    org_id: str | None = None,
-) -> int:
-    """Retention sweep: delete audit logs older than the retention threshold."""
-    import datetime
-
-    from sqlalchemy import delete
-
-    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=older_than_days)
-    stmt = delete(AuditLogEntry).where(AuditLogEntry.created_at < cutoff)
-    if org_id:
-        stmt = stmt.where(AuditLogEntry.org_id == org_id)
-    from sqlalchemy.engine import CursorResult
-
-    result = await session.execute(stmt)
-    if not isinstance(result, CursorResult):
-        raise RuntimeError("audit deletion did not return a cursor result")
-    return int(result.rowcount or 0)
-
-
 async def list_audit_entries(
     session: AsyncSession,
     *,

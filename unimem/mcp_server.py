@@ -580,7 +580,12 @@ def build_server(root: str, *, allow_approval: bool = True):
                         pass
                     return decorate(_capacity_guard(wrapped))
                 func.__annotations__["ctx"] = MCPContext
-            return decorate(_capacity_guard(telemetry.wrap_tool(func)))
+            registered = _capacity_guard(telemetry.wrap_tool(func))
+            # Python 3.14's functools.wraps copies the lazy `__annotate__`, not the
+            # (mutated) `__annotations__` dict, so wrappers would re-derive `ctx: "Any"`
+            # and the SDK would publish ctx as a tool argument. Pin the real annotations.
+            registered.__annotations__ = dict(func.__annotations__)
+            return decorate(registered)
 
         return register
 

@@ -8,7 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 LEARNING_SCHEMA = "unimem.learning.v1"
@@ -46,18 +46,31 @@ def _read_bounded(response: Any, limit: int, timeout: float) -> bytes:
     return b"".join(chunks)
 
 
-def _normalize_scope(context: Mapping[str, Any] | None, agent_id: str) -> dict[str, str]:
-    merged: dict[str, str] = {}
-    if context:
+def _normalize_scope(context: Mapping[str, Any] | Sequence[str] | None, agent_id: str) -> list[str]:
+    """Scope labels as the gateway and Hub expect them: ``["tenant:acme", "agent:bot-7"]``.
+
+    Accepts a mapping (``{"tenant": "acme"}``) or ready-made ``"key:value"`` labels.
+    """
+    labels: list[str] = []
+    if isinstance(context, Mapping):
         for key, value in context.items():
             key_text = str(key).strip()
             value_text = str(value).strip()
-            if not key_text or not value_text:
-                raise ValueError("scope keys and values must be non-empty strings")
-            merged[key_text] = value_text
+            if not key_text or not value_text or ":" in key_text:
+                raise ValueError("scope keys and values must be non-empty strings (keys without ':')")
+            labels.append(f"{key_text}:{value_text}")
+    elif context:
+        if isinstance(context, (str, bytes)):
+            raise ValueError("context must be a mapping or a list of 'key:value' labels")
+        for label in context:
+            text = str(label).strip()
+            key, sep, value = text.partition(":")
+            if not sep or not key or not value:
+                raise ValueError(f"scope label must look like 'key:value', got {label!r}")
+            labels.append(text)
     if agent_id:
-        merged["agent"] = agent_id
-    return merged
+        labels = [label for label in labels if not label.startswith("agent:")] + [f"agent:{agent_id}"]
+    return list(dict.fromkeys(labels))
 
 
 def _learning_reply(result: Any) -> dict[str, Any]:
@@ -128,7 +141,7 @@ class RemoteMemoryClient:
         *,
         token: str = "",
         agent_id: str = "",
-        context: Mapping[str, Any] | None = None,
+        context: Mapping[str, Any] | Sequence[str] | None = None,
         container_tag: str = "",
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
         max_response_bytes: int = _MAX_RESPONSE_BYTES,
@@ -288,6 +301,34 @@ class RemoteMemoryClient:
         if adaptive_budget:
             body["adaptive_budget"] = True
         return self._request("reflect", body)
+
+    def outcome(self, occasion_id: str, result: bool | Mapping[str, Any]) -> bool:
+        """Report how a recalled occasion went, so UniMem can measure which memories helped.
+
+        ``result`` is ``True``/``False``, ``{"reward": 0..1}``, or ``{"metrics": {name: number}}``.
+        Returns whether the outcome was recorded.
+        """
+        if not isinstance(occasion_id, str) or not occasion_id.strip():
+            raise ValueError("occasion_id is required")
+        if isinstance(result, bool):
+            graded: dict[str, Any] = {"succeeded": result}
+        elif isinstance(result, Mapping) and len(result) == 1 and "reward" in result:
+            reward = result["reward"]
+            if isinstance(reward, bool) or not isinstance(reward, (int, float)) or not 0 <= reward <= 1:
+                raise ValueError("reward must be a number between 0 and 1")
+            graded = {"reward": float(reward)}
+        elif isinstance(result, Mapping) and len(result) == 1 and isinstance(result.get("metrics"), Mapping):
+            metrics = dict(result["metrics"])
+            if not 1 <= len(metrics) <= 64 or any(
+                isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf"))
+                for v in metrics.values()
+            ):
+                raise ValueError("metrics must be 1 to 64 finite numbers")
+            graded = {"metrics": metrics}
+        else:
+            raise ValueError("outcome needs a bool, {'reward': x} or {'metrics': {...}}")
+        reply = self._request("outcome", {"occasion_id": occasion_id, **graded, "context": self.context})
+        return bool(reply.get("recorded"))
 
     def turn(
         self,

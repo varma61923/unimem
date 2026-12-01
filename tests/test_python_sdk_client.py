@@ -111,4 +111,36 @@ def test_thin_python_sdk_remote_calls_send_bearer_and_container_tag_and_block_re
     post_reflect = next(r for r in recorded if r[1] == "/v1/memory/reflect")
     assert post_reflect[2]["Authorization"] == "Bearer secret-token"
     assert post_reflect[2]["X-Container-Tag"] == "fleet-eu"
-    assert post_reflect[3]["context"] == {"tenant": "acme", "agent": "bot-7"}
+    assert post_reflect[3]["context"] == ["tenant:acme", "agent:bot-7"]
+
+
+def test_scope_labels_match_the_gateway_and_hub_contract():
+    from unimem_client.client import _normalize_scope
+
+    assert _normalize_scope({"tenant": "acme"}, "bot-7") == ["tenant:acme", "agent:bot-7"]
+    assert _normalize_scope(["tenant:acme", "agent:old"], "bot-7") == ["tenant:acme", "agent:bot-7"]
+    assert _normalize_scope(None, "") == []
+    for bad in ({"a:b": "c"}, {"": "x"}, ["no-colon"], "tenant:acme"):
+        with pytest.raises(ValueError):
+            _normalize_scope(bad, "")
+
+
+def test_outcome_validates_the_graded_result_before_sending():
+    from unimem_client import RemoteMemoryClient
+
+    client = RemoteMemoryClient("http://127.0.0.1:9", agent_id="bot")
+    sent = []
+    client._request = lambda op, body: sent.append((op, body)) or {"recorded": True}
+    assert client.outcome("occ-1", True) is True
+    assert client.outcome("occ-1", {"reward": 0.5}) is True
+    assert client.outcome("occ-1", {"metrics": {"latency": 3}}) is True
+    assert [body for _, body in sent] == [
+        {"occasion_id": "occ-1", "succeeded": True, "context": ["agent:bot"]},
+        {"occasion_id": "occ-1", "reward": 0.5, "context": ["agent:bot"]},
+        {"occasion_id": "occ-1", "metrics": {"latency": 3}, "context": ["agent:bot"]},
+    ]
+    for bad in ({"reward": 2}, {"reward": True}, {"metrics": {}}, {"metrics": {"x": float("nan")}}, 1, {"a": 1}):
+        with pytest.raises(ValueError):
+            client.outcome("occ-1", bad)
+    with pytest.raises(ValueError):
+        client.outcome("", True)

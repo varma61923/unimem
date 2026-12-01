@@ -52,9 +52,10 @@ class GatewayRefused(ValueError):
     """The gateway definitively refused a request (one of `REFUSALS`): invalid, or conflicting with
     recorded state. Resending the same body can never succeed, so it must not stay queued."""
 
-    def __init__(self, status: int, code: str = "") -> None:
-        super().__init__(f"gateway refused the request with HTTP {status}" + (f" ({code})" if code else ""))
-        self.status, self.code = status, code
+    def __init__(self, status: int, code: str = "", detail: str = "") -> None:
+        message = f"gateway refused the request with HTTP {status}" + (f" ({code})" if code else "")
+        super().__init__(message + (f": {detail}" if detail else ""))
+        self.status, self.code, self.detail = status, code, detail
 
 
 class GatewayUnavailable(ConnectionError):
@@ -138,7 +139,7 @@ class HTTPGateway:
         except HTTPError as exc:
             try:
                 if exc.code in REFUSALS:
-                    raise GatewayRefused(exc.code, _error_code(exc, seconds=self.timeout)) from None
+                    raise GatewayRefused(exc.code, *_error_parts(exc, seconds=self.timeout)) from None
                 raise GatewayUnavailable(exc.code, _error_code(exc, seconds=self.timeout)) from None
             finally:
                 exc.close()
@@ -154,6 +155,19 @@ def _error_code(exc: HTTPError, *, seconds: float = 10) -> str:
         return fp.text(str(error.get("code", "")), "gateway error code", 64) if isinstance(error, dict) else ""
     except Exception:
         return ""
+
+
+def _error_parts(exc: HTTPError, *, seconds: float = 10) -> tuple[str, str]:
+    """The gateway's error code and its human-readable message (e.g. how to fix the request)."""
+    try:
+        error = json.loads(read_within(exc, 4096, seconds)).get("error", {})
+        if not isinstance(error, dict):
+            return "", ""
+        code = fp.text(str(error.get("code", "")), "gateway error code", 64)
+        message = str(error.get("message", ""))[:300]
+        return code, "".join(ch for ch in message if ch.isprintable())
+    except Exception:
+        return "", ""
 
 
 class RobotLearningClient:

@@ -91,9 +91,41 @@ def test_key_open_cannot_follow_a_symlink_swapped_after_validation(tmp_path, mon
     if not hasattr(os, "O_NOFOLLOW"):
         pytest.skip("descriptor-level no-follow support required")
     monkeypatch.setattr(os.path, "islink", racing_islink)
+    # Exercise the descriptor-validation path, not the in-memory key cache.
+    memory_authority._KEY_CACHE.clear()
     with pytest.raises((OSError, ValueError)):
         memory_authority._key(str(tmp_path))
     assert swapped
+
+
+def test_cached_key_is_dropped_when_the_file_is_swapped_replaced_or_loosened(tmp_path):
+    root = str(tmp_path)
+    key = memory_authority._key(root, create=True)
+    assert memory_authority._key(root) == key  # served from the cache
+    path = tmp_path / "memory" / ".origin-key"
+
+    outside = tmp_path / "outside-key"
+    outside.write_bytes(b"y" * 32)
+    os.chmod(outside, 0o600)
+    path.unlink()
+    path.symlink_to(outside)
+    with pytest.raises(ValueError, match="symlink"):
+        memory_authority._key(root)
+
+    path.unlink()
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"z" * 32)
+    os.chmod(replacement, 0o600)
+    os.replace(replacement, path)
+    assert memory_authority._key(root) == b"z" * 32  # new inode, re-read and re-validated
+
+    if os.name != "nt":
+        os.chmod(path, 0o644)
+        with pytest.raises(ValueError, match="owner-only"):
+            memory_authority._key(root)
+        os.chmod(path, 0o600)
+    path.unlink()
+    assert memory_authority._key(root) is None
 
 
 def test_concurrent_first_signers_wait_for_key_initialization(tmp_path, monkeypatch):

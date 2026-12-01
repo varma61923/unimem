@@ -343,6 +343,11 @@ def _items(value) -> list[dict]:
         if not isinstance(raw, dict):
             raise _bad(f"items[{n}] must be an object")
         item_id = _ident(raw.get("id"), f"items[{n}].id")
+        if raw.get("text") is None:
+            alias = next((name for name in ("memory", "content", "body", "value") if name in raw), None)
+            if alias is not None:
+                # A silently empty memory is worse than a refusal: the planner would act without it.
+                raise _bad(f"items[{n}] carries its text in {alias!r}; send it as 'text'")
         if item_id in seen:
             raise _bad(f"items[{n}].id {item_id!r} appears twice")
         seen.add(item_id)

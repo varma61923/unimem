@@ -75,6 +75,20 @@ def _key(root: str, *, create: bool = False, algorithm: str = "hmac-sha256", dur
                     fh.flush()
                     if durable:
                         os.fsync(fh.fileno())
+    # Recall verifies hundreds of origins per request; re-reading the key file each time
+    # dominated latency. Reuse a key only while the file's identity and permission metadata
+    # are unchanged: any replacement, rewrite, chmod, chown, hardlink or symlink swap changes
+    # the stamp and falls through to the full descriptor validation below.
+    try:
+        listed = os.lstat(filename)
+    except FileNotFoundError:
+        _KEY_CACHE.pop(filename, None)
+        return None
+    if stat.S_ISLNK(listed.st_mode):
+        raise ValueError("origin key must not be a symlink")
+    cached = _KEY_CACHE.get(filename)
+    if cached is not None and cached[0] == _key_stamp(listed):
+        return cached[1]
     try:
         if os.path.islink(filename):
             raise ValueError("origin key must not be a symlink")
@@ -90,6 +104,7 @@ def _key(root: str, *, create: bool = False, algorithm: str = "hmac-sha256", dur
                 raise ValueError("origin key requires private owner-only access")
             key = fh.read(33)
     except FileNotFoundError:
+        _KEY_CACHE.pop(filename, None)
         return None
     if len(key) != 32:
         if create:
@@ -99,7 +114,27 @@ def _key(root: str, *, create: bool = False, algorithm: str = "hmac-sha256", dur
             with _jsonl.locked(filename):
                 return _key(root, algorithm=algorithm)
         raise ValueError("invalid origin key")
+    if len(_KEY_CACHE) >= _KEY_CACHE_MAX:
+        _KEY_CACHE.clear()
+    _KEY_CACHE[filename] = (_key_stamp(info), key)
     return key
+
+
+_KEY_CACHE: dict[str, tuple[tuple[int, ...], bytes]] = {}
+_KEY_CACHE_MAX = 256
+
+
+def _key_stamp(info: os.stat_result) -> tuple[int, ...]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        info.st_mode,
+        info.st_uid,
+        info.st_nlink,
+    )
 
 
 def trace_record(trace: dict, *, context: str | None = None, solution: str | None = None) -> dict:

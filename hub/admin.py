@@ -358,22 +358,6 @@ def malformed_id_param(request: Request) -> str | None:
     return None
 
 
-def require_uuid_params(handler):
-    """`handler`, answering 404 when a `*_id` path parameter is not a UUID."""
-
-    async def guarded(request: Request) -> Response:
-        if malformed_id_param(request):
-            return Response("not found", status_code=404)
-        try:
-            return await handler(request)
-        finally:
-            await request.close()
-
-    guarded.__name__ = getattr(handler, "__name__", "guarded")
-    guarded.__doc__ = handler.__doc__
-    return guarded
-
-
 def refuse_cross_origin(handler):
     async def guarded(request: Request) -> Response:
         if cross_origin_refused(request):

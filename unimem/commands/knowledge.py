@@ -518,6 +518,13 @@ def page_add_parser(subparsers: argparse._SubParsersAction) -> None:
     p_diff.add_argument("--dest", default=None)
     p_diff.set_defaults(func=page_run_diff)
 
+    # delete
+    p_del = sub.add_parser("delete", help="Delete a knowledge page; the deletion is kept in its history.")
+    p_del.add_argument("slug", help="Slug of the page.")
+    p_del.add_argument("--comment", default="", help="Why the page is being deleted.")
+    p_del.add_argument("--dest", default=None)
+    p_del.set_defaults(func=page_run_delete)
+
     # history
     p_hist = sub.add_parser("history", help="Show revision history for a page.")
     p_hist.add_argument("slug", nargs="?", default="", help="Optional slug to filter history.")
@@ -626,6 +633,19 @@ def page_run_set(args: argparse.Namespace) -> int:
     except Exception as exc:
         print(f"[unimem] Error: {exc}", file=sys.stderr)
         return 1
+
+
+def page_run_delete(args: argparse.Namespace) -> int:
+    import sys
+
+    from unimem import knowledge_pages, paths
+
+    root = paths.resolve_root(args.dest)
+    if not knowledge_pages.delete_page(root, args.slug, actor="cli", comment=args.comment):
+        print(f"[unimem] Knowledge page '{args.slug}' not found.", file=sys.stderr)
+        return 1
+    print(f"[unimem] Deleted page '{args.slug}' (history kept).")
+    return 0
 
 
 def page_run_diff(args: argparse.Namespace) -> int:
