@@ -138,19 +138,42 @@ def fact_record(fact) -> dict:
     }
 
 
+_SIGNING_CONFIG_CACHE: dict[str, tuple[tuple[int, int, int], dict]] = {}
+_SIGNING_CONFIG_DEFAULT: dict = {"algorithm": "hmac-sha256"}
+
+
+def _file_stamp(filename: str) -> tuple[int, int, int] | None:
+    try:
+        info = os.stat(filename)
+    except FileNotFoundError:
+        return None
+    return info.st_mtime_ns, info.st_size, info.st_ino
+
+
 def signing_config(root: str) -> dict:
     filename = os.path.join(paths.memory_dir(root), "origin-signing.json")
+    # Boundary is enforced on every call, cache hit or not; a symlinked memory
+    # directory must not be able to escape the store root.
+    paths.enforce_boundary(root, filename)
+    stamp = _file_stamp(filename)
+    if stamp is None:
+        _SIGNING_CONFIG_CACHE.pop(filename, None)
+        return dict(_SIGNING_CONFIG_DEFAULT)
+    cached = _SIGNING_CONFIG_CACHE.get(filename)
+    if cached is not None and cached[0] == stamp:
+        return dict(cached[1])
     try:
-        paths.enforce_boundary(root, filename)
         with open(filename, encoding="utf-8") as fh:
             config = json.load(fh)
         if not isinstance(config, dict) or config.get("algorithm") not in ("ed25519", "hmac-sha256"):
             raise ValueError("invalid store signing configuration")
         if "public_key" in config and len(bytes.fromhex(config["public_key"])) != 32:
             raise ValueError("invalid pinned Ed25519 public key")
-        return config
     except FileNotFoundError:
-        return {"algorithm": "hmac-sha256"}
+        _SIGNING_CONFIG_CACHE.pop(filename, None)
+        return dict(_SIGNING_CONFIG_DEFAULT)
+    _SIGNING_CONFIG_CACHE[filename] = (stamp, config)
+    return dict(config)
 
 
 def configure_signing(root: str, *, algorithm: str = "ed25519") -> dict:
