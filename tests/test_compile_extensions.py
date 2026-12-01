@@ -89,3 +89,22 @@ def test_cli_check_no_source_and_nuitka_invocation(tmp_path, monkeypatch):
 
     ce.strip_python_sources(pkg, built)
     assert ce.main(["check-no-source", str(pkg)]) == 0
+
+
+def test_every_engine_module_loaded_by_path_or_run_as_a_script_gets_a_trampoline():
+    """A compiled extension cannot be run as `__main__` or loaded with spec_from_file_location."""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent / "unimem"
+    runnable = set()
+    for path in root.rglob("*.py"):
+        if "__pycache__" in path.parts or path.name in ce.DEFAULT_SHIMS:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, ast.If) and "__main__" in ast.unparse(node.test):
+                runnable.add(path.name)
+    reference = {path.name for path in (root / "reference").glob("*.py")}
+    assert reference <= ce.UNIMEM_RUNNABLE_MODULES
+    assert runnable <= ce.UNIMEM_RUNNABLE_MODULES, sorted(runnable - ce.UNIMEM_RUNNABLE_MODULES)

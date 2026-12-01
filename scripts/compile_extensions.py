@@ -17,6 +17,29 @@ DEFAULT_EXCLUDED_DIRS = frozenset({".git", "__pycache__", "tests", "alembic"})
 FORBIDDEN_SUFFIXES = frozenset({".pyc", ".pyo", ".c", ".h", ".pxd", ".pyx"})
 PYINSTALLER_MARKERS = (b"MEI\x0c\x0b\x0a\x0b\x0e", b"PYZ\x00")
 TRAMPOLINE_HEADER = "# Compiled extension trampoline (no proprietary logic)."
+# Modules of the `unimem` package that are run as scripts (`python -m`, `python path.py`)
+# or loaded by file path (`importlib.util.spec_from_file_location`). A compiled extension
+# can do neither, so these always get a `.py` trampoline when `unimem` is compiled. Keep
+# this the single list: duplicating it per build path is how the reference scripts were
+# once missed, which silently disabled semantic retrieval in compiled builds.
+UNIMEM_RUNNABLE_MODULES = frozenset(
+    {
+        "cli.py",
+        "warm.py",
+        "hook_bridge.py",
+        "agent_hooks.py",
+        "hook_kit.py",
+        "hook_service.py",
+        "conformance.py",
+        "query.py",
+        "build_index.py",
+        "measure_local_latency.py",
+        "measure_performance.py",
+        "measure_redundancy.py",
+        "measure_retrieval.py",
+        "pilot_metrics.py",
+    }
+)
 MAX_TRAMPOLINE_BYTES = 512
 
 
@@ -318,11 +341,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         prefixes = list(args.package_prefix)
         for index, root in enumerate(args.root):
             prefix = prefixes[index] if index < len(prefixes) else None
+            root_trampolines = trampolines
+            if (prefix or Path(root).name) == "unimem":
+                root_trampolines = trampolines | UNIMEM_RUNNABLE_MODULES
             discovered = discover_modules(
                 root,
                 package_prefix=prefix,
                 keep_shims=shims,
-                keep_trampolines=trampolines,
+                keep_trampolines=root_trampolines,
                 exclude_dirs=excluded,
             )
             modules = stage_trampolines(discovered)

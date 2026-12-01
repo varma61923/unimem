@@ -906,5 +906,8 @@ def to_dict(results: list[Result]) -> list[dict]:
     return [dataclasses.asdict(r) for r in results]
 
 
+# Compiled builds run `python -m unimem.conformance` through a trampoline that calls `main`.
+main = main_reference
+
 if __name__ == "__main__":
     sys.exit(main_reference())

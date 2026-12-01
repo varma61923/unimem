@@ -74,6 +74,37 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  build-community-wheels:
+    # The free Community edition: the compiled engine (no Python source), one manylinux
+    # wheel per CPython. Paid editions unlock in the same wheel with a license key.
+    runs-on: ubuntu-latest
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    strategy:
+      fail-fast: true
+      matrix:
+        python: [cp310-cp310, cp311-cp311, cp312-cp312, cp313-cp313, cp314-cp314]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compile, retag, repair and audit the engine wheel
+        env:
+          PYTHON: /opt/python/${{ matrix.python }}/bin/python
+          UNIMEM_VENDOR_LICENSE_PUBLIC_KEY: ${{ vars.UNIMEM_VENDOR_LICENSE_PUBLIC_KEY }}
+        run: bash scripts/build_community_wheel.sh dist-community
+      - name: Smoke-test the installed wheel outside the checkout
+        run: |
+          "/opt/python/${{ matrix.python }}/bin/python" -m venv /tmp/community-env
+          /tmp/community-env/bin/pip install dist-community/unimem-*.whl
+          cd /tmp
+          /tmp/community-env/bin/unimem --version
+          /tmp/community-env/bin/unimem license status | grep -q "compiled build, paid features enforced"
+          /tmp/community-env/bin/unimem init --dest /tmp/community-store
+          /tmp/community-env/bin/unimem --offline doctor --dest /tmp/community-store
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: community-${{ matrix.python }}
+          path: dist-community/*.whl
+          if-no-files-found: error
+
   build-typescript:
     runs-on: ubuntu-latest
     steps:
@@ -119,7 +150,7 @@ jobs:
           if-no-files-found: error
 
   publish-pypi:
-    needs: [verify-ci, build, build-typescript]
+    needs: [verify-ci, build, build-community-wheels, build-typescript]
     # A tag ref only: a manual run publishes when started from a vX.Y.Z tag, never from a branch.
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || !inputs.dry_run)
     runs-on: ubuntu-latest
@@ -131,6 +162,11 @@ jobs:
         with:
           name: python-dist
           path: dist/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: community-*
+          path: dist/
+          merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   publish-npm:
