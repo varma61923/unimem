@@ -1,0 +1,81 @@
+"""Show, activate and remove the UniMem edition license on this machine."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+
+from unimem import entitlements
+
+
+def add_parser(subparsers: argparse._SubParsersAction) -> None:
+    parser = subparsers.add_parser(
+        "license",
+        help="Show the active edition, activate a Team/Enterprise key, or list paid features.",
+    )
+    sub = parser.add_subparsers(dest="operation")
+    status = sub.add_parser("status", help="Show the active edition and which features it unlocks.")
+    status.add_argument("--json", action="store_true")
+    activate = sub.add_parser("activate", help="Verify a license key and save it for this user.")
+    source = activate.add_mutually_exclusive_group(required=True)
+    source.add_argument("key", nargs="?", help="License key token.")
+    source.add_argument("--file", help="Read the license key from a file.")
+    sub.add_parser("deactivate", help="Remove the saved license key; Community features keep working.")
+    parser.set_defaults(func=run, operation="status", json=False)
+
+
+def _print_status(as_json: bool) -> int:
+    report = entitlements.describe()
+    if as_json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
+    line = f"UniMem {report['edition']} ({report['build']} build"
+    line += ", paid features enforced)" if report["enforced"] else ", all features unlocked for development)"
+    print(line)
+    if report["org_id"]:
+        print(f"  licensed to {report['org_id']}  id {report['license_id']}  expires {report['expires_at']}")
+    if report["error"]:
+        print(f"  license problem: {report['error']}")
+    for name, info in report["features"].items():
+        mark = "+" if info["unlocked"] else "-"
+        edition = entitlements.EDITION_NAMES[info["plan"]]
+        print(f"  {mark} {name:<22} {edition:<11} {info['summary']}")
+    print(f"Plans and trials: {report['pricing']}")
+    return 0
+
+
+def _activate(args: argparse.Namespace) -> int:
+    if args.file:
+        with open(args.file, encoding="utf-8") as handle:
+            token = handle.read(65_537).strip()
+    else:
+        token = (args.key or "").strip()
+    key, _source = entitlements.authority_key()
+    if key is None:
+        raise PermissionError("this build has no pinned license authority; it cannot activate paid editions")
+    from unimem import capabilities
+
+    claims = capabilities.verify_commercial_license(token, public_key=key)
+    path = entitlements.license_file_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(token + "\n")
+    edition = entitlements.EDITION_NAMES.get(claims["plan"], claims["plan"])
+    print(f"Activated UniMem {edition} for {claims['org_id']} (expires {claims['expires_at']}). Saved to {path}")
+    return 0
+
+
+def run(args: argparse.Namespace) -> int:
+    if args.operation == "activate":
+        return _activate(args)
+    if args.operation == "deactivate":
+        path = entitlements.license_file_path()
+        if path.exists():
+            path.unlink()
+            print(f"Removed {path}. Community features remain available.")
+        else:
+            print("No saved license key.")
+        return 0
+    return _print_status(getattr(args, "json", False))

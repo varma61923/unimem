@@ -524,8 +524,12 @@ def verify_commercial_license(
         raise PermissionError("UniMem commercial license is not active or has expired")
     if deployment_mode is not None and deployment_mode not in set(modes):
         raise PermissionError(f"UniMem commercial license does not permit mode {deployment_mode!r}")
-    if required_features and not set(required_features) <= set(feats):
-        missing = sorted(set(required_features) - set(feats))
+    if required_features:
+        from unimem.entitlements import features_for
+
+        granted = features_for(record["plan"], feats)
+    if required_features and not set(required_features) <= granted:
+        missing = sorted(set(required_features) - granted)
         raise PermissionError(f"UniMem commercial license missing required features: {', '.join(missing)}")
     return dict(record)
 
@@ -536,28 +540,31 @@ def enforce_commercial_license(
     deployment_mode: str | None = None,
     required_features: Sequence[str] = (),
     now: str | None = None,
+    require: bool = False,
 ) -> dict[str, Any] | None:
-    """Validate commercial licensing when required or when a license credential is supplied."""
+    """Validate commercial licensing when required or when a license credential is supplied.
+
+    `require=True` makes a license mandatory regardless of `<PREFIX>_COMMERCIAL_LICENSE_REQUIRED`.
+    """
+    from unimem import entitlements
     from unimem.configuration import getenv as _configuration_getenv
 
     required_raw = (_configuration_getenv(f"{env_prefix}_COMMERCIAL_LICENSE_REQUIRED", "") or "").strip().lower()
-    required = required_raw in {"1", "true", "yes", "on"}
-    token = (_configuration_getenv(f"{env_prefix}_LICENSE_KEY", "") or "").strip()
-    token_file = (_configuration_getenv(f"{env_prefix}_LICENSE_FILE", "") or "").strip()
-    if not token and token_file:
-        try:
-            with open(token_file, encoding="utf-8") as handle:
-                token = handle.read(65_537).strip()
-        except OSError as exc:
-            raise PermissionError(f"cannot read {env_prefix}_LICENSE_FILE: {exc}") from exc
-    pub_raw = (_configuration_getenv(f"{env_prefix}_LICENSE_PUBLIC_KEY", "") or "").strip()
+    required = require or required_raw in {"1", "true", "yes", "on"}
+    # A key saved by `unimem license activate` is checked lazily by feature gates;
+    # only an explicitly supplied credential (or a requirement) is verified at startup.
+    token = entitlements.license_token(env_prefix, include_user_file=required)
     if not token and not required:
         return None
-    if not pub_raw:
+    # Compiled builds trust only the pinned authority key: honoring an environment
+    # key there would let anyone sign their own license.
+    public_key, _source = entitlements.authority_key(env_prefix)
+    if public_key is None:
+        if entitlements.is_compiled_build():
+            raise PermissionError("this build has no pinned UniMem license authority key")
         raise PermissionError(f"{env_prefix}_LICENSE_PUBLIC_KEY is required to verify commercial licenses")
     if not token:
         raise PermissionError(f"{env_prefix}_LICENSE_KEY or {env_prefix}_LICENSE_FILE is required")
-    public_key = parse_ed25519_public_key(pub_raw)
     return verify_commercial_license(
         token,
         public_key=public_key,

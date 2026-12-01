@@ -21,7 +21,7 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- required "existingSecret is required: create the Secret yourself; the chart never renders secret values" .Values.existingSecret -}}
 {{- end -}}
 {{- define "hub.guards" -}}
-{{- range $key := list "HUB_DATABASE_URL" "HUB_API_KEY_PEPPER" "HUB_ENCRYPTION_KEY" "HUB_ENCRYPTION_KEY_PREVIOUS" "HUB_CONSOLE_SECRET" "HUB_ADMIN_TOKEN" "HUB_METRICS_TOKEN" "HUB_LEDGER_SIGNING_KEY" "HUB_COMMONS_SIGNING_KEY" "STRIPE_SECRET_KEY" "STRIPE_WEBHOOK_SECRET" -}}
+{{- range $key := list "HUB_DATABASE_URL" "HUB_LICENSE_KEY" "HUB_API_KEY_PEPPER" "HUB_ENCRYPTION_KEY" "HUB_ENCRYPTION_KEY_PREVIOUS" "HUB_CONSOLE_SECRET" "HUB_ADMIN_TOKEN" "HUB_METRICS_TOKEN" "HUB_LEDGER_SIGNING_KEY" "HUB_COMMONS_SIGNING_KEY" "STRIPE_SECRET_KEY" "STRIPE_WEBHOOK_SECRET" -}}
 {{- if hasKey $.Values.config $key -}}
 {{- fail (printf "%s must be supplied through existingSecret, not a ConfigMap" $key) -}}
 {{- end -}}

@@ -109,6 +109,7 @@ _COMMANDS = (
     "person",
     "demo",
     "reward",
+    "license",
 )
 
 ALIASES = {
@@ -288,7 +289,9 @@ def _from_worker(argv: list[str]) -> int | None:
 
 
 def _configured_call(args):
-    from unimem import configuration, paths
+    from unimem import configuration, entitlements, paths
+
+    entitlements.check_command(getattr(args, "command", "") or "")
 
     root = paths.resolve_root(getattr(args, "dest", None))
     if getattr(args, "command", "") == "up" or not os.path.isfile(configuration.config_path(root)):
@@ -397,6 +400,11 @@ def main(argv: list[str] | None = None) -> int:
         IndexError,
         AttributeError,
     ) as exc:
+        from unimem.entitlements import FeatureLocked
+
+        if isinstance(exc, FeatureLocked):
+            print(f"[unimem] {exc}", file=sys.stderr)
+            return 1
         print(
             f"[unimem] error: {type(exc).__name__}: {exc}\n  Remediation: {remediation_hint(exc)}",
             file=sys.stderr,

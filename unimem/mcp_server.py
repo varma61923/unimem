@@ -551,7 +551,7 @@ def build_server(root: str, *, allow_approval: bool = True):
                 "not include. Install it with:  pip install 'unimem[serve]'"
             ) from exc
 
-    from unimem import telemetry
+    from unimem import entitlements, telemetry
 
     _register_tool = mcp.tool
 
@@ -559,6 +559,9 @@ def build_server(root: str, *, allow_approval: bool = True):
         decorate = _register_tool(*args, **kwargs)
 
         def register(func):
+            feature = entitlements.tool_feature(func.__name__)
+            if feature:
+                func = _entitled(func, feature)
             # Resolve the optional SDK's Context class only while constructing
             # the server. Its annotation tells the SDK to inject request state
             # and omit ctx from the public tool argument schema.
@@ -580,6 +583,28 @@ def build_server(root: str, *, allow_approval: bool = True):
             return decorate(_capacity_guard(telemetry.wrap_tool(func)))
 
         return register
+
+    def _entitled(func, feature):
+        def locked():
+            try:
+                entitlements.require(feature)
+            except entitlements.FeatureLocked as exc:
+                return _err(str(exc), code="upgrade_required", feature=feature, plan=exc.plan)
+            return None
+
+        if inspect.iscoroutinefunction(func):
+
+            @functools.wraps(func)
+            async def gated_async(*args, **kwargs):
+                return locked() or await func(*args, **kwargs)
+
+            return gated_async
+
+        @functools.wraps(func)
+        def gated(*args, **kwargs):
+            return locked() or func(*args, **kwargs)
+
+        return gated
 
     def _capacity_guard(func):
         @functools.wraps(func)

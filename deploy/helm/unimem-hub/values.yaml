@@ -18,6 +18,8 @@ config:
   HUB_DB_POOL_SIZE: "10"
   HUB_DB_MAX_OVERFLOW: "5"
   HUB_REQUIRE_RLS: "true"
+  HUB_REST_API_ENABLED: "true"           # the /v1 memory, learning and records API for SDKs and plugins
+  HUB_DEPLOYMENT_MODE: "onprem"          # must be allowed by the license in existingSecret's HUB_LICENSE_KEY
   HUB_REQUIRE_API_KEY_PEPPER: "true"     # existingSecret must hold HUB_API_KEY_PEPPER
   HUB_READYZ_TIMEOUT_SECONDS: "2"        # below the readiness probe's 3s timeout
   HUB_GRACEFUL_SHUTDOWN_SECONDS: "30"    # below terminationGracePeriodSeconds

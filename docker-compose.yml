@@ -63,6 +63,11 @@ services:
       HUB_CONSOLE_SECRET: ${HUB_CONSOLE_SECRET:-}
       HUB_SIGNUP_ENABLED: ${HUB_SIGNUP_ENABLED:-false}
       HUB_COMMONS_EXPORT_ENABLED: ${HUB_COMMONS_EXPORT_ENABLED:-true}
+      # The Hub is a paid edition: compiled images refuse to start without a license key.
+      HUB_LICENSE_KEY: ${HUB_LICENSE_KEY:-}
+      HUB_DEPLOYMENT_MODE: ${HUB_DEPLOYMENT_MODE:-onprem}
+      # The authenticated /v1 memory, learning and records API used by the SDKs and plugins.
+      HUB_REST_API_ENABLED: ${HUB_REST_API_ENABLED:-true}
     ports:
       - "127.0.0.1:8420:8420"
     depends_on:

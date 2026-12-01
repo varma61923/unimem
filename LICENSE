@@ -3,7 +3,7 @@ UniMem Commercial License
 Copyright (c) 2025-2026 UniMem. All rights reserved.
 
 1. Proprietary Core Runtime, Hub Server, and Compiled Distributions
-Except as expressly provided in Section 2, this software (including the `unimem`
+Except as expressly provided in Sections 1A and 2, this software (including the `unimem`
 runtime engine, `hub` multi-tenant control plane, compiled native binaries,
 extension libraries, and sealed container images) is proprietary and confidential
 commercial software. Without a valid executed commercial agreement or signed
@@ -11,6 +11,20 @@ enterprise license key issued by UniMem, you may not copy, modify, publish,
 distribute, sublicense, reverse engineer, decompile, disassemble, extract source
 or bytecode from compiled artifacts, or deploy or operate this software as a
 hosted or internal production service.
+
+1A. Community Edition Grant
+UniMem grants you a free, non-exclusive, non-transferable, revocable license to
+install and use the compiled UniMem distributions that UniMem publishes (wheels,
+native binaries and container images), including in production, for your own
+agents, applications and robots, in the edition unlocked without a license key
+("Community Edition"). Features that the software reports as requiring a Team,
+Scale, Enterprise or Sovereign license require a license key issued by UniMem.
+This grant does not permit you to (a) reverse engineer, decompile, disassemble or
+extract source or bytecode from the compiled artifacts; (b) remove, bypass or
+interfere with license-key checks or feature gates; (c) redistribute the compiled
+artifacts except unmodified and inside your own product; or (d) provide the
+software, or a substantially similar memory service built from it, to third
+parties as a hosted or managed service.
 
 2. Permissively Licensed Client SDKs, Protocol Schemas, and Notices
 The following components are licensed separately under the Apache License,
