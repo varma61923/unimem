@@ -1,7 +1,7 @@
 
 services:
   db:
-    image: postgres:18@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722
+    image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
     environment:
       POSTGRES_USER: unimem
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-not-for-production}
