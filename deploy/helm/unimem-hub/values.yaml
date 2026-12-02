@@ -60,7 +60,7 @@ ingress:
 networkPolicy:
   enabled: false
   allowedNamespaceLabels: []             # e.g. [{kubernetes.io/metadata.name: ingress-nginx}]
-  postgresCIDR: ""                       # egress to the database; empty = allow all egress
+  postgresCIDR: ""                       # egress to the database; empty = allow outbound except 169.254.0.0/16
   httpsCIDRs: []                         # explicit HTTPS destinations/proxy CIDRs when database egress is restricted
 
 metrics:

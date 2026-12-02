@@ -30,11 +30,12 @@ async def active(session, org_id):
     if row is None or row.generation == 0:
         SNAPSHOT.set((org_id, None))
         return None
+    record = row.activation.get("record") if isinstance(row.activation, dict) else None
     if (
-        not isinstance(row.activation, dict)
+        not isinstance(record, dict)
         or not isinstance(row.policy, dict)
-        or row.activation.get("record", {}).get("generation") != row.generation
-        or row.activation["record"].get("policy_hash") != fp.digest(row.policy)
+        or record.get("generation") != row.generation
+        or record.get("policy_hash") != fp.digest(row.policy)
     ):
         raise PermissionError("UniMem Hub active policy commitment differs from its canonical state")
     policy = policy_proof.normalize(row.policy)
@@ -177,10 +178,12 @@ def add_routes(app, session_factory, *, authenticate, require_scope, config):
                 raise ValueError("UniMem unknown policy request fields")
             identity = transparency.signer(principal.org_id, **options)
             async with session_scope(session_factory, org_id=principal.org_id) as session:
+                if operation == "current":
+                    row = await session.get(MemoryPolicyState, principal.org_id)
+                    before = await active(session, principal.org_id)
+                    return JSONResponse({"policy": before, "generation": row.generation if row else 0})
                 state = await _locked(session, principal.org_id)
                 before = await active(session, principal.org_id)
-                if operation == "current":
-                    return JSONResponse({"policy": before, "generation": state.generation})
                 if operation in {"diff", "certify"}:
                     from unimem.policy_io import _candidate
 
@@ -199,6 +202,7 @@ def add_routes(app, session_factory, *, authenticate, require_scope, config):
                         "difference": difference,
                         "generation": state.generation,
                         "cedar_analysis": analysis,
+                        "certifier": ACTOR.get(),
                         **_times(body.get("expires_seconds", 3600)),
                     }
                     signed = origin.bind(data, identity)
@@ -216,6 +220,8 @@ def add_routes(app, session_factory, *, authenticate, require_scope, config):
                     return JSONResponse({"error": "stale_policy_certificate"}, status_code=409)
                 if operation == "review":
                     fp.text(body["reason"], "policy review rationale", 2000)
+                    if change.get("certifier") in (None, ACTOR.get()):
+                        raise PermissionError("UniMem widening review requires an admin other than the certifier")
                     data = {
                         "type": "unimem.policy.widening-review",
                         "version": 1,
@@ -243,6 +249,7 @@ def add_routes(app, session_factory, *, authenticate, require_scope, config):
                         receipt["certificate_digest"] != fp.digest(certificate["certificate"])
                         or receipt["generation"] != state.generation
                         or any(receipt[key] != difference[key] for key in ("old_hash", "new_hash"))
+                        or change.get("certifier") in (None, receipt["reviewer"])
                     ):
                         raise PermissionError("UniMem review receipt covers a different policy change")
                 state.generation += 1
@@ -254,7 +261,7 @@ def add_routes(app, session_factory, *, authenticate, require_scope, config):
                         "generation": state.generation,
                         "policy_hash": fp.digest(proposed),
                         "certificate_digest": fp.digest(certificate["certificate"]),
-                        "review_digest": fp.digest(review) if review else None,
+                        "review_digest": None if difference["no_widening"] else fp.digest(review),
                         "issued_at": fp.now(),
                     },
                     identity,

@@ -17,6 +17,7 @@ spec:
     metadata:
       labels: {{- include "hub.labels" . | nindent 8 }}
     spec:
+      automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
@@ -30,7 +31,13 @@ spec:
             - secretRef: { name: {{ include "hub.secret" . }} }
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
           resources:
             requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+      volumes:
+        - { name: tmp, emptyDir: {} }
 {{- end }}

@@ -281,15 +281,21 @@ def warm(root: str, namespace: str, *, region: str, context: Sequence[str] = ())
                 backend.delete(kind + "/" + digest + ".json", config["cold_region"])
             _record(root, "tier-state", namespace, {"state": "hot", "payloads": [], "at": fp.now()})
             return {"namespace": namespace, "state": "hot", "already_warm": True}
-        records = store.latest(root, kind)
-        sources = {s for row in records.values() if row.get("status") == "active" for s in row.get("sources", [])}
-        if set(store.admit(root, list(sources), context=context)) != sources:
+        rows = [row for row in store.latest(root, kind).values() if row.get("status") == "active"]
+        sources = {s for row in rows for s in row.get("sources", [])}
+        admitted = set(store.admit(root, list(sources), context=context))
+        # Admit per object: another reader's or an expired source keeps only its
+        # own payload cold instead of locking the whole namespace.
+        ready = {row["digest"] for row in rows if set(row.get("sources", [])) <= admitted}
+        remaining = sorted({row["digest"] for row in rows} & set(state["payloads"]) - ready)
+        if rows and not ready:
             raise PermissionError("UniMem pre-warm sources are unavailable or outside scope")
+        if remaining == sorted(state["payloads"]) and not state.get("released"):
+            return {"namespace": namespace, "state": "cold", "already_warm": True, "still_cold": len(remaining)}
         directory = Path(paths.memory_dir(root)) / "unimem" / kind
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        active_digests = {row["digest"] for row in store.latest(root, kind).values() if row.get("status") == "active"}
         for digest in state["payloads"]:
-            if digest not in active_digests:
+            if digest not in ready:
                 continue
             raw = backend.get(kind + "/" + digest + ".json", config["cold_region"])
             if fp.digest(json.loads(raw)) != digest:
@@ -297,14 +303,31 @@ def warm(root: str, namespace: str, *, region: str, context: Sequence[str] = ())
             filename = directory / (digest + ".json")
             paths.enforce_boundary(root, str(filename))
             _write(str(filename), raw, root)
+        if remaining:
+            released = sorted(set(state["payloads"]) - set(remaining) | set(state.get("released", [])))
+            _record(
+                root,
+                "tier-state",
+                namespace,
+                {"state": "cold", "payloads": remaining, "released": released, "at": fp.now()},
+            )
+            for digest in released:
+                backend.delete(kind + "/" + digest + ".json", config["cold_region"])
+            _record(root, "tier-state", namespace, {"state": "cold", "payloads": remaining, "at": fp.now()})
+            return {"namespace": namespace, "state": "cold", "already_warm": False, "still_cold": len(remaining)}
         _record(
             root,
             "tier-state",
             namespace,
-            {"state": "hot", "payloads": state["payloads"], "cleanup_pending": True, "at": fp.now()},
+            {
+                "state": "hot",
+                "payloads": sorted(set(state["payloads"]) | set(state.get("released", []))),
+                "cleanup_pending": True,
+                "at": fp.now(),
+            },
         )
         # Keep no hidden cold duplicate after warming.
-        for digest in state["payloads"]:
+        for digest in sorted(set(state["payloads"]) | set(state.get("released", []))):
             backend.delete(kind + "/" + digest + ".json", config["cold_region"])
         _record(root, "tier-state", namespace, {"state": "hot", "payloads": [], "at": fp.now()})
     return {"namespace": namespace, "state": "hot", "already_warm": False}

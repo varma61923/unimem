@@ -478,6 +478,18 @@ def lineage_checker(root: str, *, canonical_only: bool = False) -> Callable[[str
 
 
 def record_forgetting(root: str, record_id: str, *, forgotten: bool):
+    """Append a forgetting revocation (or, operator only, its reversal) for `record_id`.
+
+    Forgetting needs at least agent authority or a delegated forget capability;
+    restoring a revoked record would undo erasures and incident revocations, so
+    only the undelegated store operator may do it.
+    """
+    if not isinstance(record_id, str) or not record_id or len(record_id) > 1024:
+        raise ValueError("forgetting target must be a nonempty record identifier")
+    if not forgotten and not is_operator():
+        raise PermissionError("only the store operator can restore a forgotten record")
+    if capabilities.CURRENT.get() is None and TRUST[WRITER.get()[1]] < TRUST["agent"]:
+        raise PermissionError("untrusted writers cannot change canonical forgetting authority")
     if capabilities.CURRENT.get() is not None:
         from unimem import capability_io
 

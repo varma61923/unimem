@@ -46,6 +46,8 @@ def _print_status(as_json: bool) -> int:
 
 
 def _activate(args: argparse.Namespace) -> int:
+    import tempfile
+
     if args.file:
         with open(args.file, encoding="utf-8") as handle:
             token = handle.read(65_537).strip()
@@ -59,9 +61,18 @@ def _activate(args: argparse.Namespace) -> int:
     claims = capabilities.verify_commercial_license(token, public_key=key)
     path = entitlements.license_file_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(token + "\n")
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(token + "\n")
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
     edition = entitlements.EDITION_NAMES.get(claims["plan"], claims["plan"])
     print(f"Activated UniMem {edition} for {claims['org_id']} (expires {claims['expires_at']}). Saved to {path}")
     return 0
@@ -72,7 +83,7 @@ def run(args: argparse.Namespace) -> int:
         return _activate(args)
     if args.operation == "deactivate":
         path = entitlements.license_file_path()
-        if path.exists():
+        if path.is_symlink() or path.exists():
             path.unlink()
             print(f"Removed {path}. Community features remain available.")
         else:

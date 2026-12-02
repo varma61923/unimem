@@ -13,6 +13,7 @@ spec:
         app: unimem-hub
         job: migrate
     spec:
+      automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true

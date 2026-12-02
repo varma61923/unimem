@@ -77,10 +77,11 @@ def extract(store: Store, sessions: list[str] | None = None, *, complete=None) -
     targets = sessions or [s["id"] for s in store.sessions()]
     added = calls = refused = 0
     for session in targets:
-        last = store.db.execute("SELECT MAX(idx) FROM turns WHERE session=?", (session,)).fetchone()[0]
+        with store.read_snapshot():
+            last = store.db.execute("SELECT MAX(idx) FROM turns WHERE session=?", (session,)).fetchone()[0]
+            done = int(store.get_meta(f"extracted:{session}") or -1)
         if last is None:
             raise ConversationError(f"no session {session!r} in space {store.space!r}")
-        done = int(store.get_meta(f"extracted:{session}") or -1)
         # Capture the upper checkpoint once. New writes during a model call are
         # handled on the next extraction; each call reads only its source batch.
         while done < last:

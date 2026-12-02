@@ -175,7 +175,7 @@ def list_sagas(
 
     sagas: list[Saga] = []
     for fname in sorted(os.listdir(s_dir)):
-        if fname.endswith(".json") and not fname.startswith("index"):
+        if fname.endswith(".json"):
             saga_id = fname[:-5]
             saga = get_saga(root, saga_id)
             if not saga:
@@ -185,10 +185,8 @@ def list_sagas(
             if tag_filter and tag_filter not in [t.lower() for t in saga.tags]:
                 continue
             sagas.append(saga)
-            if len(sagas) >= limit:
-                break
     sagas.sort(key=lambda s: s.updated_at, reverse=True)
-    return sagas
+    return sagas[: max(limit, 0)]
 
 
 def append_saga_event(

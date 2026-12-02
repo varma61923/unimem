@@ -83,10 +83,17 @@ jobs:
         if: inputs.push_registry
         env:
           GHCR_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.sha }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          GHCR_ACTOR: ${{ github.actor }}
         run: |
-          tag="${{ inputs.tag || github.sha }}"
-          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          tag="$RELEASE_TAG"
+          if ! [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::release tag must be a valid OCI tag" >&2
+            exit 1
+          fi
+          owner=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
           docker tag unimem-hub:private "ghcr.io/${owner}/unimem-hub-private:${tag}"
           docker tag unimem-local:private "ghcr.io/${owner}/unimem-local-private:${tag}"
           docker push "ghcr.io/${owner}/unimem-hub-private:${tag}"

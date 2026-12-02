@@ -274,7 +274,7 @@ def overall_ledger_summary(
         for e in entries:
             if since and e.timestamp < since:
                 continue
-            if until and e.timestamp > until:
+            if until and e.timestamp[: len(until)] > until:
                 continue
 
             sessions_seen.add(e.session_id)

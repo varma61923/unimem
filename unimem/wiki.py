@@ -32,10 +32,14 @@ def register(root: str, slug: str, question: str, sources: list[str], *, context
         or any(not isinstance(s, str) or not s.strip() for s in sources)
     ):
         raise ValueError("wiki refresh requires 1-100 source IDs and owner scopes")
-    rid = "wiki-" + hashlib.sha256((slug + repr(sorted(context))).encode()).hexdigest()[:32]
+    scopes = sorted(set(context))
+    rid = "wiki-" + hashlib.sha256((slug + repr(scopes)).encode()).hexdigest()[:32]
     with _jsonl.locked(knowledge_pages._lock_file(root) + "-registrations"):
-        if any(r["text"] == slug and r["scopes"] != sorted(set(context)) for r in memory_control.records(root, "wiki")):
-            raise PermissionError("wiki page already belongs to a different owner scope")
+        existing = knowledge_pages._registration(root, slug)
+        if existing is not None:
+            if existing["scopes"] != scopes:
+                raise PermissionError("wiki page already belongs to a different owner scope")
+            rid = existing["id"]
         proposed = {"scopes": context, "data": {"sources": sources}}
         source_state(root, proposed)
         row = memory_control.put(
@@ -91,14 +95,17 @@ def refresh(root: str, model_id: str, *, complete=None) -> dict:
     # No watermark is advanced on provider failure or concurrent source changes.
     if source_state(root, row)[0] != signature:
         raise RuntimeError("wiki sources changed during refresh")
-    updated = knowledge_pages.update_page(
+    updated = knowledge_pages._write_page(
         root,
         row["text"],
         answer,
-        expected_version=page.version if page else 0,
-        source_binding={"sources": row["data"]["sources"], "scopes": row["scopes"], "source_digest": signature},
-        actor="wiki-refresh",
-        comment="Source-bound standing question refresh",
+        "",
+        None,
+        page.version if page else 0,
+        False,
+        "wiki-refresh",
+        "Source-bound standing question refresh",
+        {"sources": row["data"]["sources"], "scopes": row["scopes"], "source_digest": signature},
     )
     revision = updated["page"]["revision"]
     memory_control.put(

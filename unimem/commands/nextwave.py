@@ -96,7 +96,10 @@ def run_rl(args: argparse.Namespace) -> int:
     if "format" in body:
         raise ValueError("UniMem RL format belongs in the --format option")
     root = paths.resolve_root(args.dest)
-    manifest = rl_io.prepare(root, format=args.format, **body)
+    try:
+        manifest = rl_io.prepare(root, format=args.format, **body)
+    except TypeError as exc:
+        raise ValueError("UniMem RL request fields do not match the operation") from exc
     for line in rl_io.lines(root, manifest["id"], context=body.get("context", [])):
         sys.stdout.write(line.decode("utf-8"))
     return 0

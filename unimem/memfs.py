@@ -253,6 +253,66 @@ def restore(root: str, rev: str) -> dict:
 # --- conflict repair -------------------------------------------------------------------
 
 
+_CHAINED_JSONL_FIELDS = frozenset(
+    {"previous", "previous_hash", "prev_hash", "sequence", "seq", "chain_hash", "entry_hash"}
+)
+
+
+def _is_chained_jsonl_text(text: str) -> bool:
+    """Return True if any JSONL row carries hash-chain or sequence fields."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("<<<<<<<", "=======", ">>>>>>>")):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if any(k in obj for k in _CHAINED_JSONL_FIELDS):
+            return True
+        record = obj.get("record")
+        if isinstance(record, dict) and any(k in record for k in _CHAINED_JSONL_FIELDS):
+            return True
+    return False
+
+
+def _atomic_write_text(target: str, content: str, *, mode: int | None = None) -> None:
+    """Write text to a temp file in the target directory and replace target atomically."""
+    import tempfile
+
+    parent = os.path.dirname(os.path.abspath(target))
+    prefix = f".{os.path.basename(target)}."
+    fd, tmp_path = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        if mode is not None:
+            os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _read_regular_utf8(path: str) -> str | None:
+    """Read a regular non-symlink UTF-8 file, returning None if skipped or unreadable."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, encoding="utf-8") as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def _merge_jsonl(ours: str, theirs: str) -> str:
     rows, order = {}, []
     for line in ours.splitlines() + theirs.splitlines():
@@ -270,22 +330,22 @@ def _merge_jsonl(ours: str, theirs: str) -> str:
 
 
 def repair(root: str) -> dict:
-    """Resolve merge conflicts in memory files. Append-only JSONL takes the union of
-    both sides (a row with the same id keeps the later side); any other file keeps
-    our side and parks theirs beside it as <name>.theirs for review."""
+    """Resolve merge conflicts in memory files. Append-only keyed JSONL takes the union
+    of both sides (a row with the same id keeps the later side); hash-chained or sequenced
+    JSONL and any other file keep our side and park theirs beside it as <name>.theirs."""
     repaired, parked, resolved = [], [], []
     for path in _memory_files(root):
-        if not path.endswith(TEXT_SUFFIXES):
+        if not path.endswith(TEXT_SUFFIXES) or os.path.islink(path):
+            continue
+        text = _read_regular_utf8(path)
+        if text is None or not _CONFLICT.search(text):
             continue
         try:
-            with open(path, encoding="utf-8") as fh:
-                text = fh.read()
-        except (OSError, UnicodeDecodeError):
-            continue
-        if not _CONFLICT.search(text):
-            continue
+            file_mode = os.lstat(path).st_mode & 0o777
+        except OSError:
+            file_mode = None
         rel = os.path.relpath(path, root)
-        if path.endswith(".jsonl"):
+        if path.endswith(".jsonl") and not _is_chained_jsonl_text(text):
             merged = _CONFLICT.sub(lambda m: _merge_jsonl(m.group(1), m.group(2)), text)
             merged = _merge_jsonl(merged, "")
             repaired.append(rel)
@@ -293,14 +353,10 @@ def repair(root: str) -> dict:
         else:
             merged = _CONFLICT.sub(lambda m: m.group(1), text)
             theirs = _CONFLICT.sub(lambda m: m.group(2), text)
-            with open(path + ".theirs", "w", encoding="utf-8") as fh:
-                fh.write(theirs)
+            _atomic_write_text(path + ".theirs", theirs)
             parked.append(rel + ".theirs")
             resolved.append(rel)
-        tmp = path + ".repair"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(merged)
-        os.replace(tmp, path)
+        _atomic_write_text(path, merged, mode=file_mode)
     if memory_git.owns_repo(root) and resolved:
         _git(root, "add", "--", *resolved, check=False)
     return {"repaired": repaired, "parked": parked}

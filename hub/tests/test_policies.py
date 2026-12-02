@@ -47,6 +47,11 @@ async def candidate(client, key, policy):
     return response.json()
 
 
+async def second_admin(factory, org):
+    async with session_scope(factory, operator=True) as session:
+        return (await auth.issue_api_key(session, org)).raw_key
+
+
 async def reviewed(client, key, certificate):
     response = await post(
         client, key, "review", {"certificate": certificate, "reason": "Reviewed exact finite policy."}
@@ -67,7 +72,9 @@ async def test_widening_review_race_and_cross_tenant_signature(session_factory, 
         certificate = await candidate(client, key, policy)
         assert not certificate["certificate"]["record"]["difference"]["no_widening"]
         assert (await post(client, key, "activate", {"certificate": certificate})).status_code == 403
-        review = await reviewed(client, key, certificate)
+        self_review = await post(client, key, "review", {"certificate": certificate, "reason": "Self approval."})
+        assert self_review.status_code == 403
+        review = await reviewed(client, await second_admin(session_factory, org), certificate)
         assert review["receipt"]["record"]["reviewer"].startswith("key:")
         assert (
             await post(client, other_key, "activate", {"certificate": certificate, "review_receipt": review})
@@ -105,7 +112,7 @@ async def test_active_policy_governs_actual_native_prefilter_and_trace_write(ses
     cfg = replace(config, ledger_signing_key="test-policy-key-at-least-thirty-two-bytes-long")
     async with _client(_app(session_factory, cfg)) as client:
         certificate = await candidate(client, key, policy)
-        review = await reviewed(client, key, certificate)
+        review = await reviewed(client, await second_admin(session_factory, org), certificate)
         assert (
             await post(client, key, "activate", {"certificate": certificate, "review_receipt": review})
         ).status_code == 200
@@ -150,7 +157,7 @@ async def test_turn_buffer_cannot_bypass_episode_read_policy(session_factory, co
     cfg = replace(config, ledger_signing_key="test-policy-key-at-least-thirty-two-bytes-long")
     async with _client(_app(session_factory, cfg)) as client:
         certificate = await candidate(client, key, policy)
-        review = await reviewed(client, key, certificate)
+        review = await reviewed(client, await second_admin(session_factory, org), certificate)
         assert (
             await post(client, key, "activate", {"certificate": certificate, "review_receipt": review})
         ).status_code == 200

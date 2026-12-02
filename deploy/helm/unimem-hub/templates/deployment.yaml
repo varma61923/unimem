@@ -19,6 +19,7 @@ spec:
         # A config change rolls the pods; a Secret change is the platform's to roll.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

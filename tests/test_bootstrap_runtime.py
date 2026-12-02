@@ -352,3 +352,32 @@ def test_the_dense_relevance_gate_defaults_to_the_calibrated_value_and_can_be_ov
     assert inject("default-gate")["injected"] == []
     monkeypatch.setenv("UNIMEM_HOOK_MIN_COSINE", "0.4")
     assert inject("lowered-gate")["injected"] == ["parser-rule"]
+
+
+def test_up_forwards_ephemeral_port_zero(tmp_path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    from unimem import cli
+    from unimem.commands.up_cmd import run as run_up
+
+    seen = []
+
+    class _DummyProc:
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: _DummyProc())
+    monkeypatch.setattr(cli, "main", lambda argv: seen.append(list(argv)) or 0)
+    monkeypatch.setenv("UNIMEM_ENTITLEMENTS_OFF", "1")
+    rc = run_up(
+        SimpleNamespace(
+            dest=str(tmp_path), host="127.0.0.1", profile="local", setup_only=False, agent=["claude"], port=0
+        )
+    )
+    assert rc == 0
+    gateway_calls = [c for c in seen if c and c[0] == "gateway"]
+    assert gateway_calls and gateway_calls[0][gateway_calls[0].index("--port") + 1] == "0"
