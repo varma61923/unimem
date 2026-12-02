@@ -481,3 +481,12 @@ def test_a_replayed_outcome_after_a_power_loss_completes_through_the_gateway(tmp
     assert queue.flush(LocalTransport(root).post) == 1
     assert queue.pending() == [] and rewards.audit(root).problems == ()
     assert holdout_io.read_outcomes(root)["t1"] == rewards.realize("power-loss", "t1", 0.6)
+
+
+def test_gateway_refuses_items_whose_text_is_under_an_alias_instead_of_silently_dropping_it():
+    from unimem import gateway
+
+    with pytest.raises(gateway.ApiError, match="send it as 'text'"):
+        gateway._items([{"id": "m1", "memory": "Approach wet boxes at 5 cm/s"}])
+    assert gateway._items([{"id": "m1", "text": "Approach wet boxes at 5 cm/s"}])[0]["text"].startswith("Approach")
+    assert gateway._items([{"id": "m1"}])[0]["text"] == ""  # text stays optional when nothing else carries it

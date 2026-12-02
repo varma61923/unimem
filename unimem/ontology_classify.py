@@ -750,7 +750,7 @@ def _embedding_scores(
     rivals = [
         s for t, s in scores.items() if t != best and t not in onto.ancestors(best) and best not in onto.ancestors(t)
     ]
-    margin = top - max([null, *rivals])
+    margin = top - max([null] + rivals)
     if margin < EMBEDDING_MARGIN:
         return None, 0.0, scores
     # The margin over the nearest rival (or the abstain prototype), not the raw cosine,

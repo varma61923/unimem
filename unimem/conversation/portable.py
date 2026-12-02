@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-from unimem import memory_guard
+from unimem import injection_guard, memory_guard
 from unimem.conversation import profile
 from unimem.conversation.store import FACT_KINDS, ConversationError, _iso, _moment, fact_hash, write_txn
 
@@ -81,7 +81,7 @@ def _integer(value):
 
 
 def restore(store, rows: Iterable[Mapping]) -> dict:
-    added = memories = sessions = 0
+    added = memories = sessions = refused = 0
     pending, checkpoints, summaries = [], [], []
     with store._lock, write_txn(store.db):
         seen_sessions = set()
@@ -185,6 +185,9 @@ def restore(store, rows: Iterable[Mapping]) -> dict:
             slot = str(fact["slot"]).strip().lower()[:80] if fact.get("slot") else None
             owner = str(fact.get("owner") or "").strip().lower()[:120]
             subject = _clean(fact.get("subject") or profile.subject_of(text))
+            if injection_guard.injection_labels({"text": text, "subject": subject, "owner": owner, "slot": slot}):
+                refused += 1
+                continue
             source = str(fact.get("source") or "imported")
             at = _iso(_moment(fact.get("at")))
             matches = [
@@ -210,4 +213,4 @@ def restore(store, rows: Iterable[Mapping]) -> dict:
             store.set_summary(session, text, method)
             if at:
                 store.db.execute("UPDATE summaries SET at=? WHERE session=?", (at, session))
-    return {"space": store.space, "sessions": sessions, "added": added, "memories": memories}
+    return {"space": store.space, "sessions": sessions, "added": added, "memories": memories, "refused": refused}

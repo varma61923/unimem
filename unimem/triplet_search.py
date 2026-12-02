@@ -24,7 +24,9 @@ requested valid and record time; when an endpoint is a fact, the caller may see
 that fact; and when the relation was learned from a fact (its provenance names
 ``fact:<id>``), the caller may see that fact too, so a relation extracted from a
 private fact cannot disclose it. Edges between plain entities from other sources
-follow the graph's own visibility, as graph traversal in `search_recipes` does.
+follow the graph's own visibility, as graph traversal in `search_recipes` does,
+except that an edge or endpoint carrying owner ``scopes`` (as code-graph ingestion
+writes) is returned only to a caller whose context matches those scopes.
 """
 
 from __future__ import annotations
@@ -35,12 +37,12 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any
 
-from unimem import graph, kg_similarity, lesson_cache, search_recipes
+from unimem import graph, kg_similarity, lesson_cache, memory_control, search_recipes
 from unimem._lexical import STOPWORDS
 
 PENALTY = 6.5  # Cognee's triplet_distance_penalty for an element with no match
 MATCH_FLOOR = 0.34  # below this similarity an element counts as not matching
-MAX_EDGES = 50_000  # edges scanned per query
+MAX_EDGES = 50_000  # candidate edges ranked per query
 MAX_EMBED_TEXTS = 4_000  # distinct element texts embedded per query
 MAX_TOP_K = 100
 _WORD = re.compile(r"\w+", re.UNICODE)
@@ -79,6 +81,15 @@ def _fact_id(node_id: str, node) -> str | None:
     return None
 
 
+def _visible(properties, context: list[str]) -> bool:
+    scopes = (properties or {}).get("scopes")
+    if not scopes:
+        return True
+    if not isinstance(scopes, list) or not all(isinstance(label, str) for label in scopes):
+        return False
+    return memory_control.matches(scopes, context)
+
+
 def _label(node_id: str, node) -> str:
     return (node.name if node is not None and node.name else node_id.split(":", 1)[-1]).strip()
 
@@ -104,21 +115,28 @@ def search(
         raise ValueError(f"top_k must be an integer in 1..{MAX_TOP_K}")
     if relations is not None and (not isinstance(relations, list) or not all(isinstance(r, str) for r in relations)):
         raise ValueError("relations must be a list of relation names")
-    wanted = set(relations) if relations else None
+    wanted = set(relations) if relations is not None else None
     moment = lesson_cache.parse_moment(as_of) if as_of else None
     known = lesson_cache.parse_moment(known_at) if known_at else None
     current_at = datetime.now(timezone.utc) if moment is None and known is None else None
     index = graph._full_index(root)
     nodes = index.nodes
 
+    effective = context if context is not None else ([scope] if scope else [])
     candidates = []
-    for edge in index.edges[:MAX_EDGES]:
+    for edge in index.edges:
+        if len(candidates) >= MAX_EDGES:
+            break
         if wanted is not None and edge.relation not in wanted:
             continue
         source, target = nodes.get(edge.source), nodes.get(edge.target)
         if (source is not None and source.is_forgotten) or (target is not None and target.is_forgotten):
             continue
         if not graph._is_active_edge(edge, moment, known, current_at=current_at):
+            continue
+        if not _visible(edge.properties, effective) or any(
+            node is not None and not _visible(node.properties, effective) for node in (source, target)
+        ):
             continue
         candidates.append(
             (edge, _label(edge.source, source), edge.relation.replace("_", " "), _label(edge.target, target))
@@ -162,7 +180,6 @@ def search(
 
     # Admit facts behind the best candidates; scan further only as rows are refused.
     out: list[dict[str, Any]] = []
-    effective = context if context is not None else ([scope] if scope else [])
     position = 0
     while len(out) < top_k and position < len(scored):
         window = scored[position : position + top_k * 4]

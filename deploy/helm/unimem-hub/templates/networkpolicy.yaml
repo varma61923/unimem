@@ -25,13 +25,17 @@ spec:
     - ports:
         - { port: 53, protocol: UDP }
         - { port: 53, protocol: TCP }
-    - {{- if .Values.networkPolicy.postgresCIDR }}
-      to:
+    {{- if .Values.networkPolicy.postgresCIDR }}
+    - to:
         - ipBlock: { cidr: {{ .Values.networkPolicy.postgresCIDR | quote }} }
       ports:
         - { port: 5432, protocol: TCP }
     {{- else }}
-      {}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.0.0/16
     {{- end }}
     {{- if .Values.networkPolicy.httpsCIDRs }}
     - to:

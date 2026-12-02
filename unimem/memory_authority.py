@@ -75,6 +75,20 @@ def _key(root: str, *, create: bool = False, algorithm: str = "hmac-sha256", dur
                     fh.flush()
                     if durable:
                         os.fsync(fh.fileno())
+    # Recall verifies hundreds of origins per request; re-reading the key file each time
+    # dominated latency. Reuse a key only while the file's identity and permission metadata
+    # are unchanged: any replacement, rewrite, chmod, chown, hardlink or symlink swap changes
+    # the stamp and falls through to the full descriptor validation below.
+    try:
+        listed = os.lstat(filename)
+    except FileNotFoundError:
+        _KEY_CACHE.pop(filename, None)
+        return None
+    if stat.S_ISLNK(listed.st_mode):
+        raise ValueError("origin key must not be a symlink")
+    cached = _KEY_CACHE.get(filename)
+    if cached is not None and cached[0] == _key_stamp(listed):
+        return cached[1]
     try:
         if os.path.islink(filename):
             raise ValueError("origin key must not be a symlink")
@@ -90,6 +104,7 @@ def _key(root: str, *, create: bool = False, algorithm: str = "hmac-sha256", dur
                 raise ValueError("origin key requires private owner-only access")
             key = fh.read(33)
     except FileNotFoundError:
+        _KEY_CACHE.pop(filename, None)
         return None
     if len(key) != 32:
         if create:
@@ -99,7 +114,27 @@ def _key(root: str, *, create: bool = False, algorithm: str = "hmac-sha256", dur
             with _jsonl.locked(filename):
                 return _key(root, algorithm=algorithm)
         raise ValueError("invalid origin key")
+    if len(_KEY_CACHE) >= _KEY_CACHE_MAX:
+        _KEY_CACHE.clear()
+    _KEY_CACHE[filename] = (_key_stamp(info), key)
     return key
+
+
+_KEY_CACHE: dict[str, tuple[tuple[int, ...], bytes]] = {}
+_KEY_CACHE_MAX = 256
+
+
+def _key_stamp(info: os.stat_result) -> tuple[int, ...]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        info.st_mode,
+        info.st_uid,
+        info.st_nlink,
+    )
 
 
 def trace_record(trace: dict, *, context: str | None = None, solution: str | None = None) -> dict:
@@ -138,19 +173,42 @@ def fact_record(fact) -> dict:
     }
 
 
+_SIGNING_CONFIG_CACHE: dict[str, tuple[tuple[int, int, int], dict]] = {}
+_SIGNING_CONFIG_DEFAULT: dict = {"algorithm": "hmac-sha256"}
+
+
+def _file_stamp(filename: str) -> tuple[int, int, int] | None:
+    try:
+        info = os.stat(filename)
+    except FileNotFoundError:
+        return None
+    return info.st_mtime_ns, info.st_size, info.st_ino
+
+
 def signing_config(root: str) -> dict:
     filename = os.path.join(paths.memory_dir(root), "origin-signing.json")
+    # Boundary is enforced on every call, cache hit or not; a symlinked memory
+    # directory must not be able to escape the store root.
+    paths.enforce_boundary(root, filename)
+    stamp = _file_stamp(filename)
+    if stamp is None:
+        _SIGNING_CONFIG_CACHE.pop(filename, None)
+        return dict(_SIGNING_CONFIG_DEFAULT)
+    cached = _SIGNING_CONFIG_CACHE.get(filename)
+    if cached is not None and cached[0] == stamp:
+        return dict(cached[1])
     try:
-        paths.enforce_boundary(root, filename)
         with open(filename, encoding="utf-8") as fh:
             config = json.load(fh)
         if not isinstance(config, dict) or config.get("algorithm") not in ("ed25519", "hmac-sha256"):
             raise ValueError("invalid store signing configuration")
         if "public_key" in config and len(bytes.fromhex(config["public_key"])) != 32:
             raise ValueError("invalid pinned Ed25519 public key")
-        return config
     except FileNotFoundError:
-        return {"algorithm": "hmac-sha256"}
+        _SIGNING_CONFIG_CACHE.pop(filename, None)
+        return dict(_SIGNING_CONFIG_DEFAULT)
+    _SIGNING_CONFIG_CACHE[filename] = (stamp, config)
+    return dict(config)
 
 
 def configure_signing(root: str, *, algorithm: str = "ed25519") -> dict:
@@ -420,6 +478,18 @@ def lineage_checker(root: str, *, canonical_only: bool = False) -> Callable[[str
 
 
 def record_forgetting(root: str, record_id: str, *, forgotten: bool):
+    """Append a forgetting revocation (or, operator only, its reversal) for `record_id`.
+
+    Forgetting needs at least agent authority or a delegated forget capability;
+    restoring a revoked record would undo erasures and incident revocations, so
+    only the undelegated store operator may do it.
+    """
+    if not isinstance(record_id, str) or not record_id or len(record_id) > 1024:
+        raise ValueError("forgetting target must be a nonempty record identifier")
+    if not forgotten and not is_operator():
+        raise PermissionError("only the store operator can restore a forgotten record")
+    if capabilities.CURRENT.get() is None and TRUST[WRITER.get()[1]] < TRUST["agent"]:
+        raise PermissionError("untrusted writers cannot change canonical forgetting authority")
     if capabilities.CURRENT.get() is not None:
         from unimem import capability_io
 

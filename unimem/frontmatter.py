@@ -64,9 +64,27 @@ if getattr(yaml, "__with_libyaml__", False):
     class _CStrictBoolLoaderClass(yaml.CSafeLoader):  # type: ignore[name-defined, misc]
         yaml_implicit_resolvers = _StrictBoolLoader.yaml_implicit_resolvers
 
+        def compose_node(self, parent, index):
+            event = self.peek_event()
+            if isinstance(event, yaml.events.AliasEvent) or getattr(event, "anchor", None) is not None:
+                raise yaml.composer.ComposerError(
+                    None,
+                    None,
+                    "YAML anchors/aliases are not permitted in UniMem frontmatter",
+                    event.start_mark,
+                )
+            return super().compose_node(parent, index)
+
     _CStrictBoolLoader: type[_CStrictBoolLoaderClass] | None = _CStrictBoolLoaderClass
 else:  # pragma: no cover -- exercised where PyYAML was built without libyaml
     _CStrictBoolLoader = None
+
+
+class _NoAliasDumper(yaml.SafeDumper):
+    """Emit every value in full so the strict reader can always re-read our output."""
+
+    def ignore_aliases(self, data):
+        return True
 
 
 def load_text(fm_text: str) -> Any:
@@ -88,6 +106,32 @@ _PARSED_BYTES = 0
 _PARSED_SIZES: dict[str, int] = {}
 _PARSED_LOCK = threading.Lock()
 _MISSING = object()
+# Sizing, deep-copy and downstream traversals recurse over the parsed value.
+# Reject absurd nesting before any of them can exhaust the interpreter stack.
+_MAX_YAML_DEPTH = 64
+
+
+def _exceeds_depth(value: Any, limit: int = _MAX_YAML_DEPTH) -> bool:
+    stack = [(value, 1)]
+    seen: set[int] = set()
+    while stack:
+        node, depth = stack.pop()
+        if depth > limit:
+            return True
+        if isinstance(node, dict):
+            identity = id(node)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            stack.extend((key, depth + 1) for key in node)
+            stack.extend((item, depth + 1) for item in node.values())
+        elif isinstance(node, (list, tuple, set, frozenset)):
+            identity = id(node)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            stack.extend((item, depth + 1) for item in node)
+    return False
 
 
 def _reset_parsed_after_fork() -> None:
@@ -130,6 +174,8 @@ def _parse(fm_text: str) -> Any:
     if cached is _MISSING:
         # Parsing and object traversal run without serializing unrelated reads.
         cached = load_text(fm_text)
+        if _exceeds_depth(cached):
+            raise FrontmatterError(f"frontmatter nesting exceeds {_MAX_YAML_DEPTH} levels")
         # Include a conservative allowance for OrderedDict bookkeeping, the
         # auxiliary size mapping, and its integer entry alongside YAML objects.
         size = _retained_size((fm_text, cached), set()) + 256
@@ -168,6 +214,8 @@ def parse_content(content: str, *, source: str = "document") -> tuple[dict[str, 
         fm = _parse(fm_text)
     except yaml.YAMLError as exc:
         raise FrontmatterError(f"{source}: malformed YAML frontmatter: {exc}") from exc
+    except RecursionError as exc:
+        raise FrontmatterError(f"{source}: frontmatter nesting is too deep") from exc
     if fm is None:
         fm = {}
     if not isinstance(fm, dict):
@@ -208,7 +256,7 @@ def _new_file_mode(target_dir: str) -> int:
 
 
 def write(path: str, frontmatter: dict[str, Any], body: str) -> None:
-    fm_text = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True)
+    fm_text = yaml.dump(frontmatter, Dumper=_NoAliasDumper, sort_keys=False, allow_unicode=True)
     target_dir = os.path.dirname(os.path.abspath(path))
     os.makedirs(target_dir, exist_ok=True)
 

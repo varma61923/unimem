@@ -348,6 +348,110 @@ class MeasuredMemory:
         return memory_sources.reinstate_key(self.root, self.source_key, item_id)
 
 
+_BLOCKED_METADATA_HOSTS = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+        "metadata",
+        "metadata.goog",
+        "metadata.google.internal",
+        "instance-data",
+    }
+)
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".localdomain", ".arpa")
+
+
+def _check_public_ip(ip_obj: Any) -> None:
+    """Reject non-global, private, loopback, link-local, CGNAT, or reserved IP addresses."""
+    import ipaddress
+
+    cgnat = ipaddress.ip_network("100.64.0.0/10")
+    candidates = [ip_obj]
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            candidates.append(ip_obj.ipv4_mapped)
+        if ip_obj.sixtofour is not None:
+            candidates.append(ip_obj.sixtofour)
+        if ip_obj.teredo is not None:
+            candidates.extend(ip_obj.teredo)
+    for candidate in candidates:
+        if isinstance(candidate, ipaddress.IPv4Address) and candidate in cgnat:
+            raise ValueError("memory endpoint IP must be a public routable address")
+        if (
+            not candidate.is_global
+            or candidate.is_private
+            or candidate.is_loopback
+            or candidate.is_link_local
+            or candidate.is_multicast
+            or candidate.is_reserved
+            or candidate.is_unspecified
+        ):
+            raise ValueError("memory endpoint IP must be a public routable address")
+
+
+def _parse_ip_literal(host: str) -> Any | None:
+    """Parse standard, IPv6, integer, hex, or octal IP literals."""
+    import ipaddress
+    import socket
+
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    try:
+        packed = socket.inet_aton(host)
+    except OSError:
+        return None
+    return ipaddress.IPv4Address(packed)
+
+
+def _validate_vendor_endpoint(endpoint: str, *, fail_on_dns_error: bool) -> None:
+    """Validate HTTPS vendor endpoint and fail closed on private, loopback, or metadata targets."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    from unimem import frontier_protocol as fp
+
+    parsed = urlsplit(endpoint)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("memory endpoint must be HTTPS without embedded credentials, query strings, or fragments")
+    fp.text(endpoint, "endpoint", 2048)
+    port = parsed.port or 443
+    host = parsed.hostname.rstrip(".").lower()
+    if not host or "%" in host:
+        raise ValueError("memory endpoint host is invalid")
+    if host in _BLOCKED_METADATA_HOSTS or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        raise ValueError("memory endpoint host targets a local or metadata address")
+
+    literal_ip = _parse_ip_literal(host)
+    if literal_ip is not None:
+        _check_public_ip(literal_ip)
+        return
+
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        if fail_on_dns_error:
+            raise ValueError("memory endpoint DNS resolution failed") from exc
+        return
+    if not infos and fail_on_dns_error:
+        raise ValueError("memory endpoint DNS resolution returned no addresses")
+    for info in infos:
+        sockaddr = info[4]
+        raw_ip = sockaddr[0].split("%", 1)[0]
+        _check_public_ip(ipaddress.ip_address(raw_ip))
+
+
 class VendorReadAdapter:
     """Pinned, read-only HTTP evidence adapters with no eager vendor dependencies.
 
@@ -370,16 +474,12 @@ class VendorReadAdapter:
         client: Any = None,
         headers: dict[str, str] | None = None,
     ) -> None:
-        from urllib.parse import urlsplit
-
         from unimem import frontier_protocol as fp
 
         if provider not in self.PROVIDERS:
             raise ValueError("unsupported memory provider")
-        parsed = urlsplit(endpoint)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query:
-            raise ValueError("memory endpoint must be HTTPS without embedded credentials or query strings")
-        fp.text(endpoint, "endpoint", 2048)
+        self._owns_client = client is None
+        _validate_vendor_endpoint(endpoint, fail_on_dns_error=self._owns_client)
         if not scope or len(scope) > 8:
             raise ValueError("pin an authenticated tenant/user/agent scope")
         if set(scope) & {"query", "limit", "headers", "Authorization", "api_key", "token"}:
@@ -406,9 +506,12 @@ class VendorReadAdapter:
         """
         import json
 
+        _validate_vendor_endpoint(self.endpoint, fail_on_dns_error=self._owns_client)
         stream = getattr(self.client, "stream", None)
         if stream is None:
             response = self.client.post(self.endpoint, json=payload, headers=self._headers, timeout=10)
+            if 300 <= getattr(response, "status_code", 0) < 400:
+                raise ValueError("vendor memory endpoint attempted an HTTP redirect")
             response.raise_for_status()
             if len(response.content) > limit:
                 raise ValueError("vendor memory response exceeds 1 MiB")
@@ -417,6 +520,8 @@ class VendorReadAdapter:
         headers = {key: value for key, value in self._headers.items() if key.lower() != "accept-encoding"}
         headers["Accept-Encoding"] = "identity"
         with stream("POST", self.endpoint, json=payload, headers=headers, timeout=10) as response:
+            if 300 <= getattr(response, "status_code", 0) < 400:
+                raise ValueError("vendor memory endpoint attempted an HTTP redirect")
             response.raise_for_status()
             # httpx decodes a compressed chunk before yielding it to
             # iter_bytes. Checking its size afterwards cannot bound that

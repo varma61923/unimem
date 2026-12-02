@@ -3085,7 +3085,7 @@ def add_console_routes(
             rule = await session.get(AlertRule, rule_id)
             if rule is None or rule.org_id != org_id:
                 return RedirectResponse(f"{CONSOLE_PATH}/alerts", status_code=303)
-            await alerts.delete_rule(session, rule_id)
+            await alerts.delete_rule(session, rule_id, org_id=org_id)
         return RedirectResponse(f"{CONSOLE_PATH}/alerts", status_code=303)
 
     async def alerts_generate_report(request: Request) -> Response:

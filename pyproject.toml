@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "UniMem Protocol client — capture agent experience, validate lessons, and inject them into any agent platform (Claude Code, Cursor, Devin, Windsurf, generic MCP)."
 readme = "README.md"
 requires-python = ">=3.10"
-license = "AGPL-3.0-only"
+license = "LicenseRef-UniMem-Commercial"
 authors = [{ name = "UniMem" }]
 keywords = ["agents", "llm", "mcp", "memory", "protocol", "fleet-learning"]
 dependencies = [
@@ -30,7 +30,7 @@ security = [
 ]
 policy-cedar = ["cedarpy==4.12.2"]
 extraction = [
-    "gliner>=0.2,<1.0",
+    "gliner>=0.2.30,<1.0",
 ]
 attention = [
     "numpy>=1.24,<3.0",
@@ -50,8 +50,8 @@ hub-sync = [
     "httpx2>=2.10,<3.0",
 ]
 llm = [
-    "boto3>=1.43.123,<2.0",
-    "google-genai>=1.0,<3.0",
+    "boto3>=1.44.3,<2.0",
+    "google-genai>=2.33.0,<3.0",
 ]
 serve = [
     "mcp>=2.0,<3.0",
@@ -61,8 +61,8 @@ otel = [
 ]
 graph = ["neo4j>=6.4.1,<7.0", "falkordb>=1.8.1,<2.0"]
 compile = []  # Pluggable open-weight trainers; core ships CPU governance reference only.
-tier = ["boto3>=1.43.123,<2.0", "google-cloud-storage>=3.0,<4.0"]
-kafka = ["confluent-kafka>=2.16,<3.0"]
+tier = ["boto3>=1.44.3,<2.0", "google-cloud-storage>=3.0,<4.0"]
+kafka = ["confluent-kafka>=2.16.1,<3.0"]
 robotics = []  # rclpy is installed from the ROS 2 distribution, never eagerly imported.
 mcap = ["mcap>=1.6.0,<2.0"]
 lerobot = []  # Metadata/JSONL ingest needs no torch or media decoder.
@@ -78,7 +78,7 @@ memory-anthropic = ["httpx>=0.27,<1.0"]
 kv-cache = []  # Provider plugins implement compression.KVReuse; no eager inference dependency.
 kv = []  # LMCache, Dynamo KVBM and Mooncake adapters register at runtime.
 crdt = ["cryptography>=50.0.2,<51", "automerge==1.0.0rc1; python_version >= '3.12'"]
-vector-lance = ["lancedb>=0.40,<1.0"]
+vector-lance = ["lancedb>=0.41.0,<1.0"]
 vector-postgres = [
     "asyncpg>=0.31,<1.0",
 ]
@@ -102,7 +102,7 @@ unimem = "unimem.cli:main"
 include = ["unimem*"]
 
 [tool.setuptools.package-data]
-unimem = ["schemas/*.json", "configuration.schema.json", "reference/*.py", "fixtures/fields/*.json", "kb_packs/*.jsonl", "vertical_packs/*.json", "vertical_packs/*.md", "ui/*", "conformance_vectors.json", "ontology_typing_model.json"]
+unimem = ["schemas/*.json", "configuration.schema.json", "reference/*.py", "fixtures/fields/*.json", "kb_packs/*.jsonl", "vertical_packs/*.json", "vertical_packs/*.md", "ui/*", "conformance_vectors.json", "ontology_typing_model.json", "*.so", "*/*.so"]
 
 [tool.ruff]
 line-length = 120

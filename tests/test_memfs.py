@@ -217,3 +217,25 @@ def test_cli_memory_commands(store):
     assert "valid handoff" in ct("handoff", "verify", token, "--audience", "agent-b").stdout
     assert ct("handoff", "verify", token, "--audience", "nope").returncode == 1
     assert "b" in ct("log").stdout
+
+
+def test_repair_parks_chained_jsonl_conflicts_and_ignores_symlinks(store, tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("DO NOT OVERWRITE", encoding="utf-8")
+
+    chained = Path(store) / "memory" / "events.jsonl"
+    our_row = '{"record": {"id": "a", "sequence": 1, "previous": ""}, "signature": "sig-our"}\n'
+    their_row = '{"record": {"id": "b", "sequence": 1, "previous": ""}, "signature": "sig-their"}\n'
+    chained.write_text(f"<<<<<<< HEAD\n{our_row}=======\n{their_row}>>>>>>> branch\n", encoding="utf-8")
+
+    (Path(store) / "memory" / "events.jsonl.theirs").symlink_to(victim)
+    (Path(store) / "memory" / "events.jsonl.repair").symlink_to(victim)
+
+    out = memfs.repair(store)
+    assert out["repaired"] == []
+    assert "memory/events.jsonl.theirs" in out["parked"]
+    assert chained.read_text(encoding="utf-8") == our_row
+    theirs_file = Path(store) / "memory" / "events.jsonl.theirs"
+    assert not theirs_file.is_symlink()
+    assert theirs_file.read_text(encoding="utf-8") == their_row
+    assert victim.read_text(encoding="utf-8") == "DO NOT OVERWRITE"

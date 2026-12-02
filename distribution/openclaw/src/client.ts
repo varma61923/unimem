@@ -1,0 +1,92 @@
+/** Minimal UniMem gateway client used by the OpenClaw plugin (no runtime dependencies). */
+
+export interface GatewayOptions {
+  url: string;
+  token?: string;
+  context?: string[];
+  fetch?: typeof globalThis.fetch;
+}
+
+export interface Evidence { id: string; text: string; sources?: string[]; layer?: string }
+export interface Recall { context: string; evidence: Evidence[]; occasion_id: string; tokens_estimate?: number }
+export interface Turn { context: string; injected?: string[]; session_id?: string }
+
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+export function validateGatewayUrl(raw: string): string {
+  const url = new URL(raw);
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error("UniMem gateway URL must not embed credentials, a query or a fragment");
+  }
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) {
+    throw new Error("UniMem gateway URL must use HTTPS unless it is a loopback address");
+  }
+  return url.href.replace(/\/$/, "");
+}
+
+export class UniMemGateway {
+  readonly url: string;
+  readonly context: string[];
+  private readonly token: string;
+  private readonly transport: typeof globalThis.fetch;
+
+  constructor(options: GatewayOptions) {
+    this.url = validateGatewayUrl(options.url);
+    this.token = options.token ?? "";
+    this.context = [...new Set(options.context ?? [])];
+    this.transport = options.fetch ?? globalThis.fetch;
+  }
+
+  async call<T>(operation: string, data: Record<string, unknown>, timeoutMs = 10000, extraContext: string[] = []): Promise<T> {
+    const context = [...new Set([...this.context, ...extraContext])];
+    const response = await this.transport(`${this.url}/v1/memory/${operation}`, {
+      method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {"Content-Type": "application/json", ...(this.token ? {Authorization: `Bearer ${this.token}`} : {})},
+      body: JSON.stringify({...data, context}),
+    });
+    const text = await response.text();
+    if (text.length > MAX_RESPONSE_BYTES) throw new Error("UniMem response too large");
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const error = (JSON.parse(text) as {error?: unknown}).error;
+        detail = typeof error === "string" ? error
+          : error && typeof error === "object" ? String((error as {message?: unknown}).message ?? (error as {code?: unknown}).code ?? "")
+          : "";
+      } catch { /* not JSON */ }
+      throw new Error(`UniMem gateway returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
+    }
+    const value: unknown = JSON.parse(text);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("UniMem response must be an object");
+    return value as T;
+  }
+
+  /** Capture the user's turn and retrieve the memory that should accompany it. */
+  turn(session: string, query: string, options: {budget?: number; timeoutMs?: number; context?: string[]} = {}) {
+    return this.call<Turn>("turn", {session_id: session, query, text: query, budget: options.budget ?? 600},
+      options.timeoutMs, options.context);
+  }
+
+  /** Record how the run ended so UniMem can measure which memories helped. */
+  finish(session: string, response: string, succeeded: boolean, context: string[] = []) {
+    return this.call<Record<string, unknown>>("turn", {
+      session_id: session, query: "", event: "SessionEnd", budget: 0,
+      payload: {response: response.slice(0, 20000), succeeded},
+    }, 5000, context);
+  }
+
+  reflect(query: string, budget = 600, context: string[] = [], timeoutMs = 10000) {
+    return this.call<Recall>("reflect", {query, budget}, timeoutMs, context);
+  }
+
+  add(text: string, memoryType = "general", context: string[] = []) {
+    return this.call<{facts: Record<string, unknown>[]}>("add", {text, local: true, memory_type: memoryType}, 10000, context);
+  }
+
+  outcome(occasionId: string, result: {succeeded: boolean} | {reward: number}, context: string[] = []) {
+    return this.call<{recorded: boolean}>("outcome", {occasion_id: occasionId, ...result}, 10000, context);
+  }
+}

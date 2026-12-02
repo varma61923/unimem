@@ -311,6 +311,8 @@ def verify_ledger(entries: list[LedgerEntry]) -> int | None:
     for position, entry in enumerate(entries):
         if entry.previous_hash != previous or entry.index != position:
             return position
+        if not math.isclose(entry.money, round(entry.occasions_improved * entry.rate, 2), rel_tol=0.0, abs_tol=1e-9):
+            return position
         row = _FIELD_SEP.join(
             (
                 str(entry.index),
@@ -372,14 +374,12 @@ def sign_ledger(
     issued_at: str,
     evidence_digest: str = "",
     prereg_fingerprint: str = "",
+    record_digest: str = "",
 ) -> str:
-    payload = (
-        _SIGNATURE_DOMAIN
-        + _FIELD_SEP.encode("utf-8")
-        + _FIELD_SEP.join((org_id, issued_at, ledger_root(entries), evidence_digest, prereg_fingerprint)).encode(
-            "utf-8"
-        )
-    )
+    fields = [org_id, issued_at, ledger_root(entries), evidence_digest, prereg_fingerprint]
+    if record_digest:
+        fields.append(record_digest)
+    payload = _SIGNATURE_DOMAIN + _FIELD_SEP.encode("utf-8") + _FIELD_SEP.join(fields).encode("utf-8")
     return hmac.new(key, payload, hashlib.sha256).hexdigest()
 
 
@@ -392,6 +392,7 @@ def verify_ledger_signature(
     issued_at: str,
     evidence_digest: str = "",
     prereg_fingerprint: str = "",
+    record_digest: str = "",
 ) -> bool:
     expected = sign_ledger(
         entries,
@@ -400,8 +401,9 @@ def verify_ledger_signature(
         issued_at=issued_at,
         evidence_digest=evidence_digest,
         prereg_fingerprint=prereg_fingerprint,
+        record_digest=record_digest,
     )
-    return hmac.compare_digest(expected, signature)
+    return isinstance(signature, str) and signature.isascii() and hmac.compare_digest(expected, signature)
 
 
 def _check_aggregate(counted_slugs: list[str], overlap: OccasionOverlap | None) -> tuple[bool, str]:
@@ -669,7 +671,7 @@ def render(report: ValueReport, unit: str = "occasion") -> str:
     if money is not None and money_range is not None:
         low, high = money_range
         lines += [
-            f"At the {report.value_per_occasion:,.2f} per resolved {unit} you supplied, "
+            f"At the {report.rate:,.2f} per resolved {unit} you supplied, "
             f"that is **{money:+,.0f}** ({low:+,.0f} to {high:+,.0f}).",
             "",
             f"_The {unit} count is measured here; the rate is yours. This repository "

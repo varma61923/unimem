@@ -54,6 +54,14 @@ async def _current_key(session: AsyncSession) -> tuple:
     return (row[0], row[1])
 
 
+def _valid_signature(value: Any, width: int) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) == width
+        and all(type(item) is int and 0 <= item < 1 << 64 for item in value)
+    )
+
+
 async def _build(session: AsyncSession, key: tuple, visible: list) -> Snapshot:
     rows = (
         await session.execute(
@@ -63,7 +71,7 @@ async def _build(session: AsyncSession, key: tuple, visible: list) -> Snapshot:
         )
     ).all()
     width = commons.COMMONS_NUM_PERM
-    kept = [r for r in rows if isinstance(r[3], list) and len(r[3]) == width]
+    kept = [r for r in rows if _valid_signature(r[3], width)]
     if len(kept) != len(rows):
         logger.warning(
             "commons_cache: skipped %d Knowledge Base row(s) with a malformed signature",

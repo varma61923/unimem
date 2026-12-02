@@ -80,8 +80,12 @@ def usage(root: str, occasion: str, response, *, seconds: float, provider: str, 
         return None
 
     inputs, outputs = field("input_tokens", "prompt_tokens"), field("output_tokens", "completion_tokens")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("seconds must be a finite nonnegative duration")
     prices = prices or {}
-    if any(not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in prices.values()):
+    if any(
+        isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in prices.values()
+    ):
         raise ValueError("prices must be finite nonnegative operator-supplied per-token amounts")
     cost = None
     if inputs is not None and outputs is not None and {"input", "output"} <= prices.keys():

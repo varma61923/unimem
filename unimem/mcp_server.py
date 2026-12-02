@@ -551,7 +551,7 @@ def build_server(root: str, *, allow_approval: bool = True):
                 "not include. Install it with:  pip install 'unimem[serve]'"
             ) from exc
 
-    from unimem import telemetry
+    from unimem import entitlements, telemetry
 
     _register_tool = mcp.tool
 
@@ -559,6 +559,9 @@ def build_server(root: str, *, allow_approval: bool = True):
         decorate = _register_tool(*args, **kwargs)
 
         def register(func):
+            feature = entitlements.tool_feature(func.__name__)
+            if feature:
+                func = _entitled(func, feature)
             # Resolve the optional SDK's Context class only while constructing
             # the server. Its annotation tells the SDK to inject request state
             # and omit ctx from the public tool argument schema.
@@ -568,15 +571,45 @@ def build_server(root: str, *, allow_approval: bool = True):
                     # tools without exposing request context. Keep progress
                     # disabled and hide the optional internal argument there.
                     wrapped = telemetry.wrap_tool(func)
-                    signature = inspect.signature(func)
-                    wrapped.__signature__ = signature.replace(
-                        parameters=[p for name, p in signature.parameters.items() if name != "ctx"]
-                    )
+                    try:
+                        signature = inspect.signature(func)
+                        wrapped.__signature__ = signature.replace(
+                            parameters=[p for name, p in signature.parameters.items() if name != "ctx"]
+                        )
+                    except (ValueError, TypeError):
+                        pass
                     return decorate(_capacity_guard(wrapped))
                 func.__annotations__["ctx"] = MCPContext
-            return decorate(_capacity_guard(telemetry.wrap_tool(func)))
+            registered = _capacity_guard(telemetry.wrap_tool(func))
+            # Python 3.14's functools.wraps copies the lazy `__annotate__`, not the
+            # (mutated) `__annotations__` dict, so wrappers would re-derive `ctx: "Any"`
+            # and the SDK would publish ctx as a tool argument. Pin the real annotations.
+            registered.__annotations__ = dict(func.__annotations__)
+            return decorate(registered)
 
         return register
+
+    def _entitled(func, feature):
+        def locked():
+            try:
+                entitlements.require(feature)
+            except entitlements.FeatureLocked as exc:
+                return _err(str(exc), code="upgrade_required", feature=feature, plan=exc.plan)
+            return None
+
+        if inspect.iscoroutinefunction(func):
+
+            @functools.wraps(func)
+            async def gated_async(*args, **kwargs):
+                return locked() or await func(*args, **kwargs)
+
+            return gated_async
+
+        @functools.wraps(func)
+        def gated(*args, **kwargs):
+            return locked() or func(*args, **kwargs)
+
+        return gated
 
     def _capacity_guard(func):
         @functools.wraps(func)
@@ -3686,7 +3719,10 @@ def build_server(root: str, *, allow_approval: bool = True):
 
     if hasattr(mcp, "call_tool"):
         _orig_call_tool = mcp.call_tool
-        _accepts_context = "context" in inspect.signature(_orig_call_tool).parameters
+        try:
+            _accepts_context = "context" in inspect.signature(_orig_call_tool).parameters
+        except (ValueError, TypeError):
+            _accepts_context = False
 
         async def _call_tool_compat(name: str, arguments: dict | None = None, *args: Any, **kwargs: Any):
             # SDK v2 passes a request-scoped Context; forwarding it preserves

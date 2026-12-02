@@ -192,3 +192,90 @@ def test_vendor_reads_reject_compression_before_decoding(encoding):
     assert requests[0].headers["Accept-Encoding"] == "identity"
     assert pulled == []
     assert closed == [True]
+
+
+def test_rejects_ssrf_metadata_private_obfuscated_fragments_and_dns_rebinding(monkeypatch):
+    import socket
+
+    import httpx
+
+    scope = {"tenant_id": "t1"}
+    dummy = Client(lambda *a, **kw: Response({"results": []}))
+
+    for bad_url in (
+        "http://api.example/retrieve",
+        "https://user:pass@api.example/retrieve",
+        "https://api.example/retrieve?q=1",
+        "https://api.example/retrieve#frag",
+        "https://localhost/retrieve",
+        "https://sub.localhost/retrieve",
+        "https://metadata.goog/computeMetadata/v1",
+        "https://metadata.google.internal/computeMetadata/v1",
+        "https://db.internal/retrieve",
+        "https://service.local/retrieve",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://127.0.0.1/retrieve",
+        "https://10.0.0.1/retrieve",
+        "https://172.16.0.1/retrieve",
+        "https://192.168.1.10/retrieve",
+        "https://100.64.0.5/retrieve",
+        "https://[fd00:ec2::254]/latest/meta-data/",
+        "https://[::ffff:169.254.169.254]/latest/meta-data/",
+        "https://2852039166/latest/meta-data/",
+        "https://0x7f.0.0.1/retrieve",
+    ):
+        with pytest.raises(ValueError):
+            memory_adapters.VendorReadAdapter("mem0", endpoint=bad_url, scope=scope, client=dummy)
+
+    # DNS resolution returning private or metadata IP must be rejected even with an injected client
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", port))],
+    )
+    with pytest.raises(ValueError, match="public routable"):
+        memory_adapters.VendorReadAdapter("mem0", endpoint="https://rebind.example/retrieve", scope=scope, client=dummy)
+
+    # Owned transport must fail closed on unresolved DNS
+    def _gaierror(*args, **kwargs):
+        raise socket.gaierror("offline")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _gaierror)
+    with pytest.raises(ValueError, match="DNS resolution failed"):
+        memory_adapters.VendorReadAdapter("mem0", endpoint="https://unresolved.example/retrieve", scope=scope)
+
+    # DNS rebinding between construction and query() must be blocked before issuing POST
+    answers = iter(["93.184.216.34", "127.0.0.1"])
+    posted = []
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers), port))],
+    )
+    adapter = memory_adapters.VendorReadAdapter(
+        "mem0",
+        endpoint="https://rebind.example/retrieve",
+        scope=scope,
+        client=Client(lambda *a, **kw: posted.append(1) or Response({"results": []})),
+    )
+    with pytest.raises(ValueError, match="memory read failed"):
+        adapter.search("query")
+    assert posted == []
+
+    # HTTP 3xx redirects are also refused
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
+    )
+    redirect_client = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(302, headers={"Location": "http://169.254.169.254/"})),
+        follow_redirects=False,
+    )
+    redir_adapter = memory_adapters.VendorReadAdapter(
+        "mem0", endpoint="https://vendor.example/retrieve", scope=scope, client=redirect_client
+    )
+    with pytest.raises(ValueError, match="redirect"):
+        redir_adapter._post_bounded({"query": "x"}, 1024)
+    with pytest.raises(ValueError, match="memory read failed"):
+        redir_adapter.search("query")

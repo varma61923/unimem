@@ -123,25 +123,62 @@ def format_procedural_memory(
         lines.append("")
 
     rendered = "\n".join(lines)
-    if token_budget is not None and (len(rendered) // 4) > token_budget:
-        # Budget enforcement: truncate earlier action results if over budget
-        budget_lines = [
-            "## Summary of the agent's execution history (budget-constrained)",
-            f"**Task Objective**: {memory.task_objective}",
-            f"**Progress Status**: {memory.progress_status}",
-            "",
-        ]
+    if token_budget is not None and len(rendered) > max(0, token_budget) * 4:
+        # Budget enforcement: truncate older action outputs and prioritize recent steps within budget.
+        budget_chars = max(0, token_budget) * 4
+        header = "\n".join(
+            [
+                "## Summary of the agent's execution history (budget-constrained)",
+                f"**Task Objective**: {memory.task_objective}",
+                f"**Progress Status**: {memory.progress_status}",
+                "",
+            ]
+        )
         total_steps = len(memory.steps)
+        earlier_blocks: list[str] = []
+        recent_blocks: list[str] = []
         for i, step in enumerate(memory.steps):
             is_recent = i >= total_steps - 3
-            result_preview = step.result if is_recent else (step.result[:120] + "... [truncated for token budget]")
-            budget_lines.append(f"{step.step_number}. **Agent Action**: {step.action}")
-            budget_lines.append("   **Action Result**:")
-            budget_lines.append(f'      "{result_preview}"')
+            result_preview = (
+                step.result
+                if is_recent or len(step.result) <= 120
+                else step.result[:120] + "... [truncated for token budget]"
+            )
+            step_lines = [
+                f"{step.step_number}. **Agent Action**: {step.action}",
+                "   **Action Result**:",
+                f'      "{result_preview}"',
+            ]
             if step.current_context:
-                budget_lines.append(f"   **Current Context**: {step.current_context}")
-            budget_lines.append("")
-        rendered = "\n".join(budget_lines)
+                step_lines.append(f"   **Current Context**: {step.current_context}")
+            step_lines.append("")
+            block = "\n".join(step_lines)
+            (recent_blocks if is_recent else earlier_blocks).append(block)
+
+        all_blocks = earlier_blocks + recent_blocks
+        candidate = "\n".join([header, *all_blocks])
+        if len(candidate) <= budget_chars:
+            rendered = candidate
+        else:
+            remaining = max(0, budget_chars - len(header))
+            kept_recent: list[str] = []
+            for block in reversed(recent_blocks):
+                cost = len(block) + 1
+                if cost <= remaining:
+                    kept_recent.append(block)
+                    remaining -= cost
+                else:
+                    break
+            kept_recent.reverse()
+            kept_earlier: list[str] = []
+            for block in earlier_blocks:
+                cost = len(block) + 1
+                if cost <= remaining:
+                    kept_earlier.append(block)
+                    remaining -= cost
+                else:
+                    break
+            rendered = "\n".join([header, *kept_earlier, *kept_recent])[:budget_chars]
 
     return rendered
 
@@ -164,9 +201,10 @@ def _memory_file(root: str, memory_id: str) -> str:
 
 def save_procedural_memory(root: str, memory: ProceduralMemory) -> str:
     """Persist a procedural memory object to store disk."""
+    from unimem import _jsonl
+
     file_path = _memory_file(root, memory.id)
-    with open(file_path, "w", encoding="utf-8") as f:
-        json.dump(memory.to_dict(), f, indent=2, ensure_ascii=False)
+    _jsonl.write_json(file_path, memory.to_dict())
     return file_path
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import dataclasses
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -225,10 +226,20 @@ def _mode(state: dict) -> str:
     return "fixed-horizon" if state.get("stopping_rule") == prereg.STOP_FIXED_N else "sequential"
 
 
+def _parse_iso_utc(value: str) -> datetime.datetime:
+    text = str(value).strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    parsed = datetime.datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.astimezone(datetime.timezone.utc)
+
+
 def analyse_rows(rows: list, mode: str, audited_at: str, vpo: float | None, schedules: list | None = None) -> Analysis:
     from unimem.commands import experiment_cmd
 
-    at = datetime.datetime.fromisoformat(audited_at)
+    at = _parse_iso_utc(audited_at)
     report = integrity.audit(rows, now=at, schedules=schedules or None)
     effects = experiment.analyze(experiment_cmd._observations(rows, schedules), sequential=(mode == "sequential"))
     priced = value.compute(
@@ -271,8 +282,10 @@ def status(root: str, *, now: datetime.datetime | None = None) -> Status:
     if state is None:
         raise ProofError("no proof has been started here (`unimem proof start`)")
     moment = _now(now)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.timezone.utc)
     rows = _current_rows(root)
-    started = datetime.datetime.fromisoformat(state["started_at"])
+    started = _parse_iso_utc(state["started_at"])
     elapsed = max(0.0, (moment - started).total_seconds() / 86400)
     occasions = len({r.occasion_id for r in rows})
     resolved = len({r.occasion_id for r in rows if r.succeeded is not None})
@@ -435,6 +448,40 @@ def harm_recovery(a: Analysis, vpo: float | None) -> dict | None:
     }
 
 
+def _is_final(rows: list, effects: list, planned: int) -> bool:
+    resolved = len({r.occasion_id for r in rows if r.succeeded is not None})
+    return resolved >= planned or all(e.verdict != experiment.VERDICT_UNDERPOWERED for e in effects)
+
+
+def _value_block(report: value.ValueReport, vpo: float | None) -> dict:
+    return {
+        "readable": report.readable,
+        "reason": report.reason,
+        "aggregate_readable": report.aggregate_readable,
+        "occasions_improved": report.occasions_improved,
+        "ci_95": [report.ci_low, report.ci_high],
+        "money": report.money,
+        "value_per_occasion": vpo,
+        "memories": [dataclasses.asdict(m) for m in report.memories],
+    }
+
+
+def _looks_synthetic(record: dict, rows: list) -> bool:
+    if str((record.get("preregistration") or {}).get("notes", "")).startswith(functions.DEMO_NOTE):
+        return True
+    demo = {slug for slug, _ in functions.DEMO_LESSONS}
+    return bool(rows) and all(r.occasion_id.startswith("DEMO-") and r.lesson in demo for r in rows)
+
+
+def record_digest(record: dict) -> str:
+    """The digest a signature binds the whole record by: everything except the signature itself."""
+    body = {k: v for k, v in record.items() if k != "signature"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+SIGNED_OVER = ["org_id", "audited_at", "ledger_root", "evidence.digest", "preregistration_fingerprint", "record"]
+
+
 def build_record(
     root: str, state: dict, *, key: bytes | None, org_id: str, now: datetime.datetime | None = None
 ) -> tuple[dict, str, Analysis]:
@@ -460,21 +507,8 @@ def build_record(
         first_observation_at=min((r.at for r in rows if r.at is not None), default=None),
         actual_primary_outcome=registration.primary_outcome,
     )
-    resolved = len({r.occasion_id for r in rows if r.succeeded is not None})
-    final = resolved >= int(state["planned_occasions"]) or all(
-        e.verdict != experiment.VERDICT_UNDERPOWERED for e in a.effects
-    )
-    ledger = value_report.ledger() if a.value is not None else []
-    signature = None
-    if key is not None:
-        signature = value.sign_ledger(
-            ledger,
-            key,
-            org_id=org_id,
-            issued_at=audited_at,
-            evidence_digest=export.digest,
-            prereg_fingerprint=check.fingerprint,
-        )
+    final = _is_final(rows, a.effects, int(state["planned_occasions"]))
+    ledger = value_report.ledger()
     policy = retrieval_io.read_harm_policy(root)
     hurts = [e.lesson_slug for e in a.effects if e.verdict == experiment.VERDICT_HURTS]
     record = {
@@ -514,16 +548,7 @@ def build_record(
             "withdrawn_automatically": bool(hurts) and policy == "withdraw",
             "recoverable": harm_recovery(a, state.get("value_per_occasion")),
         },
-        "value": {
-            "readable": value_report.readable,
-            "reason": value_report.reason,
-            "aggregate_readable": value_report.aggregate_readable,
-            "occasions_improved": value_report.occasions_improved,
-            "ci_95": [value_report.ci_low, value_report.ci_high],
-            "money": value_report.money,
-            "value_per_occasion": state.get("value_per_occasion"),
-            "memories": [dataclasses.asdict(m) for m in value_report.memories],
-        },
+        "value": _value_block(value_report, state.get("value_per_occasion")),
         "ledger": [dataclasses.asdict(e) for e in ledger],
         "ledger_root": value.ledger_root(ledger),
         # The adaptive-allocation schedules behind any rate change, so a verifier can
@@ -535,9 +560,20 @@ def build_record(
             "occasions": export.n_occasions,
             "file": DATA_NAME,
         },
-        "signature": signature,
-        "signed_over": ["org_id", "audited_at", "ledger_root", "evidence.digest", "preregistration_fingerprint"],
+        "signature": None,
+        "signed_over": SIGNED_OVER,
     }
+    record = json.loads(json.dumps(record))
+    if key is not None:
+        record["signature"] = value.sign_ledger(
+            ledger,
+            key,
+            org_id=org_id,
+            issued_at=audited_at,
+            evidence_digest=export.digest,
+            prereg_fingerprint=check.fingerprint,
+            record_digest=record_digest(record),
+        )
     return record, export.csv_text, a
 
 
@@ -636,8 +672,8 @@ def render_report(record: dict, a: Analysis) -> str:
     lines += [f"Ledger root `{record['ledger_root']}`", f"Data digest `{record['evidence']['digest']}`", ""]
     lines += [
         (
-            "Signed by the issuer over the ledger root, the data digest and the pre-registration "
-            f"fingerprint (HMAC-SHA256, org `{record['org_id']}`, {record['audited_at']})."
+            "Signed by the issuer over the whole record, including the ledger root, the data digest "
+            f"and the pre-registration fingerprint (HMAC-SHA256, org `{record['org_id']}`, {record['audited_at']})."
             if record["signature"]
             else "**Not signed.** The chain and the data digest still check; without an issuer "
             "signature a party with write access could replace the whole package."
@@ -714,7 +750,7 @@ def rows_from_csv(csv_text: str) -> list[integrity.Assignment]:
         raise ProofError("assignments.csv does not have the expected columns")
 
     def when(cell: str):
-        return datetime.datetime.fromisoformat(cell) if cell else None
+        return _parse_iso_utc(cell) if cell else None
 
     rows = []
     for number, cells in enumerate(reader, start=2):
@@ -752,6 +788,16 @@ def _same(a, b) -> bool:
     return a == b
 
 
+def _same_tree(a, b) -> bool:
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_tree(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same_tree(x, y) for x, y in zip(a, b))
+    if isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
+        return False
+    return _same(a, b)
+
+
 def _diff_memories(recorded: list[dict], recomputed: list[dict]) -> list[str]:
     out = []
     by_slug = {m["lesson_slug"]: m for m in recomputed}
@@ -770,6 +816,13 @@ def _diff_memories(recorded: list[dict], recomputed: list[dict]) -> list[str]:
 
 def verify(directory: str, *, key: bytes | None = None) -> list[Check]:
     """Re-derive the package from its own raw data. Never trusts a number it can recompute."""
+    try:
+        return _verify(directory, key)
+    except (KeyError, TypeError, AttributeError, IndexError) as exc:
+        raise ProofError(f"proof.json in {directory} is malformed: {type(exc).__name__}: {exc}") from None
+
+
+def _verify(directory: str, key: bytes | None) -> list[Check]:
     try:
         with open(os.path.join(directory, RECORD_NAME), encoding="utf-8") as fh:
             record = json.load(fh)
@@ -842,9 +895,7 @@ def verify(directory: str, *, key: bytes | None = None) -> list[Check]:
     ledger = a.value.ledger() if a.value is not None else []
     recomputed = [dataclasses.asdict(e) for e in ledger]
     recorded = record["ledger"]
-    same = len(recomputed) == len(recorded) and all(
-        all(_same(x[k], y[k]) for k in x) for x, y in zip(recorded, recomputed)
-    )
+    same = _same_tree(recorded, recomputed)
     checks.append(
         Check(
             "recomputed value ledger",
@@ -855,8 +906,31 @@ def verify(directory: str, *, key: bytes | None = None) -> list[Check]:
         )
     )
 
-    entries = [value.LedgerEntry(**e) for e in recorded]
-    bad = value.verify_ledger(entries)
+    billing = []
+    expected_value = _value_block(a.value, vpo) if a.value is not None else None
+    if not _same_tree(record["value"], expected_value):
+        billing.append("the value figures")
+    if record["ledger_root"] != value.ledger_root(ledger):
+        billing.append("the ledger root")
+    if record["final"] is not _is_final(rows, a.effects, int(record["preregistration"]["planned_occasions"])):
+        billing.append("whether the run is final")
+    if record["synthetic"] is not True and _looks_synthetic(record, rows):
+        billing.append("the synthetic-data label")
+    checks.append(
+        Check(
+            "recomputed billing fields",
+            FAIL if billing else PASS,
+            f"{', '.join(billing)} do(es) not follow from the data and the registered design"
+            if billing
+            else "the value, ledger root, final and synthetic flags follow from the data",
+        )
+    )
+
+    try:
+        entries = [value.LedgerEntry(**e) for e in recorded]
+        bad = value.verify_ledger(entries)
+    except (TypeError, ValueError):
+        entries, bad = [], 0
     checks.append(
         Check(
             "ledger chain",
@@ -901,6 +975,7 @@ def verify(directory: str, *, key: bytes | None = None) -> list[Check]:
             issued_at=record["audited_at"],
             evidence_digest=digest,
             prereg_fingerprint=record["preregistration_fingerprint"],
+            record_digest=record_digest(record) if "record" in (record.get("signed_over") or ()) else "",
         )
         checks.append(
             Check(

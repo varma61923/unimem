@@ -864,3 +864,13 @@ class TestFetchingTheCorpus:
         seen = self._stub(monkeypatch, {"entries": [{"title": "a", "solution_text": "s"}], "n_entries": 1})
         commons_cmd.run_fetch(self._args(tmp_path, limit=10))
         assert seen["limit"] == 10
+
+    def test_refuses_symlinked_parent_directory(self, tmp_path, monkeypatch):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        link_dir = tmp_path / "escape"
+        link_dir.symlink_to(outside)
+        self._stub(monkeypatch, {"entries": [{"title": "a", "solution_text": "s"}], "n_entries": 1})
+        out_path = link_dir / "fetched.jsonl"
+        assert commons_cmd.run_fetch(self._args(tmp_path, out=str(out_path))) == 1
+        assert not (outside / "fetched.jsonl").exists()

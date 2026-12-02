@@ -425,7 +425,7 @@ def prometheus() -> str:
             lines.append(f"# TYPE {name} histogram")
             previous = name
         running = 0
-        for bound, hits in zip((*BUCKETS_MS, "+Inf"), buckets):
+        for bound, hits in zip(BUCKETS_MS + ("+Inf",), buckets):
             running += hits
             lines.append(f"{name}_bucket{_prom_labels(lbl, (('le', str(bound)),))} {running}")
         lines.append(f"{name}_sum{_prom_labels(lbl)} {total:.3f}")
