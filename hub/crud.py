@@ -13,7 +13,7 @@ import time
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import SupportsIndex, SupportsInt
+from typing import Any, SupportsIndex, SupportsInt
 
 from sqlalchemy import (
     Boolean,
@@ -633,7 +633,7 @@ async def _withdraw_from_page(
     would_have_shown = (
         (await session.execute(unfiltered.with_only_columns(Trace.id).offset(offset).limit(limit))).scalars().all()
     )
-    withdrawn = [
+    withdrawn: list[dict[str, Any]] = [
         {"id": trace_id, "reason": harm.REASON, "evidence": harmful[trace_id]}
         for trace_id in would_have_shown
         if trace_id in harmful
@@ -679,8 +679,8 @@ async def _withdraw_from_page(
                 kept.append(trace)
         traces = kept
 
-    missing_title_ids = [w["id"] for w in withdrawn if w["id"] not in known_titles]
-    titles = dict(known_titles)
+    missing_title_ids = [str(w["id"]) for w in withdrawn if str(w["id"]) not in known_titles]
+    titles: dict[str, str] = dict(known_titles)
     if missing_title_ids:
         titles.update(
             {
@@ -693,7 +693,7 @@ async def _withdraw_from_page(
             }
         )
     for entry in withdrawn:
-        entry["title"] = titles.get(entry["id"], "")
+        entry["title"] = titles.get(str(entry["id"]), "")
     return traces, withdrawn
 
 

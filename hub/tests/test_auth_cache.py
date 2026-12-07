@@ -361,7 +361,7 @@ async def test_a_rolled_back_revocation_notifies_no_one(session_factory, config,
         await conn.close()
 
 
-def test_auth_cache_lru_evicts_oldest_used_entry(monkeypatch):
+async def test_auth_cache_lru_evicts_oldest_used_entry(monkeypatch):
     auth.configure_auth_cache(30)
     monkeypatch.setattr(auth, "_AUTH_CACHE_MAX", 2)
     try:

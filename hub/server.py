@@ -1841,9 +1841,6 @@ def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlet
                 factory = getattr(app.state, "memory_projection_factory", None)
                 if factory is not None and hasattr(factory, "close"):
                     await factory.close()
-                from hub import abuse
-
-                abuse.close_shared_pools()
 
     @contextlib.asynccontextmanager
     async def _lifespan_with_scheduler(app):

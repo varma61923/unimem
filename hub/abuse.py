@@ -397,7 +397,7 @@ _shared_pools_lock = threading.Lock()
 def _get_shared_pool(dsn: str) -> _SharedPgPool:
     with _shared_pools_lock:
         pool = _shared_pools.get(dsn)
-        if pool is None:
+        if pool is None or pool.loop.is_closed():
             pool = _SharedPgPool(dsn)
             _shared_pools[dsn] = pool
         return pool
@@ -491,7 +491,8 @@ class PostgresRateLimiter:
         await self._shared.connected_pool.execute(_RATE_LIMIT_SWEEP_SQL, self._limiter_name, self._IDLE_TTL_SECONDS)
 
     def close(self) -> None:
-        self._shared.close()
+        # _shared is process-wide across limiters on the same DSN and is closed on shutdown.
+        return None
 
     def __repr__(self) -> str:
         return f"PostgresRateLimiter(limiter_name={self._limiter_name!r}, capacity={self._capacity!r})"
