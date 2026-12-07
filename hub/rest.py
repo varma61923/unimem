@@ -102,6 +102,7 @@ def add_rest_routes(
     signup_enabled: bool = False,
     oblivious_replica_resolver=None,
     oblivious_clearance_resolver=None,
+    jwks_cache=None,
 ) -> None:
     """Register the `/api/v1/*` routes. Call only when the REST API is enabled."""
 
@@ -110,21 +111,10 @@ def add_rest_routes(
     delegation.install(app, config)
     auth_limiter = make_named_limiter(config, config.auth_attempts_per_minute, config.auth_attempts_burst, "rest_auth")
     identity_provider = config.identity_provider()
-    jwks_cache = None
-    if identity_provider is not None and identity_provider.jwks_uri:
-        from hub.sso import JWKSCache
+    if jwks_cache is None and identity_provider is not None and identity_provider.jwks_uri:
+        from hub.sso import build_jwks_cache
 
-        def fetch_jwks(uri: str) -> dict:
-            import httpx
-
-            response = httpx.get(uri, timeout=5.0, follow_redirects=False)
-            response.raise_for_status()
-            document = response.json()
-            if not isinstance(document, dict):
-                raise ValueError("OIDC JWKS response must be a JSON object")
-            return document
-
-        jwks_cache = JWKSCache(fetch_jwks)
+        jwks_cache = build_jwks_cache(identity_provider)
     signup_limiter = make_named_limiter(config, 1, 2, "signup")
     # Per-org ceiling on authenticated calls, the REST twin of the MCP
     # middleware's read limiter: the auth limiter above is refunded for a
@@ -193,8 +183,10 @@ def add_rest_routes(
             return None, _json_error(401, "unauthorized", "OIDC bearer token was rejected or is not linked")
         if not raw_key:
             return None, _json_error(401, "unauthorized", "X-API-Key or linked OIDC bearer token is required")
-        async with session_scope(session_factory, operator=True) as session:
-            authenticated = await auth.verify_api_key(session, raw_key)
+        authenticated = auth.cached_key(raw_key)
+        if authenticated is None:
+            async with session_scope(session_factory, operator=True) as session:
+                authenticated = await auth.verify_api_key(session, raw_key)
         if authenticated is None:
             return None, _json_error(401, "unauthorized", "that key was not accepted")
         # The limiter bounds failed guesses; a valid key must not spend the budget.

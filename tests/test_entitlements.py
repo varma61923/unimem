@@ -184,3 +184,26 @@ def test_compiled_hub_refuses_to_start_without_a_license(monkeypatch):
     monkeypatch.setenv("HUB_DEPLOYMENT_MODE", "saas")
     with pytest.raises(PermissionError, match="does not permit mode"):
         licensing.enforce_hub_license(config)
+
+
+def test_status_cache_is_thread_safe():
+    from concurrent.futures import ThreadPoolExecutor
+
+    entitlements._CACHE.clear()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: entitlements.status(), range(64)))
+    assert all(res.plan == results[0].plan for res in results)
+
+
+def test_frontier_protocol_imports_without_memory_authority_cycle():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, unimem.frontier_protocol; assert 'unimem.memory_authority' not in sys.modules",
+        ],
+        check=True,
+    )

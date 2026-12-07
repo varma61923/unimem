@@ -256,6 +256,7 @@ async def _open_session(hub_url: str, api_key: str, timeout_seconds: float):
     probe = HttpStatusProbe()
     http_client = httpx.AsyncClient(
         headers={"Authorization": f"Bearer {api_key}"},
+        follow_redirects=False,
         timeout=httpx.Timeout(
             connect=min(timeout_seconds, _HTTP_CONNECT_TIMEOUT_SECONDS),
             read=timeout_seconds,
@@ -856,7 +857,7 @@ async def _call_tool(
         attempts = attempt
         try:
             async with open_hub_session(hub_url, api_key, timeout_seconds, max_attempts=1) as one_shot:
-                return await one_shot.call(name, arguments)
+                return await one_shot.call(name, arguments, retry_transport=retry_transport)
         except (HubConfigurationError, HubToolError, HubAuthError, HubClientUnavailable):
             raise
         except HubConnectionError as exc:

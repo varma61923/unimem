@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -18,6 +19,10 @@ DEFAULT_JWKS_TTL_SECONDS = 3600
 DEFAULT_CLOCK_SKEW_SECONDS = 60
 
 UNKNOWN_KID_REFETCH_SECONDS = 60
+
+MAX_JWKS_BYTES = 1_048_576
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 # How long a cached key set may stand in for an unreachable JWKS endpoint.
 # Bounded so that blocking the fetch cannot keep a rotated-out key trusted
@@ -173,12 +178,45 @@ class JWKSCache:
 
     def invalidate(self, jwks_uri: str = "") -> None:
         """Force the next `get` to refetch. `""` clears every entry."""
-        if jwks_uri:
-            self._cached.pop(jwks_uri, None)
-            self._retry_not_before.pop(jwks_uri, None)
-        else:
-            self._cached.clear()
-            self._retry_not_before.clear()
+        with self._refetch_lock:
+            if jwks_uri:
+                self._cached.pop(jwks_uri, None)
+                self._retry_not_before.pop(jwks_uri, None)
+            else:
+                self._cached.clear()
+                self._retry_not_before.clear()
+
+
+def fetch_jwks(uri: str, *, timeout_seconds: float = 5.0) -> dict:
+    """Fetch an OIDC JWKS document over HTTPS (or loopback HTTP) without redirects or unbounded reads."""
+    parts = urlsplit(uri)
+    hostname = (parts.hostname or "").lower()
+    if parts.scheme != "https" and not (parts.scheme == "http" and hostname in _LOOPBACK_HOSTS):
+        raise ValueError("OIDC JWKS URI must use https (or http for localhost)")
+    if not parts.netloc:
+        raise ValueError("OIDC JWKS URI must include a host")
+
+    import httpx
+
+    with httpx.Client(timeout=timeout_seconds, follow_redirects=False, trust_env=False) as client:
+        with client.stream("GET", uri) as response:
+            response.raise_for_status()
+            buf = bytearray()
+            for chunk in response.iter_bytes():
+                buf.extend(chunk)
+                if len(buf) > MAX_JWKS_BYTES:
+                    raise ValueError(f"OIDC JWKS document exceeds {MAX_JWKS_BYTES} bytes")
+    document = json.loads(bytes(buf).decode("utf-8"))
+    if not isinstance(document, dict):
+        raise ValueError("OIDC JWKS response must be a JSON object")
+    return document
+
+
+def build_jwks_cache(provider: IdentityProvider | None) -> JWKSCache | None:
+    """Construct a JWKSCache bound to the hardened JWKS fetcher when a provider carries a jwks_uri."""
+    if provider is not None and provider.jwks_uri:
+        return JWKSCache(fetch_jwks)
+    return None
 
 
 class UnknownKid(IdentityError):

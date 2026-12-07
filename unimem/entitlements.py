@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -207,7 +208,18 @@ def features_for(plan: str, explicit: tuple[str, ...] | list[str] = ()) -> froze
 # Resolved editions, each with the wall-clock time (epoch seconds) it stays valid until:
 # a verified license until its expiry, a refused one briefly (it may become active).
 _CACHE: dict[tuple, tuple[Status, float]] = {}
+_CACHE_LOCK = threading.Lock()
 _REFUSAL_TTL = 60.0
+
+
+def _reset_cache_after_fork() -> None:
+    global _CACHE_LOCK
+    _CACHE.clear()
+    _CACHE_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_cache_after_fork)
 
 
 def status(*, now: str | None = None) -> Status:
@@ -219,10 +231,13 @@ def status(*, now: str | None = None) -> Status:
     except (PermissionError, ValueError) as exc:
         return Status("free", enforced, compiled, features_for("free"), error=str(exc))
     cache_key = (token, key, source, enforced, now)
-    if now is None and cache_key in _CACHE:
-        cached, valid_until = _CACHE[cache_key]
-        if time.time() < valid_until:
-            return cached
+    if now is None:
+        with _CACHE_LOCK:
+            cached_entry = _CACHE.get(cache_key)
+            if cached_entry is not None:
+                cached, valid_until = cached_entry
+                if time.time() < valid_until:
+                    return cached
     result = Status("free", enforced, compiled, features_for("free"), authority=source)
     if token:
         if key is None:
@@ -260,8 +275,9 @@ def status(*, now: str | None = None) -> Status:
             valid_until = capabilities.moment(result.claims["expires_at"]).timestamp()
         else:
             valid_until = time.time() + _REFUSAL_TTL if token else float("inf")
-        _CACHE.clear()
-        _CACHE[cache_key] = (result, valid_until)
+        with _CACHE_LOCK:
+            _CACHE.clear()
+            _CACHE[cache_key] = (result, valid_until)
     return result
 
 

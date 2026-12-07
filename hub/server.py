@@ -111,6 +111,7 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         trusted_proxy_hops: int = 0,
         identity_provider=None,
         capability_config=None,
+        jwks_cache=None,
     ):
         super().__init__(app)
         self._capability_config = capability_config
@@ -120,19 +121,17 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         self._read_rate_limiter = read_rate_limiter
         self._trusted_proxy_hops = trusted_proxy_hops
         self._identity_provider = identity_provider
-        self._jwks_cache = None
-        if identity_provider is not None and identity_provider.jwks_uri:
-            from hub.sso import JWKSCache
+        self._jwks_cache = jwks_cache
+        if self._jwks_cache is None and identity_provider is not None and identity_provider.jwks_uri:
+            from hub.sso import build_jwks_cache
 
-            self._jwks_cache = JWKSCache(self._fetch_jwks)
+            self._jwks_cache = build_jwks_cache(identity_provider)
 
     @staticmethod
     def _fetch_jwks(uri: str) -> dict:
-        import httpx
+        from hub.sso import fetch_jwks
 
-        response = httpx.get(uri, timeout=5.0)
-        response.raise_for_status()
-        return response.json()
+        return fetch_jwks(uri)
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
@@ -1755,6 +1754,11 @@ def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlet
             config=config,
         )
 
+    from hub import sso
+
+    identity_provider = config.identity_provider()
+    shared_jwks_cache = sso.build_jwks_cache(identity_provider)
+
     if config.rest_api_enabled:
         add_rest_routes(
             inner_app,
@@ -1763,6 +1767,7 @@ def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlet
             rate_limiter=rate_limiter,
             trusted_proxy_hops=config.trusted_proxy_hops,
             signup_enabled=config.signup_enabled,
+            jwks_cache=shared_jwks_cache,
         )
 
     if config.stripe_webhook_secret:
@@ -1813,8 +1818,9 @@ def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlet
         auth_rate_limiter=make_auth_rate_limiter(config),
         read_rate_limiter=make_read_rate_limiter(config),
         trusted_proxy_hops=config.trusted_proxy_hops,
-        identity_provider=config.identity_provider(),
+        identity_provider=identity_provider,
         capability_config=config,
+        jwks_cache=shared_jwks_cache,
     )
     _previous_lifespan = inner_app.router.lifespan_context
 
@@ -1835,6 +1841,9 @@ def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlet
                 factory = getattr(app.state, "memory_projection_factory", None)
                 if factory is not None and hasattr(factory, "close"):
                     await factory.close()
+                from hub import abuse
+
+                abuse.close_shared_pools()
 
     @contextlib.asynccontextmanager
     async def _lifespan_with_scheduler(app):

@@ -272,6 +272,9 @@ def _scan_listing(ldir: str) -> _Listing:
                 continue
             try:
                 st = entry.stat()
+                if st.st_dev == 0 and st.st_ino == 0:
+                    # Windows DirEntry.stat() omits volume serial and file index; match os.stat() identity.
+                    st = os.stat(entry.path)
             except OSError:
                 continue
             path = prefix + name

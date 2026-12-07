@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import collections
 import concurrent.futures
 import ipaddress
@@ -341,7 +342,13 @@ class _SharedPgPool:
                 self.loop.close()
 
     async def _setup(self, asyncpg, dsn: str):
-        pool = await asyncpg.create_pool(dsn, min_size=self._POOL_MIN_SIZE, max_size=self._POOL_MAX_SIZE)
+        pool = await asyncpg.create_pool(
+            dsn,
+            min_size=self._POOL_MIN_SIZE,
+            max_size=self._POOL_MAX_SIZE,
+            command_timeout=_POOL_CALL_TIMEOUT_SECONDS,
+            max_inactive_connection_lifetime=300.0,
+        )
         try:
             async with pool.acquire() as conn:
                 if not await conn.fetchval(_RATE_LIMIT_TABLE_EXISTS_SQL):
@@ -349,6 +356,38 @@ class _SharedPgPool:
         except asyncpg.exceptions.DuplicateTableError:
             pass
         return pool
+
+    def close(self) -> None:
+        self._stop_event.set()
+        if self.loop.is_closed():
+            return
+
+        async def _shutdown_pool() -> None:
+            pool = self.pool
+            self.pool = None
+            if pool is not None:
+                try:
+                    await asyncio.wait_for(pool.close(), timeout=5.0)
+                except Exception:
+                    pool.terminate()
+
+        def _stop_loop() -> None:
+            try:
+                task = self.loop.create_task(_shutdown_pool())
+                task.add_done_callback(lambda _t: self.loop.stop())
+            except RuntimeError:
+                self.loop.stop()
+
+        try:
+            if self.loop.is_running():
+                self.loop.call_soon_threadsafe(_stop_loop)
+                if self._thread is not threading.current_thread():
+                    self._thread.join(timeout=5.0)
+            else:
+                self.loop.run_until_complete(_shutdown_pool())
+                self.loop.close()
+        except Exception:
+            pass
 
 
 _shared_pools: dict[str, _SharedPgPool] = {}
@@ -362,6 +401,18 @@ def _get_shared_pool(dsn: str) -> _SharedPgPool:
             pool = _SharedPgPool(dsn)
             _shared_pools[dsn] = pool
         return pool
+
+
+def close_shared_pools() -> None:
+    """Close all process-wide postgres rate-limiter pools cleanly on shutdown."""
+    with _shared_pools_lock:
+        pools = list(_shared_pools.values())
+        _shared_pools.clear()
+    for shared_pool in pools:
+        shared_pool.close()
+
+
+atexit.register(close_shared_pools)
 
 
 class PostgresRateLimiter:
@@ -439,7 +490,8 @@ class PostgresRateLimiter:
     async def _sweep_idle_rows(self) -> None:
         await self._shared.connected_pool.execute(_RATE_LIMIT_SWEEP_SQL, self._limiter_name, self._IDLE_TTL_SECONDS)
 
-    def close(self) -> None: ...
+    def close(self) -> None:
+        self._shared.close()
 
     def __repr__(self) -> str:
         return f"PostgresRateLimiter(limiter_name={self._limiter_name!r}, capacity={self._capacity!r})"

@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import secrets
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -201,7 +202,7 @@ class UserPrincipal(AuthenticatedKey):
 
 _AUTH_CACHE_TTL = 0.0
 _AUTH_CACHE_MAX = 4096
-_AUTH_CACHE: dict[str, tuple[float, "AuthenticatedKey"]] = {}
+_AUTH_CACHE: OrderedDict[str, tuple[float, "AuthenticatedKey"]] = OrderedDict()
 _AUTH_CACHE_GENERATION = 0
 _AUTH_CACHE_REQUIRES_LISTENER = False
 _AUTH_CACHE_LISTENER_LIVE = False
@@ -249,12 +250,14 @@ def cached_key(raw_key: str) -> "AuthenticatedKey | None":
     """A verified key remembered from the last few seconds, or None. Costs no database access."""
     if not raw_key or not _cache_usable():
         return None
-    entry = _AUTH_CACHE.get(_key_hmac(raw_key))
+    hmac_key = _key_hmac(raw_key)
+    entry = _AUTH_CACHE.get(hmac_key)
     if entry is None:
         return None
     if time.monotonic() >= entry[0]:
-        _AUTH_CACHE.pop(_key_hmac(raw_key), None)
+        _AUTH_CACHE.pop(hmac_key, None)
         return None
+    _AUTH_CACHE.move_to_end(hmac_key)
     return entry[1]
 
 
@@ -266,9 +269,11 @@ def _remember(raw_key: str, key: "AuthenticatedKey") -> None:
         window = min(window, (key.expires_at - datetime.now(timezone.utc)).total_seconds())
         if window <= 0:
             return
-    if len(_AUTH_CACHE) >= _AUTH_CACHE_MAX:
-        _AUTH_CACHE.clear()
-    _AUTH_CACHE[_key_hmac(raw_key)] = (time.monotonic() + window, key)
+    hmac_key = _key_hmac(raw_key)
+    while len(_AUTH_CACHE) >= _AUTH_CACHE_MAX and hmac_key not in _AUTH_CACHE:
+        _AUTH_CACHE.popitem(last=False)
+    _AUTH_CACHE[hmac_key] = (time.monotonic() + window, key)
+    _AUTH_CACHE.move_to_end(hmac_key)
 
 
 _DEPLOYMENT_REGION = ""

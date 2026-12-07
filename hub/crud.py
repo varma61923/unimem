@@ -639,6 +639,7 @@ async def _withdraw_from_page(
         if trace_id in harmful
     ]
 
+    known_titles: dict[str, str] = {t.id: t.title for t in traces}
     if traces:
         originals = list(
             (
@@ -655,8 +656,12 @@ async def _withdraw_from_page(
             .scalars()
             .all()
         )
-        page = await _hydrate(session, traces)
-        representative_of = _cluster_representatives(page + await _hydrate(session, originals))
+        known_titles.update({t.id: t.title for t in originals})
+        # Cluster deduplication needs only Trace columns; skip hydrating votes/relations here
+        # because search_traces hydrates the kept page afterward.
+        page = [_to_wire(t, [], []) for t in traces]
+        original_summaries = [_to_wire(t, [], []) for t in originals]
+        representative_of = _cluster_representatives(page + original_summaries)
         harmful_units = {representative_of.get(t.id, t.id): t.id for t in originals}
         kept: list[Trace] = []
         for trace in traces:
@@ -674,20 +679,19 @@ async def _withdraw_from_page(
                 kept.append(trace)
         traces = kept
 
-    titles = (
-        {
-            row_key: row_value
-            for row_key, row_value in (
-                await session.execute(
-                    select(Trace.id, Trace.title).where(
-                        Trace.org_id == org_id, Trace.id.in_([w["id"] for w in withdrawn])
+    missing_title_ids = [w["id"] for w in withdrawn if w["id"] not in known_titles]
+    titles = dict(known_titles)
+    if missing_title_ids:
+        titles.update(
+            {
+                row_key: row_value
+                for row_key, row_value in (
+                    await session.execute(
+                        select(Trace.id, Trace.title).where(Trace.org_id == org_id, Trace.id.in_(missing_title_ids))
                     )
-                )
-            ).all()
-        }
-        if withdrawn
-        else {}
-    )
+                ).all()
+            }
+        )
     for entry in withdrawn:
         entry["title"] = titles.get(entry["id"], "")
     return traces, withdrawn

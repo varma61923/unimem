@@ -3748,18 +3748,24 @@ def build_server(root: str, *, allow_approval: bool = True):
 
 
 _SECTION_PATTERNS: dict[str, re.Pattern] = {}
+_SECTION_PATTERNS_LOCK = threading.Lock()
 
 
 def _section_pattern(name: str) -> re.Pattern:
     """Compiled `## <name>` matcher, cached: one compile per section name."""
-    pattern = _SECTION_PATTERNS.get(name)
+    with _SECTION_PATTERNS_LOCK:
+        pattern = _SECTION_PATTERNS.get(name)
     if pattern is None:
         pattern = re.compile(
             rf"^(##\s*{re.escape(name)}\s*\n)(.*?)(?=\n##\s|\Z)",
             re.DOTALL | re.MULTILINE | re.IGNORECASE,
         )
-        if len(_SECTION_PATTERNS) < 64:
-            _SECTION_PATTERNS[name] = pattern
+        with _SECTION_PATTERNS_LOCK:
+            existing = _SECTION_PATTERNS.get(name)
+            if existing is not None:
+                return existing
+            if len(_SECTION_PATTERNS) < 64:
+                _SECTION_PATTERNS[name] = pattern
     return pattern
 
 
