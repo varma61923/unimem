@@ -195,12 +195,11 @@ def test_vendor_reads_reject_compression_before_decoding(encoding):
 
 
 def test_rejects_ssrf_metadata_private_obfuscated_fragments_and_dns_rebinding(monkeypatch):
+    import contextlib
     import socket
 
-    import httpx
-
     scope = {"tenant_id": "t1"}
-    dummy = Client(lambda *a, **kw: Response({"results": []}))
+    dummy = Client({"results": []})
 
     for bad_url in (
         "http://api.example/retrieve",
@@ -247,6 +246,12 @@ def test_rejects_ssrf_metadata_private_obfuscated_fragments_and_dns_rebinding(mo
     # DNS rebinding between construction and query() must be blocked before issuing POST
     answers = iter(["93.184.216.34", "127.0.0.1"])
     posted = []
+
+    class _TrackingClient:
+        def post(self, *args, **kwargs):
+            posted.append(1)
+            return Response({"results": []})
+
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
@@ -256,13 +261,42 @@ def test_rejects_ssrf_metadata_private_obfuscated_fragments_and_dns_rebinding(mo
         "mem0",
         endpoint="https://rebind.example/retrieve",
         scope=scope,
-        client=Client(lambda *a, **kw: posted.append(1) or Response({"results": []})),
+        client=_TrackingClient(),
     )
     with pytest.raises(ValueError, match="memory read failed"):
         adapter.search("query")
     assert posted == []
 
-    # HTTP 3xx redirects are also refused
+    # HTTP 3xx redirects are also refused (both post and stream transports)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
+    )
+
+    class _RedirectPostClient:
+        def post(self, *args, **kwargs):
+            return SimpleNamespace(status_code=302, headers={"Location": "http://169.254.169.254/"})
+
+    class _RedirectStreamClient:
+        @contextlib.contextmanager
+        def stream(self, *args, **kwargs):
+            yield SimpleNamespace(status_code=302, headers={"Location": "http://169.254.169.254/"})
+
+    for redirect_client in (_RedirectPostClient(), _RedirectStreamClient()):
+        redir_adapter = memory_adapters.VendorReadAdapter(
+            "mem0", endpoint="https://vendor.example/retrieve", scope=scope, client=redirect_client
+        )
+        with pytest.raises(ValueError, match="redirect"):
+            redir_adapter._post_bounded({"query": "x"}, 1024)
+        with pytest.raises(ValueError, match="memory read failed"):
+            redir_adapter.search("query")
+
+
+def test_httpx_vendor_reads_reject_redirects(monkeypatch):
+    import socket
+
+    httpx = pytest.importorskip("httpx")
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
@@ -273,7 +307,7 @@ def test_rejects_ssrf_metadata_private_obfuscated_fragments_and_dns_rebinding(mo
         follow_redirects=False,
     )
     redir_adapter = memory_adapters.VendorReadAdapter(
-        "mem0", endpoint="https://vendor.example/retrieve", scope=scope, client=redirect_client
+        "mem0", endpoint="https://vendor.example/retrieve", scope={"tenant_id": "t1"}, client=redirect_client
     )
     with pytest.raises(ValueError, match="redirect"):
         redir_adapter._post_bounded({"query": "x"}, 1024)

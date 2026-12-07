@@ -123,7 +123,7 @@ def search(
     nodes = index.nodes
 
     effective = context if context is not None else ([scope] if scope else [])
-    candidates = []
+    candidates: list[tuple[graph.GraphEdge, str, str, str]] = []
     for edge in index.edges:
         if len(candidates) >= MAX_EDGES:
             break

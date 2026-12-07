@@ -169,6 +169,15 @@ class TestANarrowKeyCannotEscalate:
             ):
                 assert payload(await mcp.call_tool(tool, args))["error"] == "forbidden"
 
+    async def test_a_key_with_missing_scopes_is_forbidden_on_every_tool_surface(self, mcp, org):
+        with _Scoped(org, None):
+            for tool, args in (
+                ("search_traces", {"query": "x"}),
+                ("list_tags", {}),
+                ("account_usage", {}),
+            ):
+                assert payload(await mcp.call_tool(tool, args))["error"] == "forbidden"
+
     async def test_the_refusal_says_re_authenticating_will_not_help(self, mcp, org):
         with _Scoped(org, ("read",)):
             result = payload(await mcp.call_tool("vote_trace", {"id": "x", "vote": "up"}))
@@ -182,8 +191,8 @@ class TestAWideKeyStillWorks:
             result = payload(await mcp.call_tool("list_tags", {}))
         assert result.get("error") != "forbidden"
 
-    async def test_a_legacy_key_reaches_every_tool_surface(self, mcp, org):
-        with _Scoped(org, None):
+    async def test_a_default_scoped_key_reaches_every_tool_surface(self, mcp, org):
+        with _Scoped(org, scopes.DEFAULT_SCOPES):
             for tool, args in (
                 ("search_traces", {"query": "x"}),
                 ("list_tags", {}),

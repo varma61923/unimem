@@ -448,6 +448,8 @@ def _validate_vendor_endpoint(endpoint: str, *, fail_on_dns_error: bool) -> None
         raise ValueError("memory endpoint DNS resolution returned no addresses")
     for info in infos:
         sockaddr = info[4]
+        if not isinstance(sockaddr[0], str):
+            raise ValueError("memory endpoint resolved to unsupported address family")
         raw_ip = sockaddr[0].split("%", 1)[0]
         _check_public_ip(ipaddress.ip_address(raw_ip))
 

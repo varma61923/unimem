@@ -1023,7 +1023,7 @@ def forest_plot(effects: list[dict]) -> str:
     ]
 
     def rate(value: object) -> float:
-        return float(value) if _finite(value) else 0.0
+        return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else 0.0
 
     zero = pos(0.0)
     for e in rows:
