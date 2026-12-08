@@ -3417,7 +3417,7 @@ def add_console_routes(
             auto_refresh_seconds=20,
         )
 
-    def _mount(path: str, endpoint, *, methods: list[str]) -> None:
+    def _refresh(endpoint):
         async def wrapped(request: Request) -> Response:
             token = _pending_refresh.set(None)
             try:
@@ -3454,50 +3454,84 @@ def add_console_routes(
             finally:
                 _pending_refresh.reset(token)
 
-        app.add_route(path, wrapped, methods=methods)
+        return wrapped
 
-    _mount(f"{CONSOLE_PATH}/signin", signin_page, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/signin", refuse_cross_origin(signin), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/signout", refuse_cross_origin(signout), methods=["GET", "POST"])
-    _mount(CONSOLE_PATH, overview, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/learning", learning_page, methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/signin", _refresh(signin_page), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/signin", refuse_cross_origin(_refresh(signin)), methods=["POST"])
+    app.add_route(f"{CONSOLE_PATH}/signout", refuse_cross_origin(_refresh(signout)), methods=["GET", "POST"])
+    app.add_route(CONSOLE_PATH, _refresh(overview), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/learning", _refresh(learning_page), methods=["GET"])
     for operation in ("configure", "run", "rollback"):
-        _mount(f"{CONSOLE_PATH}/learning/{operation}", refuse_cross_origin(learning_change), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/proof", proof, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/proof/share", refuse_cross_origin(proof_share), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/proof/share/revoke", refuse_cross_origin(proof_share_revoke), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/proof/shared/{{token}}", proof_shared, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/proof/assignments.csv", assignments_csv, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/proof/experiment/start", refuse_cross_origin(experiment_start), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/proof/experiment/stop", refuse_cross_origin(experiment_stop), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/billing/checkout", refuse_cross_origin(billing_checkout), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/billing/portal", refuse_cross_origin(billing_portal), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/memory", memory, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/kb", knowledge_base, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/kb/submit", refuse_cross_origin(kb_submit), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/kb/vote", refuse_cross_origin(kb_vote), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/kb/auto-contribute", refuse_cross_origin(kb_auto_contribute), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/users", users_page, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/users/create", refuse_cross_origin(users_create), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/users/{{user_id}}/role", refuse_cross_origin(users_set_role), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/users/{{user_id}}/disable", refuse_cross_origin(users_disable), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/users/{{user_id}}/enable", refuse_cross_origin(users_enable), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/keys", keys_page, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/keys/issue", refuse_cross_origin(keys_issue), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/keys/{{key_id}}/rotate", refuse_cross_origin(keys_rotate), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/keys/{{key_id}}/revoke", refuse_cross_origin(keys_revoke), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/alerts", alerts_page, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/alerts/create", refuse_cross_origin(alerts_create), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/alerts/{{rule_id}}/delete", refuse_cross_origin(alerts_delete), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/alerts/generate-report", refuse_cross_origin(alerts_generate_report), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/webhooks", webhooks_page, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/webhooks/create", refuse_cross_origin(webhooks_create), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/webhooks/{{endpoint_id}}/rotate", refuse_cross_origin(webhooks_rotate), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/webhooks/{{endpoint_id}}/disable", refuse_cross_origin(webhooks_disable), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/audit", audit_page, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/incidents", incidents_page, methods=["GET"])
-    _mount(f"{CONSOLE_PATH}/incidents/freeze", refuse_cross_origin(incidents_freeze), methods=["POST"])
-    _mount(f"{CONSOLE_PATH}/incidents/{{incident_id}}/pack", incidents_download, methods=["GET"])
+        app.add_route(
+            f"{CONSOLE_PATH}/learning/{operation}", refuse_cross_origin(_refresh(learning_change)), methods=["POST"]
+        )
+    app.add_route(f"{CONSOLE_PATH}/proof", _refresh(proof), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/proof/share", refuse_cross_origin(_refresh(proof_share)), methods=["POST"])
+    app.add_route(
+        f"{CONSOLE_PATH}/proof/share/revoke", refuse_cross_origin(_refresh(proof_share_revoke)), methods=["POST"]
+    )
+    app.add_route(f"{CONSOLE_PATH}/proof/shared/{{token}}", _refresh(proof_shared), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/proof/assignments.csv", _refresh(assignments_csv), methods=["GET"])
+    app.add_route(
+        f"{CONSOLE_PATH}/proof/experiment/start", refuse_cross_origin(_refresh(experiment_start)), methods=["POST"]
+    )
+    app.add_route(
+        f"{CONSOLE_PATH}/proof/experiment/stop", refuse_cross_origin(_refresh(experiment_stop)), methods=["POST"]
+    )
+    app.add_route(f"{CONSOLE_PATH}/billing/checkout", refuse_cross_origin(_refresh(billing_checkout)), methods=["POST"])
+    app.add_route(f"{CONSOLE_PATH}/billing/portal", refuse_cross_origin(_refresh(billing_portal)), methods=["POST"])
+    app.add_route(f"{CONSOLE_PATH}/memory", _refresh(memory), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/kb", _refresh(knowledge_base), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/kb/submit", refuse_cross_origin(_refresh(kb_submit)), methods=["POST"])
+    app.add_route(f"{CONSOLE_PATH}/kb/vote", refuse_cross_origin(_refresh(kb_vote)), methods=["POST"])
+    app.add_route(
+        f"{CONSOLE_PATH}/kb/auto-contribute", refuse_cross_origin(_refresh(kb_auto_contribute)), methods=["POST"]
+    )
+    app.add_route(f"{CONSOLE_PATH}/users", _refresh(users_page), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/users/create", refuse_cross_origin(_refresh(users_create)), methods=["POST"])
+    app.add_route(
+        f"{CONSOLE_PATH}/users/{{user_id}}/role", refuse_cross_origin(_refresh(users_set_role)), methods=["POST"]
+    )
+    app.add_route(
+        f"{CONSOLE_PATH}/users/{{user_id}}/disable", refuse_cross_origin(_refresh(users_disable)), methods=["POST"]
+    )
+    app.add_route(
+        f"{CONSOLE_PATH}/users/{{user_id}}/enable", refuse_cross_origin(_refresh(users_enable)), methods=["POST"]
+    )
+    app.add_route(f"{CONSOLE_PATH}/keys", _refresh(keys_page), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/keys/issue", refuse_cross_origin(_refresh(keys_issue)), methods=["POST"])
+    app.add_route(
+        f"{CONSOLE_PATH}/keys/{{key_id}}/rotate", refuse_cross_origin(_refresh(keys_rotate)), methods=["POST"]
+    )
+    app.add_route(
+        f"{CONSOLE_PATH}/keys/{{key_id}}/revoke", refuse_cross_origin(_refresh(keys_revoke)), methods=["POST"]
+    )
+    app.add_route(f"{CONSOLE_PATH}/alerts", _refresh(alerts_page), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/alerts/create", refuse_cross_origin(_refresh(alerts_create)), methods=["POST"])
+    app.add_route(
+        f"{CONSOLE_PATH}/alerts/{{rule_id}}/delete", refuse_cross_origin(_refresh(alerts_delete)), methods=["POST"]
+    )
+    app.add_route(
+        f"{CONSOLE_PATH}/alerts/generate-report",
+        refuse_cross_origin(_refresh(alerts_generate_report)),
+        methods=["POST"],
+    )
+    app.add_route(f"{CONSOLE_PATH}/webhooks", _refresh(webhooks_page), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/webhooks/create", refuse_cross_origin(_refresh(webhooks_create)), methods=["POST"])
+    app.add_route(
+        f"{CONSOLE_PATH}/webhooks/{{endpoint_id}}/rotate",
+        refuse_cross_origin(_refresh(webhooks_rotate)),
+        methods=["POST"],
+    )
+    app.add_route(
+        f"{CONSOLE_PATH}/webhooks/{{endpoint_id}}/disable",
+        refuse_cross_origin(_refresh(webhooks_disable)),
+        methods=["POST"],
+    )
+    app.add_route(f"{CONSOLE_PATH}/audit", _refresh(audit_page), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/incidents", _refresh(incidents_page), methods=["GET"])
+    app.add_route(f"{CONSOLE_PATH}/incidents/freeze", refuse_cross_origin(_refresh(incidents_freeze)), methods=["POST"])
+    app.add_route(f"{CONSOLE_PATH}/incidents/{{incident_id}}/pack", _refresh(incidents_download), methods=["GET"])
 
 
 __all__ = ["CONSOLE_PATH", "add_console_routes", "issue_session", "read_session"]
