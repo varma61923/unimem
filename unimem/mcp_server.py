@@ -3616,8 +3616,8 @@ def build_server(root: str, *, allow_approval: bool = True):
         )
 
     if hasattr(mcp, "resource"):
+        from unimem import _mcp_resource_callable
 
-        @mcp.resource("unimem://beliefs/{identity}")
         def belief_diff(identity: str) -> str:
             """Current admitted diff for the registered subscription cursor."""
             from unimem import change_stream
@@ -3633,6 +3633,8 @@ def build_server(root: str, *, allow_approval: bool = True):
                 allow_nan=False,
                 separators=(",", ":"),
             )
+
+        mcp.resource("unimem://beliefs/{identity}")(_mcp_resource_callable(belief_diff))
 
         lowlevel = getattr(mcp, "_lowlevel_server", None) or getattr(mcp, "_mcp_server", None)
         if lowlevel is not None and hasattr(lowlevel, "add_request_handler"):
@@ -3678,7 +3680,6 @@ def build_server(root: str, *, allow_approval: bool = True):
                 "resources/unsubscribe", mcp_types.UnsubscribeRequestParams, native_belief_unsubscribe
             )
 
-        @mcp.resource("unimem://profile")
         def active_space_profile() -> str:
             """Synthesized active space profile combining working memory blocks,
             high-confidence facts, and fleet status.
@@ -3712,10 +3713,13 @@ def build_server(root: str, *, allow_approval: bool = True):
             lines.append(f"- Raw Traces: {status.traces}")
             return "\n".join(lines)
 
-        @mcp.resource("unimem://graph")
+        mcp.resource("unimem://profile")(_mcp_resource_callable(active_space_profile))
+
         def active_knowledge_graph() -> str:
             """Active knowledge graph rendered as Mermaid diagram and entity edges."""
             return graph_mod.export_mermaid(root)
+
+        mcp.resource("unimem://graph")(_mcp_resource_callable(active_knowledge_graph))
 
     if hasattr(mcp, "call_tool"):
         _orig_call_tool = mcp.call_tool

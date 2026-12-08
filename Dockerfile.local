@@ -52,7 +52,8 @@ COPY --from=builder /install /usr/local
 RUN useradd --create-home --uid 10001 unimem \
     && mkdir -p /data && chown unimem:unimem /data
 COPY deploy/docker/local-entrypoint.sh /usr/local/bin/unimem-entrypoint
-RUN chmod 0755 /usr/local/bin/unimem-entrypoint
+RUN sed -i 's/\r$//' /usr/local/bin/unimem-entrypoint \
+    && chmod 0755 /usr/local/bin/unimem-entrypoint
 
 USER unimem
 WORKDIR /data

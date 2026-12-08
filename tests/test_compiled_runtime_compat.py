@@ -73,3 +73,38 @@ def test_package_data_loaders_work_beside_compiled_so_without_source_py(monkeypa
     resolved = Path(paths.schemas_dir())
     assert resolved == pkg / "schemas"
     assert (resolved / "fact.schema.json").is_file()
+
+
+def test_mcp_resource_callable_wraps_non_python_functions():
+    import inspect
+
+    from unimem import _mcp_resource_callable
+
+    class CompiledLikeZero:
+        __name__ = "active_space_profile"
+        __doc__ = "profile doc"
+
+        def __call__(self) -> str:
+            return "ok"
+
+    class CompiledLikeIdentity:
+        __name__ = "belief_diff"
+        __doc__ = "diff doc"
+
+        def __call__(self, identity: str) -> str:
+            return f"diff:{identity}"
+
+    def native_fn() -> str:
+        return "native"
+
+    assert _mcp_resource_callable(native_fn) is native_fn
+
+    wrapped_zero = _mcp_resource_callable(CompiledLikeZero())
+    assert inspect.isfunction(wrapped_zero)
+    assert wrapped_zero() == "ok"
+    assert wrapped_zero.__name__ == "active_space_profile"
+
+    wrapped_id = _mcp_resource_callable(CompiledLikeIdentity())
+    assert inspect.isfunction(wrapped_id)
+    assert wrapped_id("v1") == "diff:v1"
+    assert wrapped_id.__name__ == "belief_diff"
