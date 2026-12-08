@@ -373,3 +373,32 @@ class TestNoSecretsInRequestLogs:
         monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(kw))
         main.main()
         assert seen["access_log"] is False
+
+    @pytest.mark.asyncio
+    async def test_request_context_enforces_no_store_on_authenticated_surfaces(self):
+        import httpx
+        from starlette.applications import Starlette
+        from starlette.responses import PlainTextResponse
+        from starlette.routing import Route
+
+        async def _ok(request):
+            return PlainTextResponse("ok")
+
+        async def _metadata(request):
+            return PlainTextResponse("meta", headers={"Cache-Control": "public, max-age=300"})
+
+        app = Starlette(
+            routes=[
+                Route("/app/memory", _ok),
+                Route("/api/v1/traces", _ok),
+                Route("/.well-known/oauth-protected-resource", _metadata),
+            ]
+        )
+        app.add_middleware(observability.RequestContextMiddleware)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            for path in ("/app/memory", "/api/v1/traces"):
+                resp = await client.get(path)
+                assert resp.headers["cache-control"] == "no-store"
+                assert resp.headers["pragma"] == "no-cache"
+            meta = await client.get("/.well-known/oauth-protected-resource")
+            assert meta.headers["cache-control"] == "public, max-age=300"

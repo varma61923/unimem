@@ -49,6 +49,7 @@ CONSOLE_PATH = "/app"
 SESSION_COOKIE = "unimem_console"
 
 SESSION_TTL_SECONDS = 8 * 60 * 60
+DEFAULT_IDLE_TIMEOUT_SECONDS = 900  # 15 min inactivity limit (HIPAA §164.312(a)(2)(iii))
 
 MAX_KEY_EXPIRY_DAYS = auth.MAX_KEY_EXPIRY_DAYS
 
@@ -69,14 +70,25 @@ def _sign(secret: str, payload: bytes) -> str:
     )
 
 
-def issue_session(secret: str, org_id: str, key_prefix: str = "", key_id: str = "") -> str:
+def issue_session(
+    secret: str,
+    org_id: str,
+    key_prefix: str = "",
+    key_id: str = "",
+    *,
+    last_active: int | None = None,
+    expires_at: int | None = None,
+) -> str:
     """A signed, self-contained session token.
 
     `key_id` pins the session to the exact key that signed in. A 12-character
     prefix is not unique, so matching on it alone could let a session outlive
     its own key's revocation, or pick up another key's scopes.
     """
-    claims = {"org": org_id, "key": key_prefix, "exp": int(time.time()) + SESSION_TTL_SECONDS}
+    now = int(time.time())
+    exp = int(expires_at) if expires_at is not None else now + SESSION_TTL_SECONDS
+    act = now if last_active is None else int(last_active)
+    claims: dict[str, str | int] = {"org": org_id, "key": key_prefix, "exp": exp, "act": act}
     if key_id:
         claims["kid"] = key_id
     payload = json.dumps(claims, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -84,8 +96,8 @@ def issue_session(secret: str, org_id: str, key_prefix: str = "", key_id: str = 
     return f"{body}.{_sign(secret, payload)}"
 
 
-def read_session(secret: str, token: str) -> dict | None:
-    """The claims in `token`, or None if it is unsigned, forged or expired."""
+def read_session(secret: str, token: str, *, idle_timeout_seconds: int | None = None) -> dict | None:
+    """The claims in `token`, or None if it is unsigned, forged, expired, or idle."""
     if not token or "." not in token:
         return None
     body, _, signature = token.partition(".")
@@ -101,8 +113,15 @@ def read_session(secret: str, token: str) -> dict | None:
         return None
     if not isinstance(claims, dict) or not claims.get("org"):
         return None
-    if int(claims.get("exp", 0)) < time.time():
+    now = time.time()
+    if int(claims.get("exp", 0)) < now:
         return None
+    if idle_timeout_seconds is not None and idle_timeout_seconds > 0:
+        last_active = claims.get("act")
+        if last_active is None:
+            last_active = int(claims.get("exp", 0)) - SESSION_TTL_SECONDS
+        if now - int(last_active) > idle_timeout_seconds:
+            return None
     if claims.get("kind") == "share_proof":
         return None
     return claims
@@ -2089,8 +2108,17 @@ def add_console_routes(
             logger.warning("console delegation metadata could not be verified")
             return True
 
+    idle_timeout = config.console_idle_timeout_seconds if config is not None else DEFAULT_IDLE_TIMEOUT_SECONDS
+    _pending_refresh: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+        "console_pending_refresh", default=None
+    )
+
     async def _claims(request: Request) -> dict | None:
-        claims = read_session(_secret(), request.cookies.get(SESSION_COOKIE, ""))
+        claims = read_session(
+            _secret(),
+            request.cookies.get(SESSION_COOKIE, ""),
+            idle_timeout_seconds=idle_timeout,
+        )
         if claims is None:
             return None
         prefix = str(claims.get("key") or "")
@@ -2150,6 +2178,7 @@ def add_console_routes(
                 "is_admin": scopes.satisfies(row[1], scopes.SCOPE_ADMIN),
             }
         )
+        _pending_refresh.set(claims)
         return claims
 
     def _is_admin(claims: dict) -> bool:
@@ -2541,9 +2570,19 @@ def add_console_routes(
         if claims is None:
             return _redirect_to_signin()
         org_id = str(claims["org"])
+        actor = audit.actor_for_api_key(str(claims.get("key") or ""))
         async with session_scope(session_factory, org_id=org_id) as session:
             assignments = await crud.holdout_assignments(session, org_id)
-        result = raw_export.export(assignments)
+            result = raw_export.export(assignments)
+            await audit.record(
+                session,
+                actor=actor,
+                action="export_assignments_csv",
+                org_id=org_id,
+                target_type="org",
+                target_id=org_id,
+                summary=f"rows={result.n_rows}",
+            )
         return Response(
             result.csv_text,
             media_type="text/csv",
@@ -3334,6 +3373,15 @@ def add_console_routes(
                     secret=signing_key,
                     algorithm=config.transparency_algorithm if config else "hmac-sha256",
                 )
+                await audit.record(
+                    session,
+                    actor=audit.actor_for_api_key(str(claims.get("key") or "")),
+                    action="export_incident_pack",
+                    org_id=str(claims["org"]),
+                    target_type="incident",
+                    target_id=identity,
+                    summary=f"regime={regime}",
+                )
             return JSONResponse(pack, headers={"Content-Disposition": 'attachment; filename="incident-evidence.json"'})
         except (ValueError, KeyError, TypeError) as exc:
             return JSONResponse({"error": "invalid_incident_request", "detail": str(exc)}, status_code=400)
@@ -3369,54 +3417,87 @@ def add_console_routes(
             auto_refresh_seconds=20,
         )
 
-    app.add_route(f"{CONSOLE_PATH}/signin", signin_page, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/signin", refuse_cross_origin(signin), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/signout", refuse_cross_origin(signout), methods=["GET", "POST"])
-    app.add_route(CONSOLE_PATH, overview, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/learning", learning_page, methods=["GET"])
+    def _mount(path: str, endpoint, *, methods: list[str]) -> None:
+        async def wrapped(request: Request) -> Response:
+            token = _pending_refresh.set(None)
+            try:
+                response = await endpoint(request)
+                claims = _pending_refresh.get()
+                if (
+                    claims is not None
+                    and idle_timeout > 0
+                    and not request.url.path.endswith("/signout")
+                    and response.status_code < 400
+                    and SESSION_COOKIE not in response.headers.get("set-cookie", "")
+                ):
+                    now_ts = int(time.time())
+                    last_act = int(claims.get("act", 0))
+                    if now_ts - last_act >= 30:
+                        refreshed = issue_session(
+                            _secret(),
+                            str(claims["org"]),
+                            str(claims.get("key") or ""),
+                            str(claims.get("kid") or ""),
+                            last_active=now_ts,
+                            expires_at=int(claims["exp"]),
+                        )
+                        response.set_cookie(
+                            SESSION_COOKIE,
+                            refreshed,
+                            max_age=max(1, int(claims["exp"]) - now_ts),
+                            httponly=True,
+                            samesite="strict",
+                            secure=request.url.scheme == "https" or trusted_proxy_hops > 0,
+                            path=CONSOLE_PATH,
+                        )
+                return response
+            finally:
+                _pending_refresh.reset(token)
+
+        app.add_route(path, wrapped, methods=methods)
+
+    _mount(f"{CONSOLE_PATH}/signin", signin_page, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/signin", refuse_cross_origin(signin), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/signout", refuse_cross_origin(signout), methods=["GET", "POST"])
+    _mount(CONSOLE_PATH, overview, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/learning", learning_page, methods=["GET"])
     for operation in ("configure", "run", "rollback"):
-        app.add_route(f"{CONSOLE_PATH}/learning/{operation}", refuse_cross_origin(learning_change), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/proof", proof, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/proof/share", refuse_cross_origin(proof_share), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/proof/share/revoke", refuse_cross_origin(proof_share_revoke), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/proof/shared/{{token}}", proof_shared, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/proof/assignments.csv", assignments_csv, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/proof/experiment/start", refuse_cross_origin(experiment_start), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/proof/experiment/stop", refuse_cross_origin(experiment_stop), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/billing/checkout", refuse_cross_origin(billing_checkout), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/billing/portal", refuse_cross_origin(billing_portal), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/memory", memory, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/kb", knowledge_base, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/kb/submit", refuse_cross_origin(kb_submit), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/kb/vote", refuse_cross_origin(kb_vote), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/kb/auto-contribute", refuse_cross_origin(kb_auto_contribute), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/users", users_page, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/users/create", refuse_cross_origin(users_create), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/users/{{user_id}}/role", refuse_cross_origin(users_set_role), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/users/{{user_id}}/disable", refuse_cross_origin(users_disable), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/users/{{user_id}}/enable", refuse_cross_origin(users_enable), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/keys", keys_page, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/keys/issue", refuse_cross_origin(keys_issue), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/keys/{{key_id}}/rotate", refuse_cross_origin(keys_rotate), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/keys/{{key_id}}/revoke", refuse_cross_origin(keys_revoke), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/alerts", alerts_page, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/alerts/create", refuse_cross_origin(alerts_create), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/alerts/{{rule_id}}/delete", refuse_cross_origin(alerts_delete), methods=["POST"])
-    app.add_route(
-        f"{CONSOLE_PATH}/alerts/generate-report", refuse_cross_origin(alerts_generate_report), methods=["POST"]
-    )
-    app.add_route(f"{CONSOLE_PATH}/webhooks", webhooks_page, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/webhooks/create", refuse_cross_origin(webhooks_create), methods=["POST"])
-    app.add_route(
-        f"{CONSOLE_PATH}/webhooks/{{endpoint_id}}/rotate", refuse_cross_origin(webhooks_rotate), methods=["POST"]
-    )
-    app.add_route(
-        f"{CONSOLE_PATH}/webhooks/{{endpoint_id}}/disable", refuse_cross_origin(webhooks_disable), methods=["POST"]
-    )
-    app.add_route(f"{CONSOLE_PATH}/audit", audit_page, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/incidents", incidents_page, methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/incidents/freeze", refuse_cross_origin(incidents_freeze), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/incidents/{{incident_id}}/pack", incidents_download, methods=["GET"])
+        _mount(f"{CONSOLE_PATH}/learning/{operation}", refuse_cross_origin(learning_change), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/proof", proof, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/proof/share", refuse_cross_origin(proof_share), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/proof/share/revoke", refuse_cross_origin(proof_share_revoke), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/proof/shared/{{token}}", proof_shared, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/proof/assignments.csv", assignments_csv, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/proof/experiment/start", refuse_cross_origin(experiment_start), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/proof/experiment/stop", refuse_cross_origin(experiment_stop), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/billing/checkout", refuse_cross_origin(billing_checkout), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/billing/portal", refuse_cross_origin(billing_portal), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/memory", memory, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/kb", knowledge_base, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/kb/submit", refuse_cross_origin(kb_submit), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/kb/vote", refuse_cross_origin(kb_vote), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/kb/auto-contribute", refuse_cross_origin(kb_auto_contribute), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/users", users_page, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/users/create", refuse_cross_origin(users_create), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/users/{{user_id}}/role", refuse_cross_origin(users_set_role), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/users/{{user_id}}/disable", refuse_cross_origin(users_disable), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/users/{{user_id}}/enable", refuse_cross_origin(users_enable), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/keys", keys_page, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/keys/issue", refuse_cross_origin(keys_issue), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/keys/{{key_id}}/rotate", refuse_cross_origin(keys_rotate), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/keys/{{key_id}}/revoke", refuse_cross_origin(keys_revoke), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/alerts", alerts_page, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/alerts/create", refuse_cross_origin(alerts_create), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/alerts/{{rule_id}}/delete", refuse_cross_origin(alerts_delete), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/alerts/generate-report", refuse_cross_origin(alerts_generate_report), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/webhooks", webhooks_page, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/webhooks/create", refuse_cross_origin(webhooks_create), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/webhooks/{{endpoint_id}}/rotate", refuse_cross_origin(webhooks_rotate), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/webhooks/{{endpoint_id}}/disable", refuse_cross_origin(webhooks_disable), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/audit", audit_page, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/incidents", incidents_page, methods=["GET"])
+    _mount(f"{CONSOLE_PATH}/incidents/freeze", refuse_cross_origin(incidents_freeze), methods=["POST"])
+    _mount(f"{CONSOLE_PATH}/incidents/{{incident_id}}/pack", incidents_download, methods=["GET"])
 
 
 __all__ = ["CONSOLE_PATH", "add_console_routes", "issue_session", "read_session"]

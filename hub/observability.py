@@ -92,6 +92,9 @@ def _resolve_request_id(client_supplied: str | None) -> str:
     return str(uuid.uuid4())
 
 
+_NO_STORE_PREFIXES = ("/app", "/admin", "/api/", "/mcp", "/scim/", "/v1/")
+
+
 class RequestContextMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, logger_name: str = "unimem.hub.request"):
         super().__init__(app)
@@ -110,6 +113,9 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             response.headers.setdefault("X-Frame-Options", "DENY")
             response.headers.setdefault("Referrer-Policy", "no-referrer")
             response.headers.setdefault("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+            if request.url.path == "/app" or request.url.path.startswith(_NO_STORE_PREFIXES):
+                response.headers.setdefault("Cache-Control", "no-store")
+                response.headers.setdefault("Pragma", "no-cache")
             return response
         finally:
             duration_ms = round((time.perf_counter() - started) * 1000, 2)

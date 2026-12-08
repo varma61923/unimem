@@ -33,7 +33,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp
 
-from hub import auth, collab, commons, crud, learning, observability, plans, scheduler, scopes
+from hub import audit, auth, collab, commons, crud, learning, observability, plans, scheduler, scopes
 from hub.abuse import (
     RateLimited,
     RateLimiterBackend,
@@ -743,6 +743,15 @@ def build_mcp_server(config: HubConfig, session_factory: async_sessionmaker, rat
                         actor=auth.get_current_actor(),
                         pinned=pinned,
                     )
+                if config.audit_read_access:
+                    await audit.record(
+                        session,
+                        actor=auth.get_current_actor(),
+                        action="search_traces",
+                        org_id=org_id,
+                        target_type="trace",
+                        summary=f"results={len(result.get('traces', []))}",
+                    )
                 return result
         except Exception as exc:  # noqa: BLE001 - converted to a structured tool error below
             return _error_response(exc)
@@ -835,6 +844,16 @@ def build_mcp_server(config: HubConfig, session_factory: async_sessionmaker, rat
             org_id = auth.get_current_org_id()
             async with session_scope(session_factory) as session:
                 trace = await crud.get_trace(session, org_id, id)
+                if config.audit_read_access and trace is not None:
+                    await audit.record(
+                        session,
+                        actor=auth.get_current_actor(),
+                        action="read_trace",
+                        org_id=org_id,
+                        target_type="trace",
+                        target_id=id,
+                        summary="read trace",
+                    )
             if trace is None:
                 return {"error": "not_found", "detail": f"no trace with id {id}"}
             return trace
@@ -1180,6 +1199,15 @@ def build_mcp_server(config: HubConfig, session_factory: async_sessionmaker, rat
                     regex=regex,
                     limit=limit,
                 )
+                if config.audit_read_access:
+                    await audit.record(
+                        session,
+                        actor=auth.get_current_actor(),
+                        action="search_trace_content",
+                        org_id=org_id,
+                        target_type="trace",
+                        summary=f"results={len(results)}",
+                    )
             return {"results": results}
         except Exception as exc:  # noqa: BLE001
             return _error_response(exc)
@@ -1225,7 +1253,33 @@ def build_mcp_server(config: HubConfig, session_factory: async_sessionmaker, rat
             org_id = auth.get_current_org_id()
             async with session_scope(session_factory) as session:
                 results = await crud.find_traces_by_subject(session, org_id, subject_id)
+                if config.audit_read_access:
+                    await audit.record(
+                        session,
+                        actor=auth.get_current_actor(),
+                        action="find_traces_by_subject",
+                        org_id=org_id,
+                        target_type="subject",
+                        summary=f"matches={len(results)}",
+                    )
             return {"results": results}
+        except Exception as exc:  # noqa: BLE001
+            return _error_response(exc)
+
+    @scoped_tool(scopes.SCOPE_ADMIN)
+    async def export_subject_data(subject_id: str) -> dict:
+        """Export every trace and annotation explicitly tagged with `subject_id`
+        as a complete electronic Data Subject Access copy (GDPR Art. 15(3) /
+        Art. 20; HIPAA §164.524). Logged in the tenant audit trail."""
+        try:
+            org_id = auth.get_current_org_id()
+            async with session_scope(session_factory) as session:
+                return await crud.export_subject_data(
+                    session,
+                    org_id,
+                    subject_id,
+                    actor=auth.get_current_actor(),
+                )
         except Exception as exc:  # noqa: BLE001
             return _error_response(exc)
 

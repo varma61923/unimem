@@ -325,3 +325,48 @@ def test_doctor_warns_about_credentials_in_stored_traces(tmp_path, capsys):
     capsys.readouterr()
     main(["doctor", "--dest", root])
     assert "[OK  ] credentials in stored traces - none found" in capsys.readouterr().out
+
+
+class TestHipaaAndGdprIdentifiers:
+    @pytest.mark.parametrize(
+        "sample, token",
+        [
+            ("Patient MRN: MRN-991042 admitted", "MRN-991042"),
+            ("health_plan_id=HP8842100", "HP8842100"),
+            ("beneficiary_no: BNF-77881", "BNF-77881"),
+            ("npi: 1234567893", "1234567893"),
+            ("device_serial: DEV-558290A", "DEV-558290A"),
+            ("passport_number=P8842109", "P8842109"),
+            ("vin: 1HGCM82633A004352", "1HGCM82633A004352"),
+        ],
+    )
+    def test_hipaa_labeled_identifiers_are_redacted_idempotently(self, sample: str, token: str):
+        masked, labels = mg.redact_pii(sample)
+        assert token not in masked
+        assert "hipaa identifier" in labels
+        assert mg.redact_pii(masked) == (masked, [])
+
+    def test_hipaa_dates_and_intl_phones_are_redacted_without_breaking_versions(self):
+        sample = "DOB: 1984-05-12; discharge_date=2026-01-15; call +44 20 7946 0958; keep v+1.2.3"
+        masked, labels = mg.redact_pii(sample)
+        assert "1984-05-12" not in masked
+        assert "2026-01-15" not in masked
+        assert "7946" not in masked
+        assert "v+1.2.3" in masked
+        assert "hipaa date" in labels and "phone" in labels
+        assert mg.redact_pii(masked) == (masked, [])
+
+    def test_scan_text_flags_ip_hipaa_id_and_dates_as_non_blocking_pii(self):
+        findings = mg.scan_text("IP 198.51.100.7 MRN: MRN-12345 DOB: 1990-01-02")
+        assert len(findings) == 3
+        assert all(f.category == mg.CATEGORY_PII and not f.blocking for f in findings)
+
+    def test_sanitize_metadata_masks_pii_named_fields_only_when_pii_enabled(self):
+        payload = {"patient_name": "Jordan Example", "diagnosis": "E11.9", "service": "triage"}
+        without_pii, _ = mg.sanitize_metadata(payload, pii=False)
+        assert without_pii["patient_name"] == "Jordan Example"
+        with_pii, labels = mg.sanitize_metadata(payload, pii=True)
+        assert with_pii["patient_name"] == "[REDACTED pii field]"
+        assert with_pii["diagnosis"] == "[REDACTED pii field]"
+        assert with_pii["service"] == "triage"
+        assert "pii field" in labels

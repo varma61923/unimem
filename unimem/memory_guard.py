@@ -52,8 +52,29 @@ _SECRET_PATTERNS_MEDIUM: tuple[tuple[str, re.Pattern], ...] = (
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}(?!\d)")
+_INTL_PHONE_RE = re.compile(r"(?<![\w.+])(?:\+[1-9]\d{0,2}(?:[-\s]+\(?\d{1,4}\)?){2,4}|\+[1-9]\d{8,14})(?!\d)")
 _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _CARD_CANDIDATE_RE = re.compile(r"\b(?:\d[ -]?){13,19}\b")
+_HIPAA_ID_RE = re.compile(
+    r"(?i)(?P<prefix>\b(?:mrn|medical[\s_-]*record(?:[\s_-]*(?:id|no|num|number))?|"
+    r"patient[\s_-]*id|health[\s_-]*plan(?:[\s_-]*(?:id|no|num|number))?|"
+    r"beneficiary[\s_-]*(?:id|no|num|number)|member[\s_-]*id|medicaid[\s_-]*id|"
+    r"medicare[\s_-]*id|npi|dea(?:[\s_-]*(?:no|num|number))?|"
+    r"passport(?:[\s_-]*(?:id|no|num|number))?|"
+    r"driver['’]?s?[\s_-]*license(?:[\s_-]*(?:id|no|num|number))?|"
+    r"vin|vehicle[\s_-]*id|device[\s_-]*serial|udi|biometric[\s_-]*id)\s*[:=#]\s*)"
+    r"(?!\[REDACTED\b)[A-Za-z0-9][A-Za-z0-9\-]{3,31}\b"
+)
+_HIPAA_DATE_RE = re.compile(
+    r"(?i)(?P<prefix>\b(?:dob|date[\s_-]*of[\s_-]*birth|birth[\s_-]*date|"
+    r"admission[\s_-]*date|discharge[\s_-]*date|date[\s_-]*of[\s_-]*death)\s*[:=]\s*)"
+    r"(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})(?!\d)"
+)
+
+
+def _valid_intl_phone(candidate: str) -> bool:
+    digits = sum(1 for ch in candidate if ch.isdigit())
+    return 7 <= digits <= 15
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -206,6 +227,25 @@ _SECRET_FIELD_NAMES = frozenset(
         "aws_session_token",
     }
 )
+_PII_FIELD_NAMES = frozenset(
+    {
+        "ssn",
+        "social_security",
+        "social_security_number",
+        "mrn",
+        "medical_record_number",
+        "patient_id",
+        "patient_name",
+        "dob",
+        "date_of_birth",
+        "birth_date",
+        "diagnosis",
+        "health_plan_id",
+        "beneficiary_id",
+        "passport_number",
+        "driver_license",
+    }
+)
 _IP_CANDIDATE_RE = re.compile(
     r"(?<![\w:.])(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9A-Fa-f]*:[0-9A-Fa-f:.]+)(?![\w:]|\.[0-9])"
 )
@@ -227,7 +267,7 @@ def sanitize_metadata(value: Any, *, pii: bool = False) -> tuple[Any, list[str]]
     ancestors: set[int] = set()
     nodes = 0
 
-    def visit(item: Any, depth: int, secret_field: bool = False) -> Any:
+    def visit(item: Any, depth: int, secret_field: bool = False, pii_field: bool = False) -> Any:
         nonlocal nodes
         nodes += 1
         if nodes > 100_000 or depth > 64:
@@ -236,6 +276,9 @@ def sanitize_metadata(value: Any, *, pii: bool = False) -> tuple[Any, list[str]]
             if secret_field and item and not item.startswith("[REDACTED"):
                 found.append("credential field")
                 return "[REDACTED credential field]"
+            if pii and pii_field and item and not item.startswith("[REDACTED"):
+                found.append("pii field")
+                return "[REDACTED pii field]"
             clean, labels = redact_secrets(item)
             found.extend(labels)
             if pii:
@@ -255,34 +298,35 @@ def sanitize_metadata(value: Any, *, pii: bool = False) -> tuple[Any, list[str]]
                         new_key = visit(key, depth + 1)
                         if new_key in out:
                             raise ValueError("metadata redaction creates duplicate keys")
-                        sensitive = str(key).lower().replace("-", "_") in _SECRET_FIELD_NAMES
-                        out[new_key] = visit(nested, depth + 1, secret_field or sensitive)
+                        normalized_key = str(key).lower().replace("-", "_")
+                        sensitive = normalized_key in _SECRET_FIELD_NAMES
+                        sensitive_pii = normalized_key in _PII_FIELD_NAMES
+                        out[new_key] = visit(nested, depth + 1, secret_field or sensitive, pii_field or sensitive_pii)
                     return out
-                values = [visit(nested, depth + 1, secret_field) for nested in item]
+                values = [visit(nested, depth + 1, secret_field, pii_field) for nested in item]
                 return tuple(values) if isinstance(item, tuple) else values
             finally:
                 ancestors.remove(id(item))
         if secret_field and item is not None:
             found.append("credential field")
             return "[REDACTED credential field]"
+        if pii and pii_field and item is not None:
+            found.append("pii field")
+            return "[REDACTED pii field]"
         return item
 
     return visit(value, 0), found
 
 
 def redact_pii(text: str) -> tuple[str, list[str]]:
-    """Actively mask PII in *text*, returning ``(masked_text, labels)``.
+    """Actively mask PII/PHI in *text*, returning ``(masked_text, labels)``.
 
     Unlike :func:`scan_text` which only reports findings, this function
-    replaces PII in the string with placeholder tokens so the original data
-    never touches storage.  Adapted from the Supermemory / Mem0 ingestion
-    protection pattern.
-
-    Masked categories:
-    - Email addresses → ``[REDACTED email]``
-    - Phone numbers → ``[REDACTED phone]``
-    - US SSN-shaped numbers → ``[REDACTED ssn]``
-    - Luhn-valid card numbers → ``[REDACTED card]``
+    replaces PII/PHI in the string with placeholder tokens so the original data
+    never touches storage. Covers GDPR personal identifiers and technical
+    HIPAA Safe Harbor identifiers (email, phone/intl phone, SSN, payment cards,
+    IPv4/IPv6, labeled MRN/patient/health-plan/NPI/DEA/device/VIN/license IDs,
+    and labeled DOB/admission/discharge/death dates).
     """
     if not text:
         return text, []
@@ -297,7 +341,27 @@ def redact_pii(text: str) -> tuple[str, list[str]]:
 
     text = _sub(_EMAIL_RE, "email", text)
     text = _sub(_PHONE_RE, "phone", text)
+
+    def _intl_mark(m: re.Match[str]) -> str:
+        if _valid_intl_phone(m.group()):
+            found.append("phone")
+            return "[REDACTED phone]"
+        return m.group()
+
+    text = _INTL_PHONE_RE.sub(_intl_mark, text)
     text = _sub(_SSN_RE, "ssn", text)
+
+    def _hipaa_id_mark(m: re.Match[str]) -> str:
+        found.append("hipaa identifier")
+        return m.group("prefix") + "[REDACTED hipaa identifier]"
+
+    text = _HIPAA_ID_RE.sub(_hipaa_id_mark, text)
+
+    def _hipaa_date_mark(m: re.Match[str]) -> str:
+        found.append("hipaa date")
+        return m.group("prefix") + "[REDACTED hipaa date]"
+
+    text = _HIPAA_DATE_RE.sub(_hipaa_date_mark, text)
 
     # Card numbers need Luhn validation before redacting.
     def _card_mark(m: re.Match) -> str:
@@ -378,12 +442,49 @@ def scan_text(text: str, field: str = "") -> list[Finding]:
                 _redact(text, m.start(), m.end()),
             )
         )
+    for m in _INTL_PHONE_RE.finditer(text):
+        if _valid_intl_phone(m.group()):
+            findings.append(
+                Finding(
+                    CATEGORY_PII,
+                    CONFIDENCE_MEDIUM,
+                    "phone number",
+                    field,
+                    m.start(),
+                    m.end(),
+                    _redact(text, m.start(), m.end()),
+                )
+            )
     for m in _SSN_RE.finditer(text):
         findings.append(
             Finding(
                 CATEGORY_PII,
                 CONFIDENCE_MEDIUM,
                 "US SSN-shaped number",
+                field,
+                m.start(),
+                m.end(),
+                _redact(text, m.start(), m.end()),
+            )
+        )
+    for m in _HIPAA_ID_RE.finditer(text):
+        findings.append(
+            Finding(
+                CATEGORY_PII,
+                CONFIDENCE_MEDIUM,
+                "HIPAA personal/health identifier",
+                field,
+                m.start(),
+                m.end(),
+                _redact(text, m.start(), m.end()),
+            )
+        )
+    for m in _HIPAA_DATE_RE.finditer(text):
+        findings.append(
+            Finding(
+                CATEGORY_PII,
+                CONFIDENCE_MEDIUM,
+                "HIPAA personal/clinical date",
                 field,
                 m.start(),
                 m.end(),
@@ -404,6 +505,23 @@ def scan_text(text: str, field: str = "") -> list[Finding]:
                     _redact(text, m.start(), m.end()),
                 )
             )
+    for m in _IP_CANDIDATE_RE.finditer(text):
+        try:
+            address = m.group().rstrip(".")
+            ipaddress.ip_address(address)
+        except ValueError:
+            continue
+        findings.append(
+            Finding(
+                CATEGORY_PII,
+                CONFIDENCE_MEDIUM,
+                "ip address",
+                field,
+                m.start(),
+                m.end(),
+                _redact(text, m.start(), m.end()),
+            )
+        )
 
     findings.extend(scan_injection(text, field))
     return findings

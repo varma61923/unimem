@@ -356,6 +356,20 @@ def add_rest_routes(
                     scope=scope,
                     as_of=as_of,
                 )
+                if config.audit_read_access:
+                    actor = (
+                        authenticated.key_prefix
+                        if authenticated.key_prefix.startswith("user:")
+                        else audit.actor_for_api_key(authenticated.key_prefix)
+                    )
+                    await audit.record(
+                        session,
+                        actor=actor,
+                        action="search_traces",
+                        org_id=authenticated.org_id,
+                        target_type="trace",
+                        summary=f"results={len(found.get('traces', []))}",
+                    )
         except ValueError as exc:
             return _json_error(400, "bad_request", str(exc))
         results = []

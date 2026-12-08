@@ -647,3 +647,62 @@ class TestSchemaSafety:
             plan = await retention.plan(session, org, now=NOW)
         assert plan.buckets[0].blocked
         assert "sometable" in plan.render()
+
+
+@pytest.mark.asyncio
+class TestHipaaRetentionAndCascades:
+    async def test_hipaa_profile_enforces_six_year_audit_log_floor(self, session_factory, org):
+        async with session_scope(session_factory) as session:
+            with pytest.raises(retention.RetentionError) as exc:
+                await retention.set_policy(session, org, "audit_log", 365, compliance_profile="hipaa")
+        assert "2190" in str(exc.value)
+        async with session_scope(session_factory) as session:
+            policy = await retention.set_policy(
+                session,
+                org,
+                "audit_log",
+                retention.HIPAA_AUDIT_LOG_FLOOR_DAYS,
+                compliance_profile="gdpr+hipaa",
+            )
+        assert policy.max_age_days == 2190
+
+    async def test_retention_purge_cleans_polymorphic_comments_assignments_notifications(self, session_factory, org):
+        from hub.models import Assignment, Comment, Notification, User
+
+        [trace_id] = await _add_traces(session_factory, org, [120])
+        async with session_scope(session_factory) as session:
+            user = User(org_id=org, email="clinician@example.test", role="viewer")
+            session.add(user)
+            await session.flush()
+            session.add(
+                Comment(org_id=org, target_type="trace", target_id=trace_id, author_user_id=user.id, body="PHI note")
+            )
+            session.add(
+                Assignment(
+                    org_id=org,
+                    target_type="trace",
+                    target_id=trace_id,
+                    assignee_user_id=user.id,
+                    assigned_by_user_id=user.id,
+                )
+            )
+            session.add(
+                Notification(
+                    org_id=org,
+                    user_id=user.id,
+                    kind="comment",
+                    target_type="trace",
+                    target_id=trace_id,
+                    summary="commented",
+                )
+            )
+        async with session_scope(session_factory) as session:
+            await retention.set_policy(session, org, "trace", 90)
+        async with session_scope(session_factory) as session:
+            plan = await retention.plan(session, org, now=NOW)
+        async with session_scope(session_factory) as session:
+            await retention.apply(session, org, plan.digest, now=NOW)
+        async with session_scope(session_factory) as session:
+            assert (await session.execute(select(Comment).where(Comment.target_id == trace_id))).all() == []
+            assert (await session.execute(select(Assignment).where(Assignment.target_id == trace_id))).all() == []
+            assert (await session.execute(select(Notification).where(Notification.target_id == trace_id))).all() == []

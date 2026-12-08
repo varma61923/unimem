@@ -809,3 +809,31 @@ class TestOversizedIdempotencyKeyIsRejectedCleanly:
                     solution_text="s",
                     idempotency_key="x" * 129,
                 )
+
+
+class TestComplianceAuditAndReadAccess:
+    async def test_audit_safe_summary_scrubs_secrets_and_optional_pii(self, monkeypatch):
+        cleaned = audit.safe_summary("test", "bearer secret_token_1234567890abcdef and AKIAIOSFODNN7EXAMPLE")
+        assert "AKIAIOSFODNN7EXAMPLE" not in cleaned
+        monkeypatch.setenv("UNIMEM_REDACT_PII", "1")
+        pii_cleaned = audit.safe_summary("test", "subject alice@example.com SSN 123-45-6789")
+        assert "alice@example.com" not in pii_cleaned and "123-45-6789" not in pii_cleaned
+
+    async def test_mcp_read_access_is_audited_when_hipaa_read_auditing_enabled(self, session_factory, config, org):
+        from dataclasses import replace
+
+        from hub.server import build_mcp_server
+        from hub.tests.test_api_key_scopes import _Scoped
+
+        trace = await _contribute(session_factory, config, org, "audited read", "ctx", "sol")
+        hipaa_config = replace(config, compliance_profile="hipaa", audit_read_access=True)
+        mcp = build_mcp_server(hipaa_config, session_factory, make_rate_limiter(hipaa_config))
+        with _Scoped(org, ("read", "admin")):
+            await mcp.call_tool("get_trace", {"id": trace["id"]})
+            await mcp.call_tool("search_traces", {"query": "audited"})
+
+        async with session_scope(session_factory) as session:
+            actions = set(
+                (await session.execute(select(AuditLogEntry.action).where(AuditLogEntry.org_id == org))).scalars().all()
+            )
+        assert {"read_trace", "search_traces"} <= actions

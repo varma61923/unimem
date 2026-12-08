@@ -15,10 +15,17 @@ _MAX_SUMMARY = 500
 
 
 def safe_summary(action: str, summary: str) -> str:
-    """Webhook URLs may be bearer credentials, including in historical rows."""
+    """Scrub credentials (and PII when policy enabled) from audit summaries."""
     if action in {"webhook.add", "webhook.disable"}:
         return "Webhook destination redacted"
-    return summary
+    if not summary:
+        return summary
+    from unimem import memory_guard
+
+    clean, _ = memory_guard.redact_secrets(summary)
+    if memory_guard.privacy_redaction_enabled():
+        clean, _ = memory_guard.redact_pii(clean)
+    return clean
 
 
 def actor_for_api_key(key_prefix: str) -> str:

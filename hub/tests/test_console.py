@@ -2887,3 +2887,11 @@ class TestSessionIsPinnedToItsKey:
         body = token.partition(".")[0]
         assert console.read_session(SECRET, body + ".sïgnature") is None
         assert console.read_share_token(SECRET, body + ".sïgnature") is None
+
+    async def test_an_idle_session_is_rejected_after_idle_timeout(self):
+        import time
+
+        stale = console.issue_session(SECRET, "org-1", "unimem_live_ab", last_active=int(time.time()) - 905)
+        assert console.read_session(SECRET, stale, idle_timeout_seconds=900) is None
+        fresh = console.issue_session(SECRET, "org-1", "unimem_live_ab", last_active=int(time.time()) - 30)
+        assert console.read_session(SECRET, fresh, idle_timeout_seconds=900) is not None
