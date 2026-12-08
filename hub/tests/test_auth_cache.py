@@ -374,3 +374,20 @@ async def test_auth_cache_lru_evicts_oldest_used_entry(monkeypatch):
         assert auth.cached_key("unimem_live_3") is not None
     finally:
         auth.configure_auth_cache(0)
+
+
+async def test_auth_cache_is_thread_safe():
+    from concurrent.futures import ThreadPoolExecutor
+
+    auth.configure_auth_cache(30)
+    try:
+
+        def worker(i: int) -> None:
+            raw = f"unimem_live_t{i % 16}"
+            auth._remember(raw, auth.AuthenticatedKey(org_id=f"o{i % 4}", key_prefix=f"p{i % 4}"))
+            auth.cached_key(raw)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(worker, range(200)))
+    finally:
+        auth.configure_auth_cache(0)

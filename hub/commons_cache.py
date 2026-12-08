@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import weakref
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,6 +42,16 @@ class Snapshot:
 
 
 _snapshot: Snapshot | None = None
+_BUILD_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
+
+
+def _lock_for_loop() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _BUILD_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _BUILD_LOCKS[loop] = lock
+    return lock
 
 
 def invalidate() -> None:
@@ -96,9 +108,16 @@ async def snapshot(session: AsyncSession, visible: list) -> Snapshot:
     current = _snapshot
     if current is not None and current.key == key:
         return current
-    built = await _build(session, key, visible)
-    _snapshot = built
-    return built
+    async with _lock_for_loop():
+        # Re-read the version inside the single-flight lock so concurrent misses
+        # reuse the freshly built snapshot and stale builds cannot clobber newer keys.
+        key = await _current_key(session)
+        current = _snapshot
+        if current is not None and current.key == key:
+            return current
+        built = await _build(session, key, visible)
+        _snapshot = built
+        return built
 
 
 def select_for(snap: Snapshot, org_id: str, agent_type: str, cap: int) -> tuple[int, list[str], Any]:

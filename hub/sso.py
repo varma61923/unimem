@@ -190,7 +190,7 @@ class JWKSCache:
 def fetch_jwks(uri: str, *, timeout_seconds: float = 5.0) -> dict:
     """Fetch an OIDC JWKS document over HTTPS (or loopback HTTP) without redirects or unbounded reads."""
     parts = urlsplit(uri)
-    hostname = (parts.hostname or "").lower()
+    hostname = (parts.hostname or "").rstrip(".").lower()
     if parts.scheme != "https" and not (parts.scheme == "http" and hostname in _LOOPBACK_HOSTS):
         raise ValueError("OIDC JWKS URI must use https (or http for localhost)")
     if not parts.netloc:

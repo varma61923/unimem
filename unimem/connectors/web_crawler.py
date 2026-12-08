@@ -56,8 +56,8 @@ def _redirect_target_is_public(url: str) -> bool:
     crawling untrusted domains in a privileged network.
     """
     parts = urllib.parse.urlsplit(url)
-    host = parts.hostname or ""
-    if host.lower() == "localhost" or host.lower().endswith(".localhost"):
+    host = (parts.hostname or "").rstrip(".").lower()
+    if host == "localhost" or host.endswith(".localhost"):
         return False
     try:
         addresses = [ipaddress.ip_address(host)]

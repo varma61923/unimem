@@ -50,7 +50,7 @@ class StripeSettings:
 
 
 async def _post(path: str, secret_key: str, data: dict[str, str]) -> dict:
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
         response = await client.post(f"{STRIPE_API_BASE}/{path}", data=data, auth=(secret_key, ""))
     if response.status_code >= 400:
         raise StripeError(f"Stripe {path} returned {response.status_code}: {response.text[:500]}")
@@ -58,7 +58,7 @@ async def _post(path: str, secret_key: str, data: dict[str, str]) -> dict:
 
 
 async def _delete(path: str, secret_key: str) -> dict:
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
         response = await client.delete(f"{STRIPE_API_BASE}/{path}", auth=(secret_key, ""))
     if response.status_code >= 400:
         raise StripeError(f"Stripe DELETE {path} returned {response.status_code}: {response.text[:500]}")
