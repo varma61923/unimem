@@ -97,38 +97,31 @@ class HostedProjection:
         if type(limit) is not int or not 1 <= limit <= 10000:
             raise ValueError("projection batch must be in 1..10000")
         async with session_scope(self.factory, org_id=self.org_id) as session:
+            await self._lock(session)
             clock = await session.get(MemoryChangeClock, self.org_id)
             if clock is None:
                 return {"processed": 0, "through": 0}
-            source_id = clock.source_id
-            clock_seq = clock.sequence
-            state = await session.get(MemoryProjectionState, (self.org_id, self.identity.key))
-            state_cursor = state.cursor if state is not None else 0
-            state_generation = state.generation if state is not None else None
-            if state is not None and (state.namespace, state.model, state.dimension) != (
-                self.identity.namespace,
-                self.identity.model,
-                self.identity.dimension,
-            ):
-                raise ValueError("stored projection identity mismatch")
-
-        await self.index.bind_source("hub-records:" + source_id)
-        head = await self.index.snapshots.head()
-        if head.generation is not None:
-            if head.revision > clock_seq or head.generation != self._generation(source_id, head.revision):
-                raise SnapshotConflict("external snapshot does not match canonical change stream")
-            effective_cursor, effective_generation = head.revision, head.generation
-        else:
-            effective_cursor, effective_generation = 0, None
-
-        async with session_scope(self.factory, org_id=self.org_id) as session:
+            await self.index.bind_source("hub-records:" + clock.source_id)
+            state = await self._state(session)
+            head = await self.index.snapshots.head()
+            if head.generation is not None:
+                if head.revision > clock.sequence or head.generation != self._generation(
+                    clock.source_id, head.revision
+                ):
+                    raise SnapshotConflict("external snapshot does not match canonical change stream")
+                # Both recovery after publication/acknowledgement failure and a
+                # restored older external index resume at its validated revision.
+                state.cursor, state.generation = head.revision, head.generation
+            else:
+                # Never trust a durable DB cursor when the external index is lost.
+                state.cursor, state.generation = 0, None
             events = (
                 (
                     await session.execute(
                         select(MemoryChangeEvent)
                         .where(
                             MemoryChangeEvent.org_id == self.org_id,
-                            MemoryChangeEvent.sequence > effective_cursor,
+                            MemoryChangeEvent.sequence > state.cursor,
                         )
                         .order_by(MemoryChangeEvent.sequence)
                         .limit(limit)
@@ -138,14 +131,10 @@ class HostedProjection:
                 .all()
             )
             if not events:
-                if state_cursor != effective_cursor or state_generation != effective_generation:
-                    await self._lock(session)
-                    state = await self._state(session)
-                    state.cursor, state.generation = effective_cursor, effective_generation
-                return {"processed": 0, "through": effective_cursor}
+                return {"processed": 0, "through": state.cursor}
 
             through = events[-1].sequence
-            generation = self._generation(source_id, through)
+            generation = self._generation(clock.source_id, through)
             latest = {event.record_id: event for event in events}
             deleted: list[str] = []
             candidates: list[tuple[str, str, str]] = []
@@ -189,50 +178,34 @@ class HostedProjection:
                     for row in cached_rows:
                         cache_map[(row.record_id, row.checksum)] = row.vector
 
-        records: list[VectorRecord] = []
-        misses: list[tuple[str, str, str]] = []
-        for record_id, checksum, content in candidates:
-            cached_vec = cache_map.get((record_id, checksum))
-            if cached_vec is None:
-                misses.append((record_id, checksum, content))
-            else:
-                records.append(VectorRecord(record_id, _vector(cached_vec, self.identity.dimension), checksum=checksum))
+            records: list[VectorRecord] = []
+            misses: list[tuple[str, str, str]] = []
+            for record_id, checksum, content in candidates:
+                cached_vec = cache_map.get((record_id, checksum))
+                if cached_vec is None:
+                    misses.append((record_id, checksum, content))
+                else:
+                    vec = _vector(cached_vec, self.identity.dimension)
+                    records.append(VectorRecord(record_id, vec, checksum=checksum))
 
-        new_cache_rows: list[dict] = []
-        if misses:
-            vectors = await self.embedder.encode_documents([content for _, _, content in misses])
-            if len(vectors) != len(misses):
-                raise ValueError("embedding batch cardinality mismatch")
-            for (record_id, checksum, _), vector in zip(misses, vectors):
-                vec_list = list(_vector(vector, self.identity.dimension))
-                new_cache_rows.append(
-                    {
-                        "org_id": self.org_id,
-                        "projection": self.identity.key,
-                        "record_id": record_id,
-                        "checksum": checksum,
-                        "vector": vec_list,
-                    }
-                )
-                records.append(VectorRecord(record_id, vec_list, checksum=checksum))
+            new_cache_rows: list[dict] = []
+            if misses:
+                vectors = await self.embedder.encode_documents([content for _, _, content in misses])
+                if len(vectors) != len(misses):
+                    raise ValueError("embedding batch cardinality mismatch")
+                for (record_id, checksum, _), vector in zip(misses, vectors):
+                    vec_list = list(_vector(vector, self.identity.dimension))
+                    new_cache_rows.append(
+                        {
+                            "org_id": self.org_id,
+                            "projection": self.identity.key,
+                            "record_id": record_id,
+                            "checksum": checksum,
+                            "vector": vec_list,
+                        }
+                    )
+                    records.append(VectorRecord(record_id, vec_list, checksum=checksum))
 
-        hard_deleted = list(dict.fromkeys(event.record_id for event in events if event.operation == "delete"))
-        if hard_deleted:
-            await self.index.snapshots.erase(hard_deleted)
-            await self.index.delete(hard_deleted)
-        lease = await self.index.snapshots.begin(through, generation, full=head.generation is None, lease_seconds=300)
-        if lease is None:
-            raise SnapshotConflict("external snapshot advanced outside the canonical owner lock")
-        try:
-            await self.index.snapshots.stage(lease, records, deleted)
-            if not await self.index.snapshots.publish(lease):
-                raise SnapshotConflict("projection publication lost its fence")
-        except BaseException:
-            await asyncio.shield(self.index.snapshots.abort(lease))
-            raise
-
-        async with session_scope(self.factory, org_id=self.org_id) as session:
-            await self._lock(session)
             if new_cache_rows:
                 for start in range(0, len(new_cache_rows), 500):
                     await session.execute(
@@ -240,10 +213,29 @@ class HostedProjection:
                         .values(new_cache_rows[start : start + 500])
                         .on_conflict_do_nothing()
                     )
-            state = await self._state(session)
-            if through >= state.cursor:
-                state.cursor, state.generation = through, generation
-        return {"processed": len(events), "through": through}
+
+            # Erase even if a later event in this batch legitimately reuses an
+            # identity: its new vector must not preserve erased old intervals.
+            hard_deleted = list(dict.fromkeys(event.record_id for event in events if event.operation == "delete"))
+            if hard_deleted:
+                # A tombstone alone preserves historical vectors for old pins.
+                # Erasure must remove those copies before acknowledgement.
+                await self.index.snapshots.erase(hard_deleted)
+                await self.index.delete(hard_deleted)
+            lease = await self.index.snapshots.begin(
+                through, generation, full=head.generation is None, lease_seconds=300
+            )
+            if lease is None:
+                raise SnapshotConflict("external snapshot advanced outside the canonical owner lock")
+            try:
+                await self.index.snapshots.stage(lease, records, deleted)
+                if not await self.index.snapshots.publish(lease):
+                    raise SnapshotConflict("projection publication lost its fence")
+            except BaseException:
+                await asyncio.shield(self.index.snapshots.abort(lease))
+                raise
+            state.cursor, state.generation = through, generation
+            return {"processed": len(events), "through": through}
 
     async def erase_records(self, identities) -> int:
         """Erase current/retained vectors without loading any embedding model.

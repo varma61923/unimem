@@ -27,9 +27,9 @@ def upgrade() -> None:
     op.execute(
         """
         UPDATE memory_records
-        SET forget_at = (record -> 'retention' ->> 'forget_at')::timestamptz
+        SET forget_at = (record -> 'payload' ->> 'forget_after')::timestamptz
         WHERE forget_at IS NULL
-          AND (record -> 'retention' ->> 'forget_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[T ]'
+          AND (record -> 'payload' ->> 'forget_after') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[T ]'
         """
     )
     op.execute("CREATE INDEX IF NOT EXISTS ix_memory_records_record_gin ON memory_records USING gin (record)")

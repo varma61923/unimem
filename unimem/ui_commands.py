@@ -288,8 +288,6 @@ def _authorize(command: str, parsed: argparse.Namespace, *, allow_approval: bool
         getattr(parsed, "dest", None) is not None or getattr(parsed, "root", None) is not None
     ):
         raise UICommandError("command arguments cannot override the gateway store root")
-    if root:
-        _assert_store_paths(root, command, parsed)
     if getattr(parsed, "force", False):
         raise UICommandError("force overrides are terminal-only", status=409, code="command_unavailable")
     if command == "lesson" and handler in _LESSON_REVIEW_HANDLERS:
@@ -312,6 +310,8 @@ def _authorize(command: str, parsed: argparse.Namespace, *, allow_approval: bool
             status=409,
             code="command_unavailable",
         )
+    if root:
+        _assert_store_paths(root, command, parsed)
     # CLI scopes/spaces are caller-controlled routing parameters. They cannot
     # inherit the gateway's container namespace safely through an arbitrary CLI.
     if scope:

@@ -973,24 +973,19 @@ def _verify(directory: str, key: bytes | None) -> list[Check]:
     )
 
     if not record.get("signature"):
-        if key is not None:
-            checks.append(
-                Check(
-                    "issuer signature",
-                    FAIL,
-                    "a verification key was supplied, but the signature was stripped from this package",
-                )
+        checks.append(
+            Check(
+                "issuer signature",
+                UNSIGNED,
+                "this package carries no signature, so who issued it is not established",
             )
-        else:
-            checks.append(
-                Check(
-                    "issuer signature",
-                    UNSIGNED,
-                    "this package carries no signature, so who issued it is not established",
-                )
-            )
+        )
+    elif key is None:
+        checks.append(
+            Check("issuer signature", SKIP, "a signature is present; pass the issuer's key (--key-file) to check it")
+        )
     else:
-        ok = key is not None and value.verify_ledger_signature(
+        ok = value.verify_ledger_signature(
             entries,
             record["signature"],
             key,

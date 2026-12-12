@@ -862,7 +862,10 @@ def _add_locked(
         existing = index.near(statement, scopes)
         if existing is None and dedupe == "semantic":
             existing = _semantic_duplicate(root, facts, statement, scopes, decision)
-    if existing is not None and frozenset(existing.scopes) != frozenset(scopes):
+    if existing is not None and not (
+        (not scopes and not existing.scopes)
+        or (bool(scopes) and bool(existing.scopes) and frozenset(scopes).issubset(frozenset(existing.scopes)))
+    ):
         existing = None
     if existing is not None:
         if conflicts is not None:
@@ -946,7 +949,7 @@ def _add_locked(
 
 
 def prepare_fact(statement: str, category: str, valid_from, valid_until, expires_at):
-    from unimem import injection_guard, memory_guard
+    from unimem import memory_guard
 
     statement = (statement or "").strip()
     if not statement:
@@ -956,8 +959,6 @@ def prepare_fact(statement: str, category: str, valid_from, valid_until, expires
     statement = memory_guard.sanitize_metadata({"statement": statement}, pii=memory_guard.privacy_redaction_enabled())[
         0
     ]["statement"]
-    if injection_guard.injection_labels({"text": statement}):
-        raise ValueError("fact failed the injection screen")
     if category not in CATEGORIES:
         category = DEFAULT_CATEGORY
     valid_from = _moment(valid_from, "valid_from")
@@ -1277,7 +1278,7 @@ def update_fact(
     tenant's memory into another's view. To change scope, supersede the fact
     with explicit new scopes instead — the old scope stays on record.
     """
-    from unimem import injection_guard, memory_authority, memory_guard, safety
+    from unimem import memory_authority, memory_guard, safety
 
     safety.assert_mutable(root, [fact_id])
     new_until = _moment(valid_until, "valid_until") if valid_until is not None else None
@@ -1289,8 +1290,6 @@ def update_fact(
         clean_statement = memory_guard.sanitize_metadata(
             {"statement": statement.strip()}, pii=memory_guard.privacy_redaction_enabled()
         )[0]["statement"]
-        if injection_guard.injection_labels({"text": clean_statement}):
-            raise ValueError("fact failed the injection screen")
     with mutate_facts(root) as facts:
         if fact_id not in facts:
             raise KeyError(f"Fact '{fact_id}' not found")

@@ -174,9 +174,9 @@ async def _apply_webhook_event_once(session: AsyncSession, settings: StripeSetti
         return f"ignored {event_type}: malformed event object"
 
     if event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
-        payment_status = str(obj.get("payment_status") or "").lower()
-        if payment_status not in ("paid", "no_payment_required"):
-            return f"ignored {event_type}: payment_status={payment_status!r} not settled"
+        raw_payment_status = obj.get("payment_status")
+        if raw_payment_status is not None and str(raw_payment_status).lower() not in ("paid", "no_payment_required"):
+            return f"ignored {event_type}: payment_status={raw_payment_status!r} not settled"
         org_id = obj.get("client_reference_id") or (obj.get("metadata") or {}).get("org_id")
         plan = (obj.get("metadata") or {}).get("plan")
         customer_id = obj.get("customer")

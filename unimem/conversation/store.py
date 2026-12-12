@@ -1399,7 +1399,7 @@ class Store:
             params.append(json.dumps(list(candidates)))
         if not history and moment is None and allowed is None and "owner" in self._fact_columns:
             clauses.append("f.superseded_by IS NULL")
-        else:
+        elif not history and "slot" in self._fact_columns:
             newer, values = eligible("g", "u")
             same_owner = "g.owner=f.owner" if "owner" in self._fact_columns else "LOWER(u.speaker)=LOWER(t.speaker)"
             clauses.append(

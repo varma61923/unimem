@@ -171,7 +171,10 @@ mod tests {
             resolve_verification_image(Some(pinned), Some(&matching)).unwrap(),
             pinned
         );
-        assert_eq!(resolve_verification_image(Some(pinned), None).unwrap(), pinned);
+        assert_eq!(
+            resolve_verification_image(Some(pinned), None).unwrap(),
+            pinned
+        );
         let err = resolve_verification_image(Some(pinned), Some(&other)).unwrap_err();
         assert!(err.contains("pinned guest image_id"));
     }

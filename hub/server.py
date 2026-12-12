@@ -65,6 +65,22 @@ from unimem import __version__ as _UNIMEM_VERSION
 logger = logging.getLogger("unimem.hub")
 
 
+def _replay_receive(receive, body: bytes | None):
+    """Replay an already-buffered body to downstream ASGI apps (such as /mcp)."""
+    if body is None:
+        return receive
+    sent = False
+
+    async def replayed():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await receive()
+
+    return replayed
+
+
 class ApiKeyAuthMiddleware:
     """Authenticates every request under `streamable_http_path` with a
     `Authorization: Bearer <api-key>` header, resolves it to an org_id via
@@ -201,7 +217,11 @@ class ApiKeyAuthMiddleware:
                     if denied is not None:
                         await denied(scope, receive, send)
                         return
-                await self.app(scope, receive, send)
+                await self.app(
+                    scope,
+                    _replay_receive(receive, getattr(request, "_body", None)),
+                    send,
+                )
             finally:
                 auth.current_org_id.reset(org_token)
                 auth.current_actor.reset(actor_token)
@@ -248,7 +268,11 @@ class ApiKeyAuthMiddleware:
                 if denied is not None:
                     await denied(scope, receive, send)
                     return
-            await self.app(scope, receive, send)
+            await self.app(
+                scope,
+                _replay_receive(receive, getattr(request, "_body", None)),
+                send,
+            )
         finally:
             auth.current_org_id.reset(org_token)
             auth.current_actor.reset(actor_token)

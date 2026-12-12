@@ -69,7 +69,9 @@ if [[ -d "${DEST}" ]]; then
 else
   PARENT_DIR=$(dirname "${DEST}")
   PARENT_CANONICAL=$(mkdir -p "${PARENT_DIR}" && cd "${PARENT_DIR}" && pwd -P)
-  DEST_CANONICAL="${PARENT_CANONICAL%/}/$(basename "${DEST}")"
+  DEST_TRIMMED="${DEST%/}"
+  DEST_TRIMMED="${DEST_TRIMMED:-/}"
+  DEST_CANONICAL="${PARENT_CANONICAL%/}/${DEST_TRIMMED##*/}"
 fi
 
 if [[ "${DEST_CANONICAL}" == "/" || "${DEST_CANONICAL}" == "/etc" || "${DEST_CANONICAL}" == "/bin" || "${DEST_CANONICAL}" == "/sbin" || "${DEST_CANONICAL}" == "/usr" || "${DEST_CANONICAL}" == "/var" || "${DEST_CANONICAL}" == "/home" ]]; then

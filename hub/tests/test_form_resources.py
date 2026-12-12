@@ -27,7 +27,11 @@ async def test_guard_closes_uploaded_files_after_handler(fail):
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
             base_url="http://test",
         ) as client:
-            response = await client.post("/", files={"field": ("field.txt", b"untrusted")})
+            response = await client.post(
+                "/",
+                headers={"Origin": "http://test"},
+                files={"field": ("field.txt", b"untrusted")},
+            )
         assert response.status_code == (500 if fail else 400)
         assert uploads and uploads[0].file.closed
     finally:

@@ -14,7 +14,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 
-from sqlalchemy import ARRAY, any_, bindparam, delete, or_, select, text
+from sqlalchemy import ARRAY, DateTime, any_, bindparam, cast, delete, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
@@ -774,6 +774,8 @@ class PostgresJournal:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("expiration batch must be in 1..100")
         async with session_scope(self.factory, org_id=self.org_id) as session:
+            # Match record_visibility.moment(): naive ISO timestamps mean UTC.
+            await session.execute(text("SET LOCAL TIME ZONE 'UTC'"))
             rows = (
                 await session.execute(
                     select(
@@ -784,7 +786,7 @@ class PostgresJournal:
                     .where(
                         MemoryRecordProjection.org_id == self.org_id,
                         MemoryRecordProjection.forget_at.is_not(None),
-                        MemoryRecordProjection.forget_at <= datetime.now(timezone.utc),
+                        MemoryRecordProjection.forget_at <= cast(datetime.now(timezone.utc), DateTime(timezone=True)),
                     )
                     .order_by(MemoryRecordProjection.forget_at, MemoryRecordProjection.id)
                     .limit(limit)
@@ -877,7 +879,7 @@ class PostgresJournal:
                     ") AS ev WHERE ev->>'source_id' = ANY(:ids))"
                     ")"
                 ).bindparams(
-                    bindparam("org_id", self.org_id),
+                    bindparam("org_id", self.org_id, type_=MemoryRecordEvent.org_id.type),
                     bindparam("ids", chunk, type_=ARRAY(MemoryRecordEvent.id.type)),
                 )
                 dep_rows = (await session.execute(dep_stmt)).scalars().all()

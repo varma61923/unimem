@@ -6,7 +6,7 @@ import json
 import threading
 from contextlib import contextmanager
 from functools import wraps
-from typing import Any, Callable, Iterator, ParamSpec, Protocol, TypeVar
+from typing import Any, Callable, Iterator, ParamSpec, Protocol, TypeVar, cast
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -742,7 +742,7 @@ def working_memory_node(
         text = body.get("text") if "text" in body else body.get("statement")
         if not isinstance(text, str):
             raise ValueError("ROS add requires string text")
-        return memory.add(text, **kwargs)
+        return cast(dict[str, Any], memory.add(text, **kwargs))
 
     def _query_message(body: dict[str, Any]) -> dict[str, Any]:
         allowed = {"budget", "scopes", "category", "as_of", "space", "channels"}
@@ -753,7 +753,7 @@ def working_memory_node(
         if not isinstance(query, str):
             raise ValueError("ROS query requires string query")
         kwargs: dict[str, Any] = {key: body[key] for key in allowed if key in body}
-        return memory.retrieve(query, **kwargs)
+        return cast(dict[str, Any], memory.retrieve(query, **kwargs))
 
     subscribe(config["add"], _add_message)
     subscribe(config["query"], _query_message)

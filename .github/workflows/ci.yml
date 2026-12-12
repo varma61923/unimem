@@ -867,7 +867,7 @@ jobs:
           code=$(curl --connect-timeout 2 --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8420/signup)
           test "$code" = "200" || { echo "GET /signup: expected 200, got $code"; exit 1; }
 
-          body=$(curl --connect-timeout 2 --max-time 5 -s -X POST http://127.0.0.1:8420/signup --data-urlencode "org_name=CI Signup Org")
+          body=$(curl --connect-timeout 2 --max-time 5 -s -X POST -H 'Origin: http://127.0.0.1:8420' http://127.0.0.1:8420/signup --data-urlencode "org_name=CI Signup Org")
           raw_key=$(echo "$body" | grep -oE 'unimem_live_[A-Za-z0-9_-]+' | head -1)
           test -n "$raw_key" || { echo "signup response carried no api key:"; echo "$body"; exit 1; }
           echo "::add-mask::$raw_key"
@@ -881,7 +881,7 @@ jobs:
 
           cookie_jar=$(mktemp)
           signin_code=$(curl --connect-timeout 2 --max-time 5 -s -o /dev/null -w '%{http_code}' -c "$cookie_jar" \
-            http://127.0.0.1:8420/app/signin -X POST --data-urlencode "api_key=$raw_key")
+            -H 'Origin: http://127.0.0.1:8420' http://127.0.0.1:8420/app/signin -X POST --data-urlencode "api_key=$raw_key")
           test "$signin_code" = "303" || { echo "POST /app/signin: expected 303, got $signin_code"; exit 1; }
           grep -q unimem_console "$cookie_jar" || { echo "sign-in set no session cookie"; exit 1; }
 

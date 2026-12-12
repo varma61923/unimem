@@ -183,13 +183,7 @@ class Assessment:
     evidence: dict = field(default_factory=dict)
 
 
-def assess(
-    directory: str,
-    schedule: PriceSchedule,
-    key: bytes | None = None,
-    *,
-    org: str | None = None,
-) -> Assessment:
+def assess(directory: str, schedule: PriceSchedule, key: bytes | None = None) -> Assessment:
     """What this package supports billing, or why nothing."""
     from unimem import entitlements
 
@@ -200,8 +194,6 @@ def assess(
             record = json.load(fh)
     except (proof.ProofError, OSError, ValueError) as exc:
         return Assessment(False, f"the package cannot be read: {exc}")
-    if org is not None and record.get("org_id") is not None and record.get("org_id") != org:
-        return Assessment(False, f"the proof belongs to organization {record.get('org_id')!r}, not {org!r}")
     evidence = {
         "label": record.get("label"),
         "ledger_root": record.get("ledger_root"),
@@ -295,7 +287,7 @@ def invoice(
     value_total = 0.0
     credit_pool = _carried_credit(book, org)
     for directory in packages:
-        a = assess(directory, schedule, key, org=org)
+        a = assess(directory, schedule, key)
         if not a.ok:
             inv.refused.append({"package": directory, "reason": a.reason, "evidence": a.evidence})
             continue

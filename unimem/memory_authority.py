@@ -500,8 +500,17 @@ def _permits_record_with(
 
 def fact_read_checker(root: str, *, include_forgotten: bool = False, action_class: str = "") -> Callable[[Any], bool]:
     """Return a batch-amortized read-admission predicate for AtomicFact records."""
-    blocked_check = lineage_checker(root)
     origins_path = os.path.join(paths.memory_dir(root), "origins.jsonl")
+    origins_cache: list[list[dict] | None] = [None]
+
+    def read_origins() -> list[dict]:
+        rows = origins_cache[0]
+        if rows is None:
+            rows = [row for row in _jsonl.read_rows(origins_path) if isinstance(row, dict)]
+            origins_cache[0] = rows
+        return rows
+
+    blocked_check = lineage_checker(root, _origins_reader=read_origins)
     bound_ids_cache: list[set[str] | None] = [None]
     policy_cache: list[Any] = [...]
 
@@ -510,9 +519,7 @@ def fact_read_checker(root: str, *, include_forgotten: bool = False, action_clas
             return False
         if not getattr(fact, "origin", None) and bound_ids_cache[0] is None:
             bound_ids_cache[0] = {
-                rid
-                for row in _jsonl.read_rows(origins_path)
-                if isinstance((rid := row.get("record", {}).get("id")), str)
+                rid for row in read_origins() if isinstance((rid := row.get("record", {}).get("id")), str)
             }
         if action_class and policy_cache[0] is ...:
             policy_cache[0] = _authority_policy(root)
@@ -555,7 +562,12 @@ def lineage_blocked(root: str, record_id: str, *, canonical_only: bool = False) 
     return lineage_checker(root, canonical_only=canonical_only)(record_id)
 
 
-def lineage_checker(root: str, *, canonical_only: bool = False) -> Callable[[str], bool]:
+def lineage_checker(
+    root: str,
+    *,
+    canonical_only: bool = False,
+    _origins_reader: Callable[[], list[dict]] | None = None,
+) -> Callable[[str], bool]:
     """A reusable ``lineage_blocked`` for one batch of identities.
 
     ``lineage_blocked`` re-reads and signature-verifies forgetting.jsonl (and,
@@ -588,7 +600,12 @@ def lineage_checker(root: str, *, canonical_only: bool = False) -> Callable[[str
     def parents() -> dict[str, list[str]]:
         if "parents" not in ledger:
             merged: dict[str, set[str]] = {}
-            for row in _jsonl.read_rows(os.path.join(memory, "origins.jsonl")):
+            rows = (
+                _origins_reader()
+                if _origins_reader is not None
+                else _jsonl.read_rows(os.path.join(memory, "origins.jsonl"))
+            )
+            for row in rows:
                 if not verify(root, row):
                     continue
                 rid = row.get("record", {}).get("id")

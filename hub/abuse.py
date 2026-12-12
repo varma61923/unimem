@@ -281,9 +281,12 @@ _RATE_LIMIT_DDL = """
         tokens double precision NOT NULL,
         last_refill timestamptz NOT NULL,
         PRIMARY KEY (limiter_name, bucket_key)
-    );
+    )
+"""
+
+_RATE_LIMIT_INDEX_DDL = """
     CREATE INDEX IF NOT EXISTS ix_hub_rate_limit_buckets_limiter_refill
-        ON hub_rate_limit_buckets (limiter_name, last_refill);
+        ON hub_rate_limit_buckets (limiter_name, last_refill)
 """
 
 _RATE_LIMIT_TAKE_SQL = """
@@ -400,6 +403,7 @@ class _SharedPgPool:
             async with pool.acquire() as conn:
                 if not await conn.fetchval(_RATE_LIMIT_TABLE_EXISTS_SQL):
                     await conn.execute(_RATE_LIMIT_DDL)
+                    await conn.execute(_RATE_LIMIT_INDEX_DDL)
         except asyncpg.exceptions.DuplicateTableError:
             pass
         return pool

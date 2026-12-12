@@ -327,7 +327,7 @@ def _inject_console_csrf(html: str) -> str:
     def _add_field(match: re.Match[str]) -> str:
         tag, action = match.group(1), match.group(2)
         token = csrf_token(secret, sid, action)
-        return f'{tag}<input type="hidden" name="csrf" value="{h(token)}">'
+        return f'{tag}<input type="hidden" name="csrf" value=\'{h(token)}\'>'
 
     return _POST_FORM_RE.sub(_add_field, html)
 
@@ -2172,15 +2172,24 @@ def add_console_routes(
     )
 
     async def _claims(request: Request) -> dict | None:
+        if "_unimem_console_claims" in request.scope:
+            cached = request.scope["_unimem_console_claims"]
+            if cached is None:
+                return None
+            _VIEW.set(cached[1])
+            _pending_refresh.set(cached[0])
+            return cached[0]
         claims = read_session(
             _secret(),
             request.cookies.get(SESSION_COOKIE, ""),
             idle_timeout_seconds=idle_timeout,
         )
         if claims is None:
+            request.scope["_unimem_console_claims"] = None
             return None
         prefix = str(claims.get("key") or "")
         if not prefix:
+            request.scope["_unimem_console_claims"] = None
             return None
         now = datetime.now(timezone.utc)
         async with session_scope(session_factory, org_id=str(claims["org"])) as session:
@@ -2208,6 +2217,7 @@ def add_console_routes(
         # could rebind their old cookie to a live sibling. Exact-kid sessions
         # still select their one original key, regardless of prefix collisions.
         if len(rows) != 1:
+            request.scope["_unimem_console_claims"] = None
             return None
         row = rows[0]
         if (
@@ -2216,6 +2226,7 @@ def add_console_routes(
             and row[5] <= now
             or not scopes.satisfies(row[1], scopes.SCOPE_READ)
         ):
+            request.scope["_unimem_console_claims"] = None
             return None
         # Enrollment can change after sign-in. Recheck on every read and
         # mutation so an older cookie cannot bypass a delegate's narrowing.
@@ -2223,21 +2234,22 @@ def add_console_routes(
             org_id=str(claims["org"]), key_prefix=prefix, scopes=auth._scopes_of(row[1]), key_id=row[0]
         )
         if await _requires_capability(authenticated):
+            request.scope["_unimem_console_claims"] = None
             return None
         claims["scopes"] = row[1]
         # Resolve legacy sessions to the exact live key as well. Learning uses
         # the same stable principal as REST, never an ambiguous key prefix.
         claims["kid"] = str(row[0])
-        _VIEW.set(
-            {
-                "org_name": row[2],
-                "plan": row[3],
-                "key_prefix": prefix,
-                "is_admin": scopes.satisfies(row[1], scopes.SCOPE_ADMIN),
-                "sid": str(claims.get("sid") or ""),
-                "csrf_secret": _secret(),
-            }
-        )
+        view_state = {
+            "org_name": row[2],
+            "plan": row[3],
+            "key_prefix": prefix,
+            "is_admin": scopes.satisfies(row[1], scopes.SCOPE_ADMIN),
+            "sid": str(claims.get("sid") or ""),
+            "csrf_secret": _secret(),
+        }
+        request.scope["_unimem_console_claims"] = (claims, view_state)
+        _VIEW.set(view_state)
         _pending_refresh.set(claims)
         return claims
 

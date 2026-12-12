@@ -9,16 +9,19 @@ import (
 
 const LearningSchema = "unimem.learning.v1"
 
-const defaultCapabilitiesTTL = 60 * time.Second
+const defaultCapabilitiesTTL time.Duration = 0
 
 type LearningClient struct {
-	client       *Client
-	mu           sync.Mutex
-	cachedCaps   map[string]any
-	cachedExpiry time.Time
+	client          *Client
+	capabilitiesTTL time.Duration
+	mu              sync.Mutex
+	cachedCaps      map[string]any
+	cachedExpiry    time.Time
 }
 
-func (c *Client) Learning() *LearningClient { return &LearningClient{client: c} }
+func (c *Client) Learning() *LearningClient {
+	return &LearningClient{client: c, capabilitiesTTL: defaultCapabilitiesTTL}
+}
 func learningReply(reply map[string]any, err error) (map[string]any, error) {
 	if err != nil {
 		return nil, err
@@ -50,7 +53,7 @@ func (l *LearningClient) InvalidateCapabilities() {
 }
 func (l *LearningClient) Capabilities(ctx context.Context) (map[string]any, error) {
 	l.mu.Lock()
-	if l.cachedCaps != nil && time.Now().Before(l.cachedExpiry) {
+	if l.capabilitiesTTL > 0 && l.cachedCaps != nil && time.Now().Before(l.cachedExpiry) {
 		cached := l.cachedCaps
 		l.mu.Unlock()
 		return cached, nil
@@ -62,8 +65,10 @@ func (l *LearningClient) Capabilities(ctx context.Context) (map[string]any, erro
 		return nil, err
 	}
 	l.mu.Lock()
-	l.cachedCaps = caps
-	l.cachedExpiry = time.Now().Add(defaultCapabilitiesTTL)
+	if l.capabilitiesTTL > 0 {
+		l.cachedCaps = caps
+		l.cachedExpiry = time.Now().Add(l.capabilitiesTTL)
+	}
 	l.mu.Unlock()
 	return caps, nil
 }

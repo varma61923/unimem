@@ -197,7 +197,7 @@ async def test_requires_capability_is_false_without_a_capability_directory():
     ],
 )
 @pytest.mark.parametrize(
-    "method,path", [("GET", "/app"), ("POST", "/app/keys/00000000-0000-0000-0000-000000000001/revoke")]
+    "method,path", [("GET", "/app/keys"), ("POST", "/app/keys/00000000-0000-0000-0000-000000000001/revoke")]
 )
 async def test_console_session_rechecks_delegate_enrollment(monkeypatch, failure, method, path):
     """A cookie issued before enrollment must not bypass later narrowing."""
@@ -209,7 +209,10 @@ async def test_console_session_rechecks_delegate_enrollment(monkeypatch, failure
             return None
 
         async def execute(self, statement):
-            return SimpleNamespace(all=lambda: [(key.key_id, list(key.scopes), "Test", "free", None, None)])
+            return SimpleNamespace(
+                all=lambda: [(key.key_id, list(key.scopes), "Test", "free", None, None)],
+                scalars=lambda: SimpleNamespace(all=lambda: []),
+            )
 
     @asynccontextmanager
     async def session_scope(*args, **kwargs):

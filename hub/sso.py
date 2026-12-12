@@ -124,12 +124,15 @@ class JWKSCache:
         fresh = self._fresh(jwks_uri, now, self._ttl)
         if fresh is not None:
             return fresh[1]
+        seen = self._cached.get(jwks_uri)
         with self._refetch_lock:
-            now = self._clock()
+            current = self._cached.get(jwks_uri)
+            if current is not seen and current is not None and current[0] + self._ttl > now:
+                return current[1]
             fresh = self._fresh(jwks_uri, now, self._ttl)
             if fresh is not None:
                 return fresh[1]
-            return self._refetch(jwks_uri, now, self._cached.get(jwks_uri))
+            return self._refetch(jwks_uri, now, current)
 
     def refresh_for_unknown_kid(self, jwks_uri: str) -> dict | None:
         now = self._clock()
@@ -137,7 +140,6 @@ class JWKSCache:
             return None
         seen = self._cached.get(jwks_uri)
         with self._refetch_lock:
-            now = self._clock()
             current = self._cached.get(jwks_uri)
             if current is not seen and current is not None:
                 # Another thread refreshed while this one waited: its document is
@@ -174,7 +176,7 @@ class JWKSCache:
             raise IdentityError(
                 f"could not fetch the identity provider's signing keys ({type(exc).__name__})"
             ) from None
-        self._cached[jwks_uri] = (self._clock(), document)
+        self._cached[jwks_uri] = (now, document)
         self._retry_not_before.pop(jwks_uri, None)
         return document
 

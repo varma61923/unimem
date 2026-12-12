@@ -118,6 +118,8 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
             cast(Any, self)._tunnel()
             server_hostname = tunnel_host
         context = getattr(self, "_context", None) or ssl.create_default_context()
+        if hasattr(ssl, "TLSVersion") and context.minimum_version < ssl.TLSVersion.TLSv1_2:
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
         self.sock = context.wrap_socket(sock, server_hostname=server_hostname)
 
 

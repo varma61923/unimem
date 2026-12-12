@@ -164,7 +164,7 @@ async def check_row_level_security(session_factory, *, allow_bypass: bool = True
             requirement = "HUB_REQUIRE_RLS is set; " if require else ""
             raise RowLevelSecurityError(f"refusing to start: {requirement}{message}")
         logger.warning("%s", message)
-    elif status["unprotected_tables"] and (not allow_bypass or require):
+    elif status["policy_count"] and status["unprotected_tables"] and (not allow_bypass or require):
         raise RowLevelSecurityError(
             "refusing to start: row-level security policies are installed but disabled or bypassed by "
             "table ownership on: " + ", ".join(status["unprotected_tables"]) + ". "

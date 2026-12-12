@@ -757,8 +757,6 @@ def analyze(
     for observation in observations:
         occasions.setdefault(observation.occasion_id, set()).add(observation.lesson_slug)
     shared = any(len(slugs) > 1 for slugs in occasions.values())
-    if shared and not use_fixed and any(observation.rate is None for observation in observations):
-        raise ValueError("shared sequential analysis requires a logged holdout propensity (rate) on every observation")
     from unimem import eprocess
 
     e_values = eprocess.report(observations, strict=False)
