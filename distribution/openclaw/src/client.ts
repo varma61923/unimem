@@ -14,6 +14,17 @@ export interface Turn { context: string; injected?: string[]; session_id?: strin
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
+function isLinkLocalOrMetadata(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  const v4 = mapped
+    ? [parseInt(mapped[1]!, 16) >> 8, parseInt(mapped[1]!, 16) & 255, parseInt(mapped[2]!, 16) >> 8, parseInt(mapped[2]!, 16) & 255].join(".")
+    : host;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(v4)) return true;
+  if (/^fe[89ab][0-9a-f]:/.test(host)) return true;
+  return host === "fd00:ec2::254";
+}
+
 export function validateGatewayUrl(raw: string): string {
   const url = new URL(raw);
   if (url.username || url.password || url.search || url.hash) {
@@ -21,6 +32,9 @@ export function validateGatewayUrl(raw: string): string {
   }
   if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) {
     throw new Error("UniMem gateway URL must use HTTPS unless it is a loopback address");
+  }
+  if (isLinkLocalOrMetadata(url.hostname)) {
+    throw new Error("UniMem gateway URL must not target a link-local or cloud-metadata address");
   }
   return url.href.replace(/\/$/, "");
 }
@@ -47,8 +61,38 @@ export class UniMemGateway {
       headers: {"Content-Type": "application/json", ...(this.token ? {Authorization: `Bearer ${this.token}`} : {})},
       body: JSON.stringify({...data, context}),
     });
-    const text = await response.text();
-    if (text.length > MAX_RESPONSE_BYTES) throw new Error("UniMem response too large");
+    let text = "";
+    if (response.body) {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_RESPONSE_BYTES) {
+            await reader.cancel();
+            throw new Error("UniMem response too large");
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      text = new TextDecoder().decode(merged);
+    } else {
+      text = await response.text();
+      if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) {
+        throw new Error("UniMem response too large");
+      }
+    }
     if (!response.ok) {
       let detail = "";
       try {

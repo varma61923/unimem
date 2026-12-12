@@ -153,9 +153,12 @@ async def rotate_api_key(session: AsyncSession, old_key_id: str) -> IssuedKey:
         raise ValueError(f"no such api key: {old_key_id}")
     if old.revoked_at is not None:
         raise ValueError(f"api key {old_key_id} is already revoked; issue a new key instead")
+    now = datetime.now(timezone.utc)
+    if old.expires_at is not None and old.expires_at <= now:
+        raise ValueError(f"api key {old_key_id} has expired; issue a new key instead")
     if not old.scopes:
         raise ValueError(f"api key {old_key_id} holds no scopes, so it has nothing to carry forward")
-    old.revoked_at = datetime.now(timezone.utc)
+    old.revoked_at = now
     await announce_auth_change(session)
     expires_days = None
     if old.expires_at is not None:

@@ -28,19 +28,33 @@ _CONSTANT = re.compile(r'^VENDOR_LICENSE_PUBLIC_KEY = ".*"$', re.MULTILINE)
 
 
 def _keygen(args: argparse.Namespace) -> int:
+    import tempfile
+
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
     out = Path(args.out).expanduser()
+    if out.is_symlink():
+        print(f"refusing to write key through symlink {out}", file=sys.stderr)
+        return 1
     if out.exists() and not args.force:
         print(f"refusing to overwrite {out} (use --force)", file=sys.stderr)
         return 1
     key = Ed25519PrivateKey.generate()
     raw = key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
     out.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as handle:
-        handle.write(raw.hex() + "\n")
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(raw.hex() + "\n")
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, out)
+        os.chmod(out, 0o600)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
     print(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex())
     return 0
 

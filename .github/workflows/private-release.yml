@@ -72,10 +72,10 @@ jobs:
         run: python3 scripts/license_admin.py embed-key
       - name: Build sealed Hub and Local OCI images and audit container contents
         run: |
-          docker build -t unimem-hub:private .
+          docker build --build-arg UNIMEM_REQUIRE_VENDOR_KEY=1 -t unimem-hub:private .
           docker run --rm --entrypoint python -v "$PWD/scripts/compile_extensions.py:/tmp/ce.py:ro" unimem-hub:private \
             /tmp/ce.py check-no-source /app/hub /app/unimem --exclude-dir alembic --allow-shim __init__.py --allow-shim __main__.py
-          docker build -f Dockerfile.local -t unimem-local:private .
+          docker build --build-arg UNIMEM_REQUIRE_VENDOR_KEY=1 -f Dockerfile.local -t unimem-local:private .
           docker run --rm --entrypoint python -v "$PWD/scripts/compile_extensions.py:/tmp/ce.py:ro" unimem-local:private -c \
             "import importlib.util, pathlib, subprocess, sys; p = pathlib.Path(importlib.util.find_spec('unimem').origin).parent; raise SystemExit(subprocess.call([sys.executable, '/tmp/ce.py', 'check-no-source', str(p), '--allow-shim', '__init__.py', '--allow-shim', '__main__.py']))"
           docker run --rm unimem-local:private --version

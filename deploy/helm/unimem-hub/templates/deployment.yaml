@@ -10,11 +10,14 @@ spec:
   selector:
     matchLabels:
       app: {{ include "hub.name" . }}
+      component: server
   strategy:
     rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
   template:
     metadata:
-      labels: {{- include "hub.labels" . | nindent 8 }}
+      labels:
+        {{- include "hub.labels" . | nindent 8 }}
+        component: server
       annotations:
         # A config change rolls the pods; a Secret change is the platform's to roll.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
@@ -69,13 +72,26 @@ spec:
             - { name: tmp, mountPath: /tmp }
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       volumes:
-        - { name: tmp, emptyDir: {} }
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
-      affinity: {{- toYaml . | nindent 8 }}
+      {{- if .Values.affinity }}
+      affinity: {{- toYaml .Values.affinity | nindent 8 }}
+      {{- else }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: {{ include "hub.name" . }}
+                    component: server
+                topologyKey: kubernetes.io/hostname
       {{- end }}

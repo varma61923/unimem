@@ -220,6 +220,7 @@ class HubConfig:
     redact_pii: bool = False
     console_idle_timeout_seconds: int = 900
     audit_read_access: bool = False
+    deployment_mode: str = "onprem"
 
     @property
     def compliance_regimes(self) -> frozenset[str]:
@@ -236,6 +237,10 @@ class HubConfig:
         return "gdpr" in self.compliance_regimes
 
     def __post_init__(self) -> None:
+        if self.deployment_mode not in ("onprem", "saas", "sovereign-airgapped"):
+            raise ValueError(
+                f"HUB_DEPLOYMENT_MODE must be 'onprem', 'saas', or 'sovereign-airgapped', got {self.deployment_mode!r}"
+            )
         if self.rate_limit_backend not in ("memory", "postgres"):
             raise ValueError(f"HUB_RATE_LIMIT_BACKEND must be 'memory' or 'postgres', got {self.rate_limit_backend!r}")
         if self.compliance_profile:
@@ -400,4 +405,5 @@ class HubConfig:
             redact_pii=_env_bool("HUB_REDACT_PII", default_redact_pii),
             console_idle_timeout_seconds=_env_int_in_range("HUB_CONSOLE_IDLE_TIMEOUT_SECONDS", 900, 0, 86_400),
             audit_read_access=_env_bool("HUB_AUDIT_READ_ACCESS", default_audit_reads),
+            deployment_mode=(_configuration_getenv("HUB_DEPLOYMENT_MODE", "") or "").strip() or "onprem",
         )

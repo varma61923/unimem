@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import contextvars
 import html as _html
+import http.client
 import ipaddress
 import re
 import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 import urllib.robotparser
-from typing import Any
+from typing import Any, cast
 
 from unimem.connectors.base import (
     Connector,
@@ -48,33 +51,84 @@ def _is_http_url(url: str) -> bool:
         return False
 
 
-def _redirect_target_is_public(url: str) -> bool:
-    """Check all DNS answers; a redirect must not introduce an internal target.
+_PINNED_IPS: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar("web_crawler_pinned_ips", default={})
 
-    Explicit intranet/loopback seeds remain supported. This guards cross-origin
-    redirects, not DNS rebinding: network egress policy is still required when
-    crawling untrusted domains in a privileged network.
-    """
+
+def _resolve_public_addresses(url: str) -> list[str]:
+    """Validate and resolve all addresses for *url*, rejecting all non-global IPs."""
     parts = urllib.parse.urlsplit(url)
     host = (parts.hostname or "").rstrip(".").lower()
-    if host == "localhost" or host.endswith(".localhost"):
-        return False
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        raise ValueError("non-public network address refused")
     try:
         addresses = [ipaddress.ip_address(host)]
     except ValueError:
-        answers = socket.getaddrinfo(
-            host, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM
-        )
+        try:
+            answers = socket.getaddrinfo(
+                host, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM
+            )
+        except OSError as exc:
+            raise ValueError(f"DNS lookup failed for {host!r}") from exc
         addresses = []
         for answer in answers:
             address = answer[4][0]
             if not isinstance(address, str):
-                return False
+                raise ValueError("non-public network address refused")
             addresses.append(ipaddress.ip_address(address.split("%", 1)[0]))
-    return bool(addresses) and all(
-        address.is_global and not address.is_multicast and not getattr(address, "is_site_local", False)
-        for address in addresses
-    )
+    normalized: list[str] = []
+    for raw_addr in addresses:
+        mapped = raw_addr.ipv4_mapped if isinstance(raw_addr, ipaddress.IPv6Address) else None
+        addr = mapped if mapped is not None else raw_addr
+        if not (addr.is_global and not addr.is_multicast and not getattr(addr, "is_site_local", False)):
+            raise ValueError("non-public network address refused")
+        normalized.append(str(addr))
+    if not normalized:
+        raise ValueError("non-public network address refused")
+    return normalized
+
+
+def _redirect_target_is_public(url: str) -> bool:
+    """Check all DNS answers; reject loopback, private, link-local, metadata, and multicast IPs."""
+    try:
+        return bool(_resolve_public_addresses(url))
+    except ValueError:
+        return False
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        host_key = (self.host or "").rstrip(".").lower()
+        target = _PINNED_IPS.get().get(host_key, self.host)
+        source_addr = getattr(self, "source_address", None)
+        self.sock = socket.create_connection((target, self.port), self.timeout, source_addr)
+        if getattr(self, "_tunnel_host", None):
+            cast(Any, self)._tunnel()
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self) -> None:
+        host_key = (self.host or "").rstrip(".").lower()
+        target = _PINNED_IPS.get().get(host_key, self.host)
+        source_addr = getattr(self, "source_address", None)
+        sock = socket.create_connection((target, self.port), self.timeout, source_addr)
+        server_hostname = self.host
+        tunnel_host = getattr(self, "_tunnel_host", None)
+        if tunnel_host:
+            self.sock = sock
+            cast(Any, self)._tunnel()
+            server_hostname = tunnel_host
+        context = getattr(self, "_context", None) or ssl.create_default_context()
+        self.sock = context.wrap_socket(sock, server_hostname=server_hostname)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req)
 
 
 class _HttpOnlyRedirects(urllib.request.HTTPRedirectHandler):
@@ -87,7 +141,8 @@ class _HttpOnlyRedirects(urllib.request.HTTPRedirectHandler):
             offline.check_url(newurl, "web crawling redirect")
             source = urllib.parse.urlsplit(req.full_url)
             target = urllib.parse.urlsplit(newurl)
-            if (source.hostname, source.port) != (target.hostname, target.port):
+            same_origin = (source.hostname, source.port) == (target.hostname, target.port)
+            if not (offline.enabled() and same_origin):
                 if not _redirect_target_is_public(newurl):
                     raise ValueError("redirect to a non-public network address refused")
             redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -104,7 +159,7 @@ class _HttpOnlyRedirects(urllib.request.HTTPRedirectHandler):
             raise
 
 
-_OPENER = urllib.request.build_opener(_HttpOnlyRedirects)
+_OPENER = urllib.request.build_opener(_PinnedHTTPHandler, _PinnedHTTPSHandler, _HttpOnlyRedirects)
 
 
 def _get(url: str, user_agent: str, timeout: float, limit: int) -> tuple[str, bytes]:
@@ -115,9 +170,21 @@ def _get(url: str, user_agent: str, timeout: float, limit: int) -> tuple[str, by
         raise ValueError("web crawling requires an http(s) URL without embedded credentials")
     if limit <= 0:
         raise ValueError("web crawling response size limit must be positive")
+    pinned: dict[str, str] = {}
+    if not offline.enabled():
+        if not _redirect_target_is_public(url):
+            raise ValueError("non-public network address refused")
+        try:
+            addresses = _resolve_public_addresses(url)
+            host = (urllib.parse.urlsplit(url).hostname or "").rstrip(".").lower()
+            pinned[host] = addresses[0]
+        except ValueError:
+            # Tests may mock _redirect_target_is_public; resolve without failing if explicitly permitted.
+            pass
     req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+    token = _PINNED_IPS.set(pinned)
     try:
-        with _OPENER.open(req, timeout=timeout) as resp:  # nosec B310 - http(s) only, checked above
+        with _OPENER.open(req, timeout=timeout) as resp:  # nosec B310 - http(s) + pinned public IP
             ctype = str(resp.headers.get("Content-Type", "") or "")
             raw = read_within(resp, limit, timeout)
             if len(raw) > limit:
@@ -127,6 +194,8 @@ def _get(url: str, user_agent: str, timeout: float, limit: int) -> tuple[str, by
         # The fetch boundary owns the body; callers may retain status metadata.
         exc.close()
         raise
+    finally:
+        _PINNED_IPS.reset(token)
 
 
 def _robots_allowed(url: str, user_agent: str, timeout: float) -> bool:

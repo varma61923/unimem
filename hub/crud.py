@@ -35,7 +35,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
-from hub import audit, commons, commons_cache, delegation, outcomes, plans
+from hub import audit, commons, commons_cache, delegation, licensing, outcomes, plans
 from hub import search as hub_search
 from hub.abuse import (
     RateLimited,
@@ -399,7 +399,8 @@ async def agents_under_management(session: AsyncSession, org_id: str) -> dict:
 
 
 async def _reserve_agent_slot(session: AsyncSession, org_id: str, plan: plans.Plan, agent_id: str) -> None:
-    if plan.max_agents == plans.UNLIMITED or not agent_id:
+    effective_limit = licensing.effective_max_agents(plan.max_agents)
+    if effective_limit == plans.UNLIMITED or not agent_id:
         return
 
     cutoff = _active_agent_cutoff()
@@ -426,10 +427,10 @@ async def _reserve_agent_slot(session: AsyncSession, org_id: str, plan: plans.Pl
         return
 
     active = (await agents_under_management(session, org_id))["active"]
-    if not plans.within(plan.max_agents, active):
+    if not plans.within(effective_limit, active):
         raise plans.EntitlementExceeded(
             metric="agents",
-            limit=plan.max_agents,
+            limit=effective_limit,
             used=active,
             plan=plan.name,
             remedy=(
@@ -443,6 +444,7 @@ async def _reserve_agent_slot(session: AsyncSession, org_id: str, plan: plans.Pl
 async def entitlements(session: AsyncSession, org_id: str) -> dict:
     """Everything an org is entitled to and has used this period."""
     plan, bonus = await _plan_and_bonus_for(session, org_id)
+    effective_agent_limit = licensing.effective_max_agents(plan.max_agents)
     allowance = plans.query_allowance(plan, bonus)
     used = await _usage(session, org_id, METRIC_COMMONS_QUERIES)
     traces = int(await session.scalar(select(func.count()).select_from(Trace).where(Trace.org_id == org_id)) or 0)
@@ -456,7 +458,7 @@ async def entitlements(session: AsyncSession, org_id: str) -> dict:
             "bonus_from_accepted_submissions": bonus,
         },
         "traces": {"used": traces, "limit": plan.max_traces},
-        "agents": {**(await agents_under_management(session, org_id)), "limit": plan.max_agents},
+        "agents": {**(await agents_under_management(session, org_id)), "limit": effective_agent_limit},
     }
 
 
@@ -545,14 +547,10 @@ async def search_traces(
     chosen = hub_search.ChosenTerms((), (), ())
     failed_outcome = case((Trace.outcome["resolved"].astext == "false", 1), else_=0)
     if query:
-        frequencies = (
-            await session.execute(
-                hub_search.term_frequency_stmt(
-                    org_id, query, predicate=and_(delegation.trace_predicate(), finite_predicate)
-                )
-            )
-        ).all()
-        chosen = hub_search.choose_terms([(row.lexeme, row.df) for row in frequencies])
+        frequencies = await hub_search.cached_term_frequencies(
+            session, org_id, query, predicate=and_(delegation.trace_predicate(), finite_predicate)
+        )
+        chosen = hub_search.choose_terms(frequencies)
         if chosen.used:
             tsquery = hub_search.tsquery_for(chosen.used)
             stmt = stmt.where(Trace.search_vector.op("@@")(tsquery))
@@ -1300,15 +1298,26 @@ async def tag_trace_subjects(
     return {"id": trace.id, "subject_ids": cleaned}
 
 
-async def find_traces_by_subject(session: AsyncSession, org_id: str, subject_id: str) -> list[dict]:
+async def find_traces_by_subject(
+    session: AsyncSession,
+    org_id: str,
+    subject_id: str,
+    *,
+    limit: int = 1000,
+    offset: int = 0,
+) -> list[dict]:
     subject_id = str(subject_id or "").strip()
     if not subject_id:
         return []
     reject_unstorable_text(subject_id, "subject_id")
+    bounded_limit = max(1, min(int(limit), 5000))
+    bounded_offset = max(0, int(offset))
     stmt = (
         select(Trace.id, Trace.title, Trace.created_at, Trace.quarantined, Trace.subject_ids)
         .where(Trace.org_id == org_id, Trace.subject_ids.any_() == subject_id)
-        .order_by(Trace.created_at)
+        .order_by(Trace.created_at, Trace.id)
+        .limit(bounded_limit)
+        .offset(bounded_offset)
     )
     rows = (await session.execute(stmt)).all()
     return [
@@ -1329,6 +1338,8 @@ async def export_subject_data(
     subject_id: str,
     *,
     actor: str = AUDIT_ACTOR_UNKNOWN,
+    limit: int = 1000,
+    offset: int = 0,
 ) -> dict:
     """Complete data-subject export (GDPR Art. 15(3) / Art. 20; HIPAA §164.524).
 
@@ -1340,12 +1351,16 @@ async def export_subject_data(
     if not subject_id:
         raise ValueError("subject_id must be a non-empty string")
     reject_unstorable_text(subject_id, "subject_id")
+    bounded_limit = max(1, min(int(limit), 5000))
+    bounded_offset = max(0, int(offset))
     traces = list(
         (
             await session.execute(
                 select(Trace)
                 .where(Trace.org_id == org_id, Trace.subject_ids.any_() == subject_id)
                 .order_by(Trace.created_at, Trace.id)
+                .limit(bounded_limit)
+                .offset(bounded_offset)
             )
         )
         .scalars()
@@ -2357,7 +2372,8 @@ async def _attach_evidence(session: AsyncSession, org_id: str, result: dict) -> 
         trace["evidence"] = evidence["by_trace"].get(trace.get("id"), {"verdict": "NOT_MEASURED"})
 
 
-async def holdout_assignments(session: AsyncSession, org_id: str) -> list:
+async def holdout_assignments(session: AsyncSession, org_id: str, *, limit: int = 10_000) -> list:
+    bounded_limit = max(1, min(int(limit), 50_000))
     rows = (
         await session.execute(
             select(
@@ -2377,6 +2393,7 @@ async def holdout_assignments(session: AsyncSession, org_id: str) -> list:
                 == select(Organization.holdout_salt).where(Organization.id == org_id).scalar_subquery(),
             )
             .order_by(HoldoutObservation.created_at, HoldoutObservation.id)
+            .limit(bounded_limit)
         )
     ).all()
 

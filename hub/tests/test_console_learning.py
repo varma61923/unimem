@@ -39,9 +39,9 @@ async def identity(session_factory, granted=None):
 
 
 def client_for(session_factory, config):
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app_for(session_factory, config)), base_url="http://test"
-    )
+    from hub.tests.test_console import _client
+
+    return _client(app_for(session_factory, config), secret="console-learning-test-secret")
 
 
 async def sign_in(client, key):

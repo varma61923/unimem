@@ -31,6 +31,8 @@ postgres:
 
 migrations:
   enabled: true                          # a pre-install/pre-upgrade hook Job
+  existingSecret: ""                     # dedicated Secret with migration-owner HUB_DATABASE_URL (defaults to existingSecret)
+  databaseUrlKey: "HUB_DATABASE_URL"
 
 autoscaling:
   enabled: false
@@ -60,8 +62,10 @@ ingress:
 networkPolicy:
   enabled: false
   allowedNamespaceLabels: []             # e.g. [{kubernetes.io/metadata.name: ingress-nginx}]
-  postgresCIDR: ""                       # egress to the database; empty = allow outbound except 169.254.0.0/16
-  httpsCIDRs: []                         # explicit HTTPS destinations/proxy CIDRs when database egress is restricted
+  dnsNamespace: "kube-system"
+  dnsPodLabels: {}                       # e.g. {k8s-app: kube-dns}
+  postgresCIDR: ""                       # egress to the database; empty = allow 5432 outbound except 169.254.0.0/16
+  httpsCIDRs: []                         # explicit HTTPS destinations/proxy CIDRs for webhooks/SSO
 
 metrics:
   serviceMonitor: false

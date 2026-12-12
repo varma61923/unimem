@@ -23,13 +23,19 @@ def _keypair() -> tuple[bytes, bytes]:
     )
 
 
-def _license(priv: bytes, plan: str = "team", features: tuple[str, ...] = (), days: int = 30) -> str:
+def _license(
+    priv: bytes,
+    plan: str = "team",
+    features: tuple[str, ...] = (),
+    days: int = 30,
+    deployment_modes: tuple[str, ...] = ("local",),
+) -> str:
     now = datetime.now(timezone.utc)
     return capabilities.issue_commercial_license(
         private_key=priv,
         org_id="acme",
         plan=plan,
-        deployment_modes=["local"],
+        deployment_modes=list(deployment_modes),
         max_agents=25,
         features=list(features),
         issued_at=(now - timedelta(days=1)).isoformat(),
@@ -171,7 +177,7 @@ def test_compiled_hub_refuses_to_start_without_a_license(monkeypatch):
     vendor_priv, vendor_pub = _keypair()
     for name in ("HUB_LICENSE_KEY", "HUB_LICENSE_FILE", "HUB_LICENSE_PUBLIC_KEY", "HUB_COMMERCIAL_LICENSE_REQUIRED"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("HUB_DEPLOYMENT_MODE", "local")
+    monkeypatch.setenv("HUB_DEPLOYMENT_MODE", "onprem")
     config = argparse.Namespace(sso_enabled=False, oidc_issuer="", connectors_enabled=False)
     assert licensing.enforce_hub_license(config) is None  # source checkout: development runs unlicensed
 
@@ -179,8 +185,11 @@ def test_compiled_hub_refuses_to_start_without_a_license(monkeypatch):
     monkeypatch.setattr(_vendor_key, "VENDOR_LICENSE_PUBLIC_KEY", vendor_pub.hex())
     with pytest.raises(PermissionError, match="HUB_LICENSE_KEY"):
         licensing.enforce_hub_license(config)
-    monkeypatch.setenv("HUB_LICENSE_KEY", _license(vendor_priv, "team"))
+    monkeypatch.setenv("HUB_LICENSE_KEY", _license(vendor_priv, "team", deployment_modes=("onprem",)))
     assert licensing.enforce_hub_license(config)["plan"] == "team"  # Team plan implies the hub feature
+    monkeypatch.setenv("HUB_DEPLOYMENT_MODE", "local")
+    with pytest.raises(PermissionError, match="Hub license mode"):
+        licensing.enforce_hub_license(config)
     monkeypatch.setenv("HUB_DEPLOYMENT_MODE", "saas")
     with pytest.raises(PermissionError, match="does not permit mode"):
         licensing.enforce_hub_license(config)

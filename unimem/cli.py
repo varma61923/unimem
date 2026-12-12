@@ -291,12 +291,13 @@ def _from_worker(argv: list[str]) -> int | None:
 def _configured_call(args):
     from unimem import configuration, entitlements, paths
 
-    entitlements.check_command(getattr(args, "command", "") or "")
-
+    command = getattr(args, "command", "") or ""
     root = paths.resolve_root(getattr(args, "dest", None))
-    if getattr(args, "command", "") == "up" or not os.path.isfile(configuration.config_path(root)):
+    if command == "up" or not os.path.isfile(configuration.config_path(root)):
+        entitlements.check_command(command)
         return args.func(args)
     with configuration.apply(configuration.load(root)):
+        entitlements.check_command(command)
         return args.func(args)
 
 

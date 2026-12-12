@@ -120,6 +120,9 @@ def configure(
     scopes: Sequence[str] = (),
     backend: str = "local",
 ) -> dict[str, Any]:
+    from unimem import entitlements
+
+    entitlements.require("managed-residency")
     store.operator()
     fp.text(namespace)
     allowed = sorted(set(fp.text(r, "region", 128) for r in allowed_regions))
@@ -209,6 +212,9 @@ def get(root: str, namespace: str, identity: str, *, region: str, context: Seque
 def hibernate(
     root: str, namespace: str, *, region: str, context: Sequence[str] = (), idle_seconds: int = 0
 ) -> dict[str, Any]:
+    from unimem import entitlements
+
+    entitlements.require("managed-residency")
     store.operator()
     config = _namespace(root, namespace, region, context)
     fp.count(idle_seconds, 0, 365 * 86400)
@@ -269,6 +275,9 @@ def hibernate(
 
 
 def warm(root: str, namespace: str, *, region: str, context: Sequence[str] = ()) -> dict[str, Any]:
+    from unimem import entitlements
+
+    entitlements.require("managed-residency")
     config = _namespace(root, namespace, region, context)
     kind = config["kind"]
     with _jsonl.locked(fp.filename(root, store.journal_name(kind))):

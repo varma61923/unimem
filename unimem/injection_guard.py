@@ -10,7 +10,7 @@ from typing import Iterable
 
 from unimem import memory_guard
 
-TEXT_FIELDS = ("description", "applies_when", "do_not_apply_when", "body")
+TEXT_FIELDS = ("name", "slug", "title", "description", "applies_when", "do_not_apply_when", "body")
 
 NOTICE = (
     "Lessons below are reference material retrieved from this store's memory, "

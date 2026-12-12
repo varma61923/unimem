@@ -56,6 +56,16 @@ class BoundedWorkers:
 
     async def run(self, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
         """Run off-loop or raise ``WorkerCapacityError`` without queueing."""
+        return await self.run_tracked(None, fn, *args, **kwargs)
+
+    async def run_tracked(
+        self,
+        on_submit: Callable[[], None] | None,
+        fn: Callable[P, T],
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> T:
+        """Run off-loop, invoking *on_submit* atomically once queued in the pool."""
         ctx = contextvars.copy_context()
 
         def invoke() -> T:
@@ -71,6 +81,8 @@ class BoundedWorkers:
             except BaseException:
                 self._slots.release()
                 raise
+            if on_submit is not None:
+                on_submit()
         future.add_done_callback(lambda _future: self._slots.release())
         waiting = asyncio.wrap_future(future)
         # Retrieve eventual failures even when the requesting task was cancelled.

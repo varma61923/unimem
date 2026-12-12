@@ -28,12 +28,11 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from starlette.applications import Starlette
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp
 
-from hub import audit, auth, collab, commons, crud, learning, observability, plans, scheduler, scopes
+from hub import audit, auth, collab, commons, crud, learning, licensing, observability, plans, scheduler, scopes
 from hub.abuse import (
     RateLimited,
     RateLimiterBackend,
@@ -53,7 +52,7 @@ from hub.connector_routes import add_connector_routes
 from hub.console import CONSOLE_PATH, add_console_routes
 from hub.db import check_row_level_security, operator_session_scope, session_scope
 from hub.disclosure import add_disclosure_route
-from hub.licensing import enforce_hub_license
+from hub.licensing import HubLicenseState
 from hub.observability import RequestContextMiddleware, add_health_routes
 from hub.openapi import add_openapi_route
 from hub.otlp import add_otlp_routes
@@ -66,13 +65,16 @@ from unimem import __version__ as _UNIMEM_VERSION
 logger = logging.getLogger("unimem.hub")
 
 
-class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
+class ApiKeyAuthMiddleware:
     """Authenticates every request under `streamable_http_path` with a
     `Authorization: Bearer <api-key>` header, resolves it to an org_id via
     hub/auth.py, and sets that org_id in the request-scoped contextvar tool
     handlers read from. Requests without a valid key are rejected here, with
     a 401, before they ever reach MCP protocol dispatch -- no tool handler
     ever runs without a resolved org_id.
+
+    Implemented as pure ASGI middleware so /mcp Streamable HTTP streams and
+    cancellation signals flow unimpeded without BaseHTTPMiddleware task wrappers.
 
     A dedicated, unauthenticated `/healthz` path is exempt (for load
     balancer / orchestrator liveness checks, which by design carry no
@@ -81,24 +83,10 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
     Two rate limiters gate every request through here, on top of whatever
     hub/crud.py's own per-write-op limiter does further in:
 
-      - `auth_rate_limiter`, keyed by client address, checked BEFORE
-        verification runs. hub/auth.py resolves most requests through an
-        indexed `key_hmac` lookup now (cheap, ~O(1)), but any key issued
-        before that existed -- or not yet backfilled -- still falls back to
-        the original prefix-scan-plus-Argon2 path, which is deliberately
-        expensive CPU work performed for every candidate key sharing a
-        presented key's prefix. Without this limiter, a remote attacker can
-        flood the endpoint with credentials sharing a known/guessed prefix
-        to exhaust the process's to_thread worker pool on that fallback
-        path. This bounds CPU spent per source rather than only reacting
-        after paying for it.
+      - `auth_rate_limiter`, keyed by client address, bounding failed guesses
+        and uncached Argon2/JWKS verification lookups.
       - `read_rate_limiter`, keyed by org_id, checked once a request is
-        authenticated. hub/crud.py's rate_limiter only ever gated
-        contribute_trace/amend_trace; search_traces, get_trace, vote_trace,
-        list_tags, and commons_overlap had no limit at all. This is a more
-        generous ceiling covering every tool call, so a single valid key
-        cannot drive unmetered full-text search, ranking computation, or
-        MinHash corpus scans.
+        authenticated across all HTTP methods (including DELETE).
     """
 
     def __init__(
@@ -113,7 +101,7 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         capability_config=None,
         jwks_cache=None,
     ):
-        super().__init__(app)
+        self.app = app
         self._capability_config = capability_config
         self._session_factory = session_factory
         self._protected_path = protected_path
@@ -133,32 +121,48 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
 
         return fetch_jwks(uri)
 
-    async def dispatch(self, request: Request, call_next):
-        path = request.url.path
-        if self._identity_provider is not None and request.method == "GET":
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        method = scope.get("method", "GET")
+        if self._identity_provider is not None and method == "GET":
             from hub import sso
 
             if path in sso.protected_resource_metadata_paths(self._identity_provider):
-                return JSONResponse(
+                resp = JSONResponse(
                     sso.protected_resource_metadata(self._identity_provider),
                     headers={"Cache-Control": "public, max-age=300"},
                 )
+                await resp(scope, receive, send)
+                return
         if not (path == self._protected_path or path.startswith(self._protected_path + "/")):
-            return await call_next(request)
+            await self.app(scope, receive, send)
+            return
 
+        request = Request(scope, receive)
         client_key = rate_limit_key(request, self._trusted_proxy_hops)
-        allowed, retry_after = await self._auth_rate_limiter.check(client_key)
-        if not allowed:
-            return _rate_limited_response("too many auth attempts", retry_after)
-
         header = request.headers.get("authorization", "")
         if not header.lower().startswith("bearer "):
-            return self._unauthorized({"error": "missing or malformed Authorization: Bearer <credential> header"})
+            allowed, retry_after = await self._auth_rate_limiter.check(client_key)
+            if not allowed:
+                await _rate_limited_response("too many auth attempts", retry_after)(scope, receive, send)
+                return
+            await self._unauthorized({"error": "missing or malformed Authorization: Bearer <credential> header"})(
+                scope, receive, send
+            )
+            return
         raw_token = header[len("bearer ") :].strip()
 
         from hub.sso import looks_like_jwt
 
         if looks_like_jwt(raw_token) and self._identity_provider is not None:
+            allowed, retry_after = await self._auth_rate_limiter.check(client_key)
+            if not allowed:
+                await _rate_limited_response("too many auth attempts", retry_after)(scope, receive, send)
+                return
             person = None
             async with operator_session_scope(self._session_factory) as session:
                 person = await auth.verify_user_token(
@@ -168,12 +172,15 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
                     jwks_cache=self._jwks_cache,
                 )
             if person is None:
-                return self._unauthorized({"error": "invalid, expired, or unlinked identity token"})
+                await self._unauthorized({"error": "invalid, expired, or unlinked identity token"})(
+                    scope, receive, send
+                )
+                return
             self._auth_rate_limiter.refund(client_key)
-            if request.method != "DELETE":
-                allowed, retry_after = await self._read_rate_limiter.check(person.org_id)
-                if not allowed:
-                    return _rate_limited_response("too many requests", retry_after)
+            allowed, retry_after = await self._read_rate_limiter.check(person.org_id)
+            if not allowed:
+                await _rate_limited_response("too many requests", retry_after)(scope, receive, send)
+                return
 
             from hub import rbac
 
@@ -192,28 +199,40 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
                         self._session_factory,
                     )
                     if denied is not None:
-                        return denied
-                return await call_next(request)
+                        await denied(scope, receive, send)
+                        return
+                await self.app(scope, receive, send)
             finally:
                 auth.current_org_id.reset(org_token)
                 auth.current_actor.reset(actor_token)
                 auth.current_scopes.reset(scope_token)
                 auth.current_user.reset(user_token)
+            return
 
         authenticated = auth.cached_key(raw_token)
-        if authenticated is None:
+        if authenticated is not None:
+            peek = getattr(self._auth_rate_limiter, "peek_blocked", None)
+            if peek is not None:
+                blocked, retry_after = peek(client_key)
+                if blocked:
+                    await _rate_limited_response("too many auth attempts", retry_after)(scope, receive, send)
+                    return
+        else:
+            allowed, retry_after = await self._auth_rate_limiter.check(client_key)
+            if not allowed:
+                await _rate_limited_response("too many auth attempts", retry_after)(scope, receive, send)
+                return
             async with operator_session_scope(self._session_factory) as session:
                 authenticated = await auth.verify_api_key(session, raw_token)
+            if authenticated is None:
+                await self._unauthorized({"error": "invalid, revoked, or expired API key"})(scope, receive, send)
+                return
+            self._auth_rate_limiter.refund(client_key)
 
-        if authenticated is None:
-            return self._unauthorized({"error": "invalid, revoked, or expired API key"})
-
-        self._auth_rate_limiter.refund(client_key)
-
-        if request.method != "DELETE":
-            allowed, retry_after = await self._read_rate_limiter.check(authenticated.org_id)
-            if not allowed:
-                return _rate_limited_response("too many requests", retry_after)
+        allowed, retry_after = await self._read_rate_limiter.check(authenticated.org_id)
+        if not allowed:
+            await _rate_limited_response("too many requests", retry_after)(scope, receive, send)
+            return
 
         org_token = auth.current_org_id.set(authenticated.org_id)
         actor_token = auth.current_actor.set(authenticated.key_prefix)
@@ -227,8 +246,9 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
                     request, authenticated, self._capability_config, self._session_factory
                 )
                 if denied is not None:
-                    return denied
-            return await call_next(request)
+                    await denied(scope, receive, send)
+                    return
+            await self.app(scope, receive, send)
         finally:
             auth.current_org_id.reset(org_token)
             auth.current_actor.reset(actor_token)
@@ -503,55 +523,40 @@ def _error_response(exc: Exception) -> dict:
     return {"error": "internal_error", "detail": "an unexpected error occurred"}
 
 
-class IpAllowlistMiddleware(BaseHTTPMiddleware):
-    """Application-level source-address restriction -- the code-only half
-    of audit 1.6's "no IP allowlisting / private networking" (see
-    HubConfig.ip_allowlist's own docstring for why the OTHER half, actual
-    private networking, is a deployment-topology decision this middleware
-    does not and cannot make).
-
-    Only mounted when `HUB_IP_ALLOWLIST` is set (see `build_app`) -- a
-    deployment that never configures it pays nothing extra per request,
-    same "absent, not merely permissive" posture as `/admin`/`/app` being
-    unregistered when their own secrets are unset.
-
-    `/healthz` and `/readyz` are exempt for the same reason
-    `ApiKeyAuthMiddleware` exempts `/healthz`: an orchestrator's own
-    liveness/readiness probes are a different population than the
-    external traffic this restricts, arriving from the platform's
-    internal network rather than wherever this allowlist is meant to
-    keep out -- refusing them would turn a security control into a
-    self-inflicted outage.
-
-    `/disclosure` (hub/disclosure.py) is exempt for the opposite reason:
-    it exists specifically so an external party with no relationship to
-    this deployment's own network -- a customer's procurement or security
-    reviewer -- can read it. An IP allowlist meant to keep general traffic
-    out would make the one page built for outside reach unreachable from
-    outside, which is the one thing it must never do.
+class IpAllowlistMiddleware:
+    """Application-level source-address restriction -- pure ASGI middleware so
+    streaming endpoints (/mcp) never get wrapped in BaseHTTPMiddleware task groups.
     """
 
     def __init__(self, app: ASGIApp, networks, trusted_proxy_hops: int = 0):
-        super().__init__(app)
+        self.app = app
         self._networks = networks
         self._trusted_proxy_hops = trusted_proxy_hops
 
-    async def dispatch(self, request: Request, call_next):
-        if not self._networks:
-            return await call_next(request)
-        if request.url.path in ("/healthz", "/readyz", "/disclosure"):
-            return await call_next(request)
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or not self._networks:
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if path in ("/healthz", "/readyz", "/disclosure"):
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope, receive)
         client_ip_raw = resolve_client_key(request, self._trusted_proxy_hops)
         try:
             client_ip = ipaddress.ip_address(client_ip_raw)
         except ValueError:
-            return JSONResponse(
+            resp = JSONResponse(
                 {"error": "forbidden", "detail": "source address could not be determined"},
                 status_code=403,
             )
+            await resp(scope, receive, send)
+            return
         if not any(client_ip in network for network in self._networks):
-            return JSONResponse({"error": "forbidden", "detail": "source address not allowlisted"}, status_code=403)
-        return await call_next(request)
+            resp = JSONResponse({"error": "forbidden", "detail": "source address not allowlisted"}, status_code=403)
+            await resp(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 async def _join_background_tasks(tasks: list[asyncio.Task], grace_seconds: float) -> None:
@@ -1729,8 +1734,33 @@ def _wrap_compiled_http_routes(app: Any) -> None:
             route.methods = {"GET", "HEAD"}
 
 
+class HubLicenseMiddleware:
+    """Enforce active commercial license expiration and bind license state per request."""
+
+    def __init__(self, app: ASGIApp, state: HubLicenseState) -> None:
+        self.app = app
+        self.state = state
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        path = scope.get("path", "")
+        if path in ("/healthz", "/readyz"):
+            return await self.app(scope, receive, send)
+        try:
+            self.state.ensure_active()
+        except PermissionError as exc:
+            if scope["type"] == "http":
+                response = JSONResponse({"error": "license_expired", "detail": str(exc)}, status_code=402)
+                return await response(scope, receive, send)
+            await send({"type": "websocket.close", "code": 1008})
+            return None
+        with licensing.using(self.state):
+            return await self.app(scope, receive, send)
+
+
 def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlette:
-    enforce_hub_license(config)
+    license_state = licensing.activate_hub_license(config)
     if config.ledger_signing_key:
         session_factory.configure(
             info={
@@ -1967,6 +1997,8 @@ def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlet
             trusted_proxy_hops=config.trusted_proxy_hops,
         )
     inner_app.add_middleware(BodySizeLimitMiddleware, max_bytes=config.max_request_body_bytes)
+    inner_app.state.license_state = license_state
+    inner_app.add_middleware(HubLicenseMiddleware, state=license_state)
     inner_app.add_middleware(RequestContextMiddleware)
     from hub import delegation
 

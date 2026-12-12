@@ -7517,39 +7517,6 @@
       }
     },
     "/app/signout": {
-      "get": {
-        "operationId": "consoleSignoutPage",
-        "responses": {
-          "200": {
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "A confirmation form."
-          },
-          "303": {
-            "$ref": "#/components/responses/SignInRedirect"
-          },
-          "503": {
-            "$ref": "#/components/responses/Overloaded"
-          },
-          "504": {
-            "$ref": "#/components/responses/Timeout"
-          }
-        },
-        "security": [
-          {
-            "consoleSession": []
-          }
-        ],
-        "summary": "Sign-out confirmation",
-        "tags": [
-          "Console"
-        ]
-      },
       "post": {
         "operationId": "consoleSignout",
         "responses": {

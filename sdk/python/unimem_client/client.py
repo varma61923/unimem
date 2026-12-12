@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
+import ipaddress
 import json
+import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -17,6 +21,39 @@ LEARNING_OPERATIONS = frozenset(
 )
 _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 _DEFAULT_TIMEOUT_SECONDS = 60.0
+_DEFAULT_CAPABILITIES_TTL_SECONDS = 60.0
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_AWS_V6_METADATA = ipaddress.ip_address("fd00:ec2::254")
+
+
+def _check_gateway_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, url: str) -> None:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        _check_gateway_ip(addr.ipv4_mapped, url)
+    if addr.is_link_local or addr == _AWS_V6_METADATA:
+        raise ValueError(f"gateway URL {url!r} points to a link-local or cloud-metadata address")
+
+
+def _validate_gateway_url(url: str) -> urllib.parse.SplitResult:
+    cleaned = url.strip()
+    if any(char.isspace() for char in cleaned):
+        raise ValueError("url must not contain whitespace")
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+        raise ValueError("url must be an http:// or https:// base URL")
+    if parsed.username or parsed.password:
+        raise ValueError("url must not contain credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("url must not contain a query string or fragment")
+    host = parsed.hostname.lower().strip("[]")
+    if parsed.scheme == "http" and host not in _LOOPBACK_HOSTS:
+        raise ValueError("remote gateway URLs must use https:// (plaintext http:// is restricted to loopback hosts)")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        _check_gateway_ip(ip, url)
+    return parsed
 
 
 class UniMemClientError(RuntimeError):
@@ -44,6 +81,20 @@ def _read_bounded(response: Any, limit: int, timeout: float) -> bytes:
             raise ValueError(f"gateway response exceeds {limit} bytes")
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _error_snippet(raw: bytes) -> str:
+    text = raw[:512].decode("utf-8", errors="replace").strip()
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and parsed.get("error"):
+            err = parsed["error"]
+            if isinstance(err, dict):
+                return str(err.get("message") or err.get("code") or text)[:240]
+            return str(err)[:240]
+    except Exception:  # noqa: BLE001 - fall back to plain snippet
+        pass
+    return text[:240]
 
 
 def _normalize_scope(context: Mapping[str, Any] | Sequence[str] | None, agent_id: str) -> list[str]:
@@ -87,25 +138,50 @@ def _learning_reply(result: Any) -> dict[str, Any]:
 class LearningClient:
     """Versioned remote `unimem.learning.v1` operations."""
 
-    def __init__(self, client: RemoteMemoryClient) -> None:
+    def __init__(
+        self,
+        client: RemoteMemoryClient,
+        *,
+        capabilities_ttl: float = _DEFAULT_CAPABILITIES_TTL_SECONDS,
+    ) -> None:
         self._client = client
+        self._capabilities_ttl = max(0.0, float(capabilities_ttl))
+        self._cap_lock = threading.Lock()
+        self._cached_caps: tuple[float, dict[str, Any]] | None = None
+
+    def invalidate_capabilities(self) -> None:
+        with self._cap_lock:
+            self._cached_caps = None
 
     def capabilities(self) -> dict[str, Any]:
+        now = time.monotonic()
+        with self._cap_lock:
+            if self._capabilities_ttl > 0 and self._cached_caps is not None:
+                fetched_at, cached = self._cached_caps
+                if now - fetched_at < self._capabilities_ttl:
+                    return dict(cached)
         result = _learning_reply(self._client._learning_request("capabilities", {}))
         operations = result.get("operations")
         if not isinstance(operations, list) or any(not isinstance(op, str) for op in operations):
             raise UniMemClientError("peer returned malformed learning capabilities")
+        with self._cap_lock:
+            self._cached_caps = (time.monotonic(), dict(result))
         return result
 
     def call(self, operation: str, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
         if operation not in LEARNING_OPERATIONS:
             raise ValueError(f"unknown learning operation: {operation!r}")
         if operation == "capabilities":
+            self.invalidate_capabilities()
             return self.capabilities()
         supported = self.capabilities().get("operations", [])
         if operation not in supported:
             raise UniMemClientError(f"peer does not support learning {operation}")
-        return _learning_reply(self._client._learning_request(operation, dict(payload or {})))
+        try:
+            return _learning_reply(self._client._learning_request(operation, dict(payload or {})))
+        except UniMemClientError:
+            self.invalidate_capabilities()
+            raise
 
     def configure(self, mode: str, **options: Any) -> dict[str, Any]:
         return self.call("configure", {**options, "mode": mode})
@@ -146,21 +222,34 @@ class RemoteMemoryClient:
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
         max_response_bytes: int = _MAX_RESPONSE_BYTES,
     ) -> None:
-        parsed = urllib.parse.urlsplit(url.strip())
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("url must be an http:// or https:// base URL")
-        if any(char.isspace() for char in url) or parsed.username or parsed.password:
-            raise ValueError("url must not contain credentials or whitespace")
+        parsed = _validate_gateway_url(url)
         if timeout <= 0:
             raise ValueError("timeout must be positive")
-        self.url = url.rstrip("/")
+        self.url = url.strip().rstrip("/")
+        self._parsed_url = parsed
         self.token = token
         self.agent_id = agent_id
         self.context = _normalize_scope(context, agent_id)
         self.container_tag = container_tag.strip()
         self.timeout = float(timeout)
         self.max_response_bytes = int(max_response_bytes)
+        self._conn_lock = threading.Lock()
+        self._conn: http.client.HTTPConnection | None = None
         self.learning = LearningClient(self)
+
+    def close(self) -> None:
+        with self._conn_lock:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                finally:
+                    self._conn = None
+
+    def __enter__(self) -> RemoteMemoryClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def _headers(self, *, content_type: bool = True) -> dict[str, str]:
         headers: dict[str, str] = {}
@@ -172,27 +261,82 @@ class RemoteMemoryClient:
             headers["X-Container-Tag"] = self.container_tag
         return headers
 
+    def _connect(self, parsed: urllib.parse.SplitResult) -> http.client.HTTPConnection:
+        host = (parsed.hostname or "").strip("[]")
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        for _family, _type, _proto, _canon, sockaddr in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+            _check_gateway_ip(ipaddress.ip_address(sockaddr[0]), self.url)
+        if parsed.scheme == "https":
+            return http.client.HTTPSConnection(host, port, timeout=self.timeout)
+        return http.client.HTTPConnection(host, port, timeout=self.timeout)
+
     def _open_json(self, request: urllib.request.Request) -> dict[str, Any]:
-        opener = urllib.request.build_opener(_NoRedirect())
-        try:
-            with opener.open(request, timeout=self.timeout) as response:
-                raw = _read_bounded(response, self.max_response_bytes, self.timeout)
-        except urllib.error.HTTPError as exc:
-            exc.close()
-            raise
+        return self._send_request(
+            request.get_method(),
+            request.full_url,
+            dict(request.header_items()),
+            request.data,
+        )
+
+    def _send_request(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        body: bytes | None = None,
+    ) -> dict[str, Any]:
+        target = urllib.parse.urlsplit(url)
+        path = (target.path or "/") + (f"?{target.query}" if target.query else "")
+        req_headers = dict(headers)
+        use_pool = target.netloc == self._parsed_url.netloc and target.scheme == self._parsed_url.scheme
+
+        def _send(conn: http.client.HTTPConnection) -> tuple[int, str, Any, bytes]:
+            conn.timeout = self.timeout
+            conn.request(method, path, body=body, headers=req_headers)
+            response = conn.getresponse()
+            max_bytes = min(self.max_response_bytes, 65_536) if response.status >= 300 else self.max_response_bytes
+            raw = _read_bounded(response, max_bytes, self.timeout)
+            return response.status, response.reason, response.msg, raw
+
+        with self._conn_lock:
+            conn = self._conn if use_pool else None
+            attempts = 2 if (conn is not None and method in {"GET", "HEAD"}) else 1
+            for attempt in range(attempts):
+                if conn is None:
+                    conn = self._connect(target)
+                    if use_pool:
+                        self._conn = conn
+                try:
+                    status, reason, hdrs, raw = _send(conn)
+                    break
+                except (http.client.HTTPException, OSError):
+                    conn.close()
+                    if use_pool and self._conn is conn:
+                        self._conn = None
+                    conn = None
+                    if attempt + 1 >= attempts:
+                        raise
+            else:  # pragma: no cover
+                raise RuntimeError("unreachable")
+            if not use_pool and conn is not None:
+                conn.close()
+
+        if status < 200 or status >= 300:
+            snippet = _error_snippet(raw)
+            msg = f"{reason}: {snippet}" if snippet else reason
+            raise urllib.error.HTTPError(url, status, msg, hdrs, None)
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             raise ValueError("gateway response must be a JSON object")
         return payload
 
     def _request(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
-        request = urllib.request.Request(
+        return self._send_request(
+            "POST",
             f"{self.url}/v1/memory/{operation}",
-            data=json.dumps(payload, allow_nan=False).encode("utf-8"),
-            headers=self._headers(),
-            method="POST",
+            self._headers(),
+            json.dumps(payload, allow_nan=False).encode("utf-8"),
         )
-        return self._open_json(request)
 
     def _learning_request(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         if operation not in LEARNING_OPERATIONS:
@@ -202,21 +346,18 @@ class RemoteMemoryClient:
         body = {**payload, "context": self.context}
         if read_only:
             endpoint += "?" + urllib.parse.urlencode(body, doseq=True)
-        request = urllib.request.Request(
+        return self._send_request(
+            "GET" if read_only else "POST",
             endpoint,
-            data=None if read_only else json.dumps(body, allow_nan=False).encode("utf-8"),
-            headers=self._headers(content_type=not read_only),
-            method="GET" if read_only else "POST",
+            self._headers(content_type=not read_only),
+            None if read_only else json.dumps(body, allow_nan=False).encode("utf-8"),
         )
-        return self._open_json(request)
 
     def health_live(self) -> dict[str, Any]:
-        request = urllib.request.Request(f"{self.url}/v1/health/live", headers=self._headers(content_type=False))
-        return self._open_json(request)
+        return self._send_request("GET", f"{self.url}/v1/health/live", self._headers(content_type=False))
 
     def health_ready(self) -> dict[str, Any]:
-        request = urllib.request.Request(f"{self.url}/v1/health/ready", headers=self._headers(content_type=False))
-        return self._open_json(request)
+        return self._send_request("GET", f"{self.url}/v1/health/ready", self._headers(content_type=False))
 
     def _occasion(self, occasion_id: str | None) -> str | None:
         if occasion_id is not None:

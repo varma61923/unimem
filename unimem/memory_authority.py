@@ -211,38 +211,122 @@ def signing_config(root: str) -> dict:
     return dict(config)
 
 
+def _collect_legacy_receipt_digests(root: str) -> list[str]:
+    """Snapshot verified pre-upgrade HMAC receipts before retiring `.origin-key`."""
+    import hashlib
+
+    key = _key(root, algorithm="hmac-sha256")
+    if key is None:
+        return []
+    digests: set[str] = set()
+    memory_dir = paths.memory_dir(root)
+    if not os.path.isdir(memory_dir):
+        return []
+    for entry in sorted(os.listdir(memory_dir)):
+        if not entry.endswith(".jsonl"):
+            continue
+        path = os.path.join(memory_dir, entry)
+        if not os.path.isfile(path) or os.path.islink(path):
+            continue
+        for row in _jsonl.read_rows(path):
+            if not isinstance(row, dict):
+                continue
+            candidates = []
+            if "signature" in row and "record" in row:
+                candidates.append(row)
+            nested = row.get("origin")
+            if isinstance(nested, dict) and "signature" in nested and "record" in nested:
+                candidates.append(nested)
+            for receipt in candidates:
+                if receipt.get("algorithm", "hmac-sha256") != "hmac-sha256":
+                    continue
+                if receipt.get("authority") not in TRUST:
+                    continue
+                principal = origin.Principal(receipt.get("principal", ""), "local-store", receipt["authority"], key)
+                if origin.verify(receipt, {principal.id: principal}):
+                    digests.add(hashlib.sha256(origin._bytes(receipt)).hexdigest())
+    return sorted(digests)
+
+
+def _retire_legacy_hmac_key(root: str) -> None:
+    """Securely wipe and retire legacy symmetric `.origin-key` after Ed25519 activation."""
+    legacy_path = os.path.join(paths.memory_dir(root), ".origin-key")
+    _KEY_CACHE.pop(legacy_path, None)
+    if not os.path.lexists(legacy_path):
+        return
+    try:
+        if os.path.isfile(legacy_path) and not os.path.islink(legacy_path):
+            size = os.path.getsize(legacy_path)
+            if size > 0:
+                with open(legacy_path, "r+b") as fh:
+                    fh.write(b"\x00" * size)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+        os.unlink(legacy_path)
+    except OSError:
+        retired = legacy_path + ".retired"
+        with _jsonl.locked(legacy_path):
+            if os.path.lexists(legacy_path):
+                os.replace(legacy_path, retired)
+
+
 def configure_signing(root: str, *, algorithm: str = "ed25519") -> dict:
     if not is_operator():
         raise PermissionError("only an operator can configure store signing")
     if algorithm not in ("ed25519", "hmac-sha256"):
         raise ValueError("unsupported signing algorithm")
-    config = {**signing_config(root), "algorithm": algorithm}
+    prior = signing_config(root)
+    config = {**prior, "algorithm": algorithm}
     if algorithm == "ed25519":
         key = _key(root, create="public_key" not in config, algorithm=algorithm)
         if key is None:
             raise PermissionError("configured Ed25519 private key is missing")
         config["public_key"] = origin.ed25519_public_bytes(key).hex()
+        pinned = set(prior.get("legacy_receipts", ())) | set(_collect_legacy_receipt_digests(root))
+        if pinned:
+            config["legacy_receipts"] = sorted(pinned)
+        _retire_legacy_hmac_key(root)
     _jsonl.write_json(os.path.join(paths.memory_dir(root), "origin-signing.json"), config)
     return config
 
 
 def verify(root: str, receipt: dict, record: dict | None = None) -> bool:
+    import hashlib
+
     if receipt.get("authority") not in TRUST:
         return False
+    configured = signing_config(root)
+    expected_alg = configured.get("algorithm", "hmac-sha256")
     algorithm = receipt.get("algorithm", "hmac-sha256")
-    if algorithm == "ed25519":
-        try:
-            public = bytes.fromhex(signing_config(root)["public_key"])
-        except (ValueError, KeyError):
-            return False
-        principal = origin.Principal(
-            receipt.get("principal", ""), "local-store", receipt["authority"], b"", "ed25519", public
-        )
+    verified_crypto = False
+    if expected_alg == "ed25519":
+        if algorithm != "ed25519":
+            pinned = configured.get("legacy_receipts") or ()
+            if not pinned:
+                return False
+            receipt_hash = hashlib.sha256(origin._bytes(receipt)).hexdigest()
+            if receipt_hash not in set(pinned):
+                return False
+            verified_crypto = True
+        else:
+            try:
+                public = bytes.fromhex(configured["public_key"])
+            except (ValueError, KeyError):
+                return False
+            principal = origin.Principal(
+                receipt.get("principal", ""), "local-store", receipt["authority"], b"", "ed25519", public
+            )
+            verified_crypto = origin.verify(receipt, {principal.id: principal})
     else:
+        if algorithm != "hmac-sha256":
+            return False
         key = _key(root)
         if key is None:
             return False
         principal = origin.Principal(receipt.get("principal", ""), "local-store", receipt["authority"], key)
+        verified_crypto = origin.verify(receipt, {principal.id: principal})
+    if not verified_crypto:
+        return False
     expected = receipt.get("record")
     matches = record is None or expected == record
     # Earlier v2 trace receipts did not bind an empty source list. Admit only
@@ -258,7 +342,7 @@ def verify(root: str, receipt: dict, record: dict | None = None) -> bool:
         matches = {k: v for k, v in expected.items() if k != "source_traces"} == {
             k: v for k, v in record.items() if k != "source_traces"
         }
-    return origin.verify(receipt, {principal.id: principal}) and matches
+    return matches
 
 
 def bind(root: str, record: dict, *, sources: list[str] | None = None, _redact_history: bool = False) -> dict:
@@ -346,10 +430,34 @@ def _check_source_scopes(derived: list[str], sources: list[list[str]]) -> None:
 
 
 def permits(root: str, fact, *, action_class: str = "") -> bool:
-    return permits_record(root, fact.origin, fact_record(fact), action_class=action_class)
+    return fact_read_checker(root, action_class=action_class)(fact)
 
 
-def permits_record(root: str, receipt: dict, record: dict, *, action_class: str = "") -> bool:
+def _authority_policy(root: str) -> dict | None:
+    import yaml
+
+    filename = os.path.join(paths.memory_dir(root), "authority-policy.yaml")
+    try:
+        with open(filename, encoding="utf-8") as fh:
+            policy = yaml.safe_load(fh)
+    except FileNotFoundError:
+        return None
+    if not isinstance(policy, dict) or not isinstance(policy.get("actions"), dict):
+        raise ValueError("authority policy requires an actions mapping")
+    return policy
+
+
+def _permits_record_with(
+    root: str,
+    receipt: dict,
+    record: dict,
+    *,
+    action_class: str = "",
+    lineage_blocked: Callable[[str], bool],
+    bound_ids: set[str] | None = None,
+    policy: dict | None | object = ...,
+    include_forgotten: bool = False,
+) -> bool:
     from unimem import interference
 
     if capabilities.CURRENT.get() is not None:
@@ -357,11 +465,13 @@ def permits_record(root: str, receipt: dict, record: dict, *, action_class: str 
 
         if not capability_io.permits(root, record):
             return False
-    if not interference.read_allowed(root, record.get("id", "")):
+    record_id = record.get("id", "")
+    if not interference.read_allowed(root, record_id):
         return False
-    if lineage_blocked(root, record.get("id", "")):
+    if not include_forgotten and lineage_blocked(record_id):
         return False
-    if not receipt and previously_bound(root, record.get("id", "")):
+    unbound = bound_ids is None and previously_bound(root, record_id)
+    if not receipt and ((bound_ids is not None and record_id in bound_ids) or unbound):
         return False  # Removing a receipt is not a migration back to unsigned legacy data.
     if receipt and not verify(root, receipt, record):
         return False
@@ -372,26 +482,62 @@ def permits_record(root: str, receipt: dict, record: dict, *, action_class: str 
     from unimem import policy_relations
 
     namespace = {"fact": "facts", "trace": "traces"}.get(record_class(record))
-    if namespace and record.get("id") not in policy_relations.authorized_ids(root, [record.get("id", "")], namespace):
+    if namespace and record_id not in policy_relations.authorized_ids(root, [record_id], namespace):
         return False
     if not sycophancy_io.read_allowed(root, record, action_class):
         return False
     if not action_class:
         return True
-    import yaml
-
-    filename = os.path.join(paths.memory_dir(root), "authority-policy.yaml")
-    try:
-        with open(filename, encoding="utf-8") as fh:
-            policy = yaml.safe_load(fh)
-    except FileNotFoundError:
+    loaded_policy = _authority_policy(root) if policy is ... else policy
+    if loaded_policy is None:
         return True
-    if not isinstance(policy, dict) or not isinstance(policy.get("actions"), dict):
-        raise ValueError("authority policy requires an actions mapping")
-    minimum = policy["actions"].get(action_class, policy.get("default", "operator"))
+    assert isinstance(loaded_policy, dict)
+    minimum = loaded_policy["actions"].get(action_class, loaded_policy.get("default", "operator"))
     if minimum not in TRUST:
         raise ValueError("unknown minimum origin authority")
     return TRUST.get(receipt.get("authority", "external"), 0) >= TRUST[minimum]
+
+
+def fact_read_checker(root: str, *, include_forgotten: bool = False, action_class: str = "") -> Callable[[Any], bool]:
+    """Return a batch-amortized read-admission predicate for AtomicFact records."""
+    blocked_check = lineage_checker(root)
+    origins_path = os.path.join(paths.memory_dir(root), "origins.jsonl")
+    bound_ids_cache: list[set[str] | None] = [None]
+    policy_cache: list[Any] = [...]
+
+    def admitted(fact) -> bool:
+        if getattr(fact, "forgotten", False) and not include_forgotten:
+            return False
+        if not getattr(fact, "origin", None) and bound_ids_cache[0] is None:
+            bound_ids_cache[0] = {
+                rid
+                for row in _jsonl.read_rows(origins_path)
+                if isinstance((rid := row.get("record", {}).get("id")), str)
+            }
+        if action_class and policy_cache[0] is ...:
+            policy_cache[0] = _authority_policy(root)
+        return _permits_record_with(
+            root,
+            fact.origin,
+            fact_record(fact),
+            action_class=action_class,
+            lineage_blocked=blocked_check,
+            bound_ids=bound_ids_cache[0],
+            policy=policy_cache[0],
+            include_forgotten=include_forgotten,
+        )
+
+    return admitted
+
+
+def permits_record(root: str, receipt: dict, record: dict, *, action_class: str = "") -> bool:
+    return _permits_record_with(
+        root,
+        receipt,
+        record,
+        action_class=action_class,
+        lineage_blocked=lambda rid: lineage_blocked(root, rid),
+    )
 
 
 def previously_bound(root: str, record_id: str) -> bool:
@@ -441,11 +587,16 @@ def lineage_checker(root: str, *, canonical_only: bool = False) -> Callable[[str
 
     def parents() -> dict[str, list[str]]:
         if "parents" not in ledger:
-            ledger["parents"] = {
-                r["record"].get("id"): source_ids(r["record"])
-                for r in _jsonl.read_rows(os.path.join(memory, "origins.jsonl"))
-                if verify(root, r)
-            }
+            merged: dict[str, set[str]] = {}
+            for row in _jsonl.read_rows(os.path.join(memory, "origins.jsonl")):
+                if not verify(root, row):
+                    continue
+                rid = row.get("record", {}).get("id")
+                if not isinstance(rid, str) or not rid:
+                    continue
+                existing = merged.setdefault(rid, set())
+                existing.update(source_ids(row["record"]))
+            ledger["parents"] = {rid: sorted(deps) for rid, deps in merged.items()}
         return ledger["parents"]
 
     def blocked(record_id: str) -> bool:

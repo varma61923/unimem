@@ -76,11 +76,22 @@ function lastText(messages: unknown, role: string): string {
 
 /** Strip earlier UniMem blocks so recalled memory is never re-captured as new experience. */
 export function stripMemoryBlocks(value: string): string {
-  return value.replace(/<unimem_memory[\s\S]*?<\/unimem_memory>/g, "").trim();
+  let prev = "";
+  let curr = value;
+  while (curr !== prev) {
+    prev = curr;
+    curr = curr.replace(/<unimem_memory(?:\s[^>]*)?>[\s\S]*?<\/unimem_memory\s*>/gi, "");
+  }
+  return curr.trim();
 }
 
 export function wrapMemory(context: string): string {
-  const body = context.replaceAll(MEMORY_CLOSE, "");
+  let prev = "";
+  let body = context;
+  while (body !== prev) {
+    prev = body;
+    body = body.replace(/<\/?\s*unimem_memory(?:\s[^>]*)?>/gi, "");
+  }
   return body.trim() ? `${MEMORY_OPEN}\n${body.trim()}\n${MEMORY_CLOSE}` : "";
 }
 
@@ -162,7 +173,7 @@ export function register(api: PluginApi, deps: PluginDeps = {}): UniMemGateway {
     });
   }
 
-  api.registerTool((ctx: HookContext) => ({
+  api.registerTool((ctx: HookContext) => (incognito(ctx) ? null : {
     name: "memory_recall",
     label: "Recall memory",
     description: "Recall lessons, facts and past experience relevant to a task. Describe the task in your own words. " +
@@ -175,13 +186,16 @@ export function register(api: PluginApi, deps: PluginDeps = {}): UniMemGateway {
       },
     },
     async execute(_id, params) {
-      const result = await gateway.reflect(String(params.query), Number(params.budget) || budget, scopes(ctx));
+      if (incognito(ctx)) return text("Memory disabled in incognito session.");
+      const rawBudget = Number(params.budget);
+      const boundedBudget = Number.isFinite(rawBudget) ? Math.min(4000, Math.max(50, Math.trunc(rawBudget))) : budget;
+      const result = await gateway.reflect(String(params.query), boundedBudget, scopes(ctx));
       const block = wrapMemory(result.context || "") || "No relevant memory.";
       return text(`${block}\n\noccasion_id: ${result.occasion_id}`, result);
     },
   }), {name: "memory_recall"});
 
-  api.registerTool((ctx: HookContext) => ({
+  api.registerTool((ctx: HookContext) => (incognito(ctx) ? null : {
     name: "memory_store",
     label: "Store memory",
     description: "Store a durable fact, preference or procedure worth remembering across sessions.",
@@ -194,13 +208,14 @@ export function register(api: PluginApi, deps: PluginDeps = {}): UniMemGateway {
       },
     },
     async execute(_id, params) {
+      if (incognito(ctx)) return text("Memory disabled in incognito session.");
       const category = MEMORY_TYPES.includes(params.category as never) ? String(params.category) : "general";
       const result = await gateway.add(String(params.text), category, scopes(ctx));
       return text(`Stored ${result.facts?.length ?? 0} memory item(s).`, result);
     },
   }), {name: "memory_store"});
 
-  api.registerTool((ctx: HookContext) => ({
+  api.registerTool((ctx: HookContext) => (incognito(ctx) ? null : {
     name: "memory_feedback",
     label: "Report outcome",
     description: "Report whether the task behind a memory_recall occasion succeeded (or a reward from 0 to 1). " +
@@ -214,9 +229,13 @@ export function register(api: PluginApi, deps: PluginDeps = {}): UniMemGateway {
       },
     },
     async execute(_id, params) {
+      if (incognito(ctx)) return text("Memory disabled in incognito session.");
       const hasReward = typeof params.reward === "number";
       if (hasReward === (typeof params.succeeded === "boolean")) {
         return text("Give exactly one of succeeded or reward.");
+      }
+      if (hasReward && (!Number.isFinite(params.reward) || (params.reward as number) < 0 || (params.reward as number) > 1)) {
+        return text("reward must be a finite number between 0 and 1.");
       }
       const outcome = hasReward ? {reward: params.reward as number} : {succeeded: params.succeeded as boolean};
       const result = await gateway.outcome(String(params.occasion_id), outcome, scopes(ctx));

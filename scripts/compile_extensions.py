@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 DEFAULT_SHIMS = frozenset({"__init__.py", "__main__.py"})
@@ -55,6 +57,17 @@ def _trampoline_source(target_dotted: str) -> str:
     )
 
 
+_TRAMPOLINE_RE = re.compile(
+    r"\A"
+    + re.escape(TRAMPOLINE_HEADER)
+    + r"\nimport importlib as _imp\n\n_ext = _imp\.import_module\('(?P<target>[A-Za-z_][A-Za-z0-9_.]*)'\)\n"
+    + re.escape('_SKIP = {"__name__", "__package__", "__file__", "__loader__", "__spec__"}')
+    + r"\nglobals\(\)\.update\(\{k: v for k, v in vars\(_ext\)\.items\(\) if k not in _SKIP\}\)\n"
+    + re.escape('if __name__ == "__main__":')
+    + r"\n    raise SystemExit\(_ext\.main\(\)\)\n\Z"
+)
+
+
 def _is_trampoline_file(path: Path) -> bool:
     try:
         raw = path.read_bytes()
@@ -62,7 +75,15 @@ def _is_trampoline_file(path: Path) -> bool:
         return False
     if len(raw) > MAX_TRAMPOLINE_BYTES:
         return False
-    return raw.decode("utf-8", errors="ignore").startswith(TRAMPOLINE_HEADER)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    match = _TRAMPOLINE_RE.fullmatch(text)
+    if match is None:
+        return False
+    expected_ext = f"_{path.stem}_ext"
+    return match.group("target").rsplit(".", 1)[-1] == expected_ext
 
 
 def discover_modules(
@@ -109,7 +130,7 @@ def stage_trampolines(modules: Sequence[tuple[str, Path, Path | None]]) -> list[
     for dotted, ext_src, orig_src in modules:
         if orig_src is not None:
             shutil.move(str(orig_src), str(ext_src))
-            orig_src.write_text(_trampoline_source(dotted), encoding="utf-8")
+            orig_src.write_text(_trampoline_source(dotted), encoding="utf-8", newline="\n")
         compile_targets.append((dotted, ext_src))
     return compile_targets
 
@@ -182,7 +203,7 @@ def build_cython_extensions(
     directives = {
         "language_level": "3",
         "binding": True,
-        "embedsignature": True,
+        "embedsignature": False,
         "emit_code_comments": False,
         "always_allow_keywords": True,
         "annotation_typing": False,
@@ -192,7 +213,7 @@ def build_cython_extensions(
         os.chdir(parent_dir)
         with tempfile.TemporaryDirectory(prefix="unimem-cython-") as tmp:
             tmp_path = Path(tmp)
-            workers = max(2, min(4, os.cpu_count() or 2))
+            workers = max(2, os.cpu_count() or 2)
             ext_modules = cythonize(
                 extensions,
                 compiler_directives=directives,
@@ -216,6 +237,25 @@ def build_cython_extensions(
     return [path for _, path in modules]
 
 
+def _compile_one_nuitka(run, src: Path) -> Path:
+    run(
+        [
+            sys.executable,
+            "-m",
+            "nuitka",
+            "--module",
+            "--lto=yes",
+            "--python-flag=no_docstrings",
+            "--python-flag=-OO",
+            "--remove-output",
+            f"--output-dir={src.parent}",
+            str(src),
+        ],
+        check=True,
+    )
+    return src
+
+
 def build_nuitka_extensions(
     root: Path,
     modules: Sequence[tuple[str, Path]],
@@ -228,24 +268,13 @@ def build_nuitka_extensions(
         return []
     run = runner or subprocess.run
     root = Path(root).resolve()
-    compiled: list[Path] = []
-    for _dotted, src in modules:
-        run(
-            [
-                sys.executable,
-                "-m",
-                "nuitka",
-                "--module",
-                "--lto=yes",
-                "--python-flag=no_docstrings",
-                "--python-flag=-OO",
-                "--remove-output",
-                f"--output-dir={src.parent}",
-                str(src),
-            ],
-            check=True,
-        )
-        compiled.append(src)
+    sources = [src for _dotted, src in modules]
+    if len(sources) == 1:
+        compiled = [_compile_one_nuitka(run, sources[0])]
+    else:
+        max_workers = max(1, min(len(sources), os.cpu_count() or 1))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            compiled = list(pool.map(lambda src: _compile_one_nuitka(run, src), sources))
     if strip_symbols:
         _strip_shared_objects(root)
     return compiled

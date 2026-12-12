@@ -26,9 +26,12 @@ import sys
 import threading
 import time
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+EXPECTED_DEPLOYMENT_MODE: ContextVar[str] = ContextVar("unimem_deployment_mode", default="local")
 
 PLAN_ORDER = ("free", "team", "scale", "enterprise", "sovereign")
 PLAN_RANK = {name: rank for rank, name in enumerate(PLAN_ORDER)}
@@ -222,15 +225,37 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_cache_after_fork)
 
 
-def status(*, now: str | None = None) -> Status:
+def _license_source(
+    env_prefix: str = "UNIMEM", *, include_user_file: bool = True
+) -> tuple[str, str, tuple[int, int, int, int] | None]:
+    token = _env(f"{env_prefix}_LICENSE_KEY")
+    if token:
+        return token, "", None
+    explicit = _env(f"{env_prefix}_LICENSE_FILE")
+    path = explicit or (str(license_file_path()) if include_user_file and env_prefix == "UNIMEM" else "")
+    if not path:
+        return "", "", None
+    try:
+        st = os.stat(path)
+        return "", path, (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    except FileNotFoundError:
+        if not explicit:
+            return "", "", None
+        raise PermissionError(f"cannot read {env_prefix}_LICENSE_FILE: {path} does not exist") from None
+    except OSError as exc:
+        raise PermissionError(f"cannot read license file {path}: {exc}") from exc
+
+
+def status(*, now: str | None = None, deployment_mode: str | None = None) -> Status:
     """Resolve the active edition. Never raises: problems are reported in `error`."""
     enforced, compiled = enforcement_enabled(), is_compiled_build()
+    mode = deployment_mode or EXPECTED_DEPLOYMENT_MODE.get()
     try:
-        token = license_token()
+        inline_token, file_path, file_stamp = _license_source()
         key, source = authority_key()
     except (PermissionError, ValueError) as exc:
         return Status("free", enforced, compiled, features_for("free"), error=str(exc))
-    cache_key = (token, key, source, enforced, now)
+    cache_key = (inline_token, file_path, file_stamp, key, source, enforced, mode, now)
     if now is None:
         with _CACHE_LOCK:
             cached_entry = _CACHE.get(cache_key)
@@ -238,6 +263,29 @@ def status(*, now: str | None = None) -> Status:
                 cached, valid_until = cached_entry
                 if time.time() < valid_until:
                     return cached
+    try:
+        token = inline_token
+        if not token and file_path:
+            with open(file_path, encoding="utf-8") as handle:
+                token = handle.read(65_537).strip()
+    except FileNotFoundError:
+        token = ""
+        if _env("UNIMEM_LICENSE_FILE"):
+            return Status(
+                "free",
+                enforced,
+                compiled,
+                features_for("free"),
+                error=f"cannot read UNIMEM_LICENSE_FILE: {file_path} does not exist",
+            )
+    except OSError as exc:
+        return Status(
+            "free",
+            enforced,
+            compiled,
+            features_for("free"),
+            error=f"cannot read license file {file_path}: {exc}",
+        )
     result = Status("free", enforced, compiled, features_for("free"), authority=source)
     if token:
         if key is None:
@@ -252,7 +300,7 @@ def status(*, now: str | None = None) -> Status:
             from unimem import capabilities
 
             try:
-                claims = capabilities.verify_commercial_license(token, public_key=key, now=now)
+                claims = capabilities.verify_commercial_license(token, public_key=key, now=now, deployment_mode=mode)
             except (PermissionError, ValueError, ImportError) as exc:
                 message = str(exc)
                 if isinstance(exc, ImportError):
@@ -279,6 +327,16 @@ def status(*, now: str | None = None) -> Status:
             _CACHE.clear()
             _CACHE[cache_key] = (result, valid_until)
     return result
+
+
+def assert_agent_quota(active_count: int) -> None:
+    """Enforce the license's max_agents cap when entitlements enforcement is active."""
+    current = status()
+    if not current.enforced or not current.claims:
+        return
+    limit = current.claims.get("max_agents")
+    if isinstance(limit, int) and limit != -1 and active_count >= limit:
+        raise PermissionError(f"UniMem commercial license permits at most {limit} active agents")
 
 
 def require(feature: str) -> Status:

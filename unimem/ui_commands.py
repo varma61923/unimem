@@ -9,9 +9,10 @@ are catalogued for discoverability but cannot be launched inside a running gatew
 from __future__ import annotations
 
 import argparse
-import contextlib
 import io
 import os
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -19,6 +20,11 @@ from typing import Any
 
 MAX_ARGS = 256
 MAX_OUTPUT_CHARS = 200_000
+_SUBPROCESS_TIMEOUT_SECONDS = 60.0
+_PATH_ATTRS = frozenset(
+    {"file", "path", "source", "sources", "output", "out", "input", "db", "database", "export_path", "import_path"}
+)
+_PATH_CONFINED_COMMANDS = frozenset({"ingest", "sql_query", "import", "export"})
 
 # These commands own the process or can recursively start another server. The
 # console can show their help and copyable command shape, but must not block the
@@ -250,7 +256,31 @@ _READ_ONLY_HANDLERS = {
 _LESSON_REVIEW_HANDLERS = frozenset({"run_approve", "run_reject", "run_revoke", "run_auto_approve"})
 
 
-def _authorize(command: str, parsed: argparse.Namespace, *, allow_approval: bool, scope: str) -> None:
+def _assert_store_paths(root: str, command: str, parsed: argparse.Namespace) -> None:
+    from unimem import paths
+
+    abs_root = os.path.abspath(root)
+
+    def _check_candidate(raw: str) -> None:
+        candidate = raw if os.path.isabs(raw) else os.path.join(abs_root, raw)
+        try:
+            paths.enforce_boundary(abs_root, candidate)
+        except ValueError as exc:
+            raise UICommandError(str(exc), status=403, code="forbidden") from exc
+
+    for attr, value in vars(parsed).items():
+        if attr in _PATH_ATTRS or (
+            command in _PATH_CONFINED_COMMANDS and attr in {"target", "dir", "directory", "target_path"}
+        ):
+            if isinstance(value, str) and value.strip() and value.strip() != "-":
+                _check_candidate(value.strip())
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    if isinstance(item, str) and item.strip() and item.strip() != "-":
+                        _check_candidate(item.strip())
+
+
+def _authorize(command: str, parsed: argparse.Namespace, *, allow_approval: bool, scope: str, root: str = "") -> None:
     fn = getattr(parsed, "func", None)
     handler = getattr(fn, "__name__", "")
     module = getattr(fn, "__module__", "")
@@ -258,6 +288,8 @@ def _authorize(command: str, parsed: argparse.Namespace, *, allow_approval: bool
         getattr(parsed, "dest", None) is not None or getattr(parsed, "root", None) is not None
     ):
         raise UICommandError("command arguments cannot override the gateway store root")
+    if root:
+        _assert_store_paths(root, command, parsed)
     if getattr(parsed, "force", False):
         raise UICommandError("force overrides are terminal-only", status=409, code="command_unavailable")
     if command == "lesson" and handler in _LESSON_REVIEW_HANDLERS:
@@ -346,54 +378,84 @@ def _validate_args(args: object) -> list[str]:
     return list(args)
 
 
+def _subprocess_env(abs_root: str) -> dict[str, str]:
+    env = dict(os.environ)
+    env["UNIMEM_ROOT"] = abs_root
+    env["PYTHONUTF8"] = "1"
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    existing = env.get("PYTHONPATH", "")
+    if repo_root and (not existing or repo_root not in existing.split(os.pathsep)):
+        env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing}" if existing else repo_root
+    return env
+
+
 def run(
     root: str, command: object, args: object = None, *, allow_approval: bool = False, scope: str = ""
 ) -> dict[str, Any]:
-    """Run one allowlisted CLI command against *root* and capture its output."""
-    from unimem.cli import _COMMANDS, build_parser, main
+    """Run one allowlisted CLI command against *root* in an isolated subprocess and capture its output."""
+    from unimem.cli import _COMMANDS, build_parser
 
     if not isinstance(command, str) or command not in _COMMANDS:
         raise UICommandError("unknown UniMem command")
     argv = _validate_args(args)
     if command in _TERMINAL_ONLY and argv != ["--help"]:
         raise UICommandError(f"{command} is terminal-only because it owns the gateway or process lifecycle")
-    command_args = [*argv, "--dest", os.path.abspath(root)] if command in {"init", "install"} else argv
-    stdout, stderr = BoundedCapture(), BoundedCapture()
+    abs_root = os.path.abspath(root)
+    command_args = [*argv, "--dest", abs_root] if command in {"init", "install"} else argv
+
+    parser = build_parser(only=command)
+    silent = io.StringIO()
+    parsed = None
+    parse_output = ""
+    try:
+        # Parse before execution using buffered streams without altering process globals.
+        import contextlib
+
+        with contextlib.redirect_stdout(silent), contextlib.redirect_stderr(silent):
+            parsed = parser.parse_args([command, *argv])
+    except SystemExit:
+        parsed = None
+        parse_output = silent.getvalue()
+    if parsed is not None:
+        _authorize(command, parsed, allow_approval=allow_approval, scope=scope, root=abs_root)
+
     started = time.perf_counter()
-    with _COMMAND_LOCK:
-        previous = os.environ.get("UNIMEM_ROOT")
-        os.environ["UNIMEM_ROOT"] = os.path.abspath(root)
-        try:
-            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                # Parse exactly what will execute, then clear parser output so
-                # the ordinary CLI help/errors are emitted only once by main.
-                try:
-                    parsed = build_parser(only=command).parse_args([command, *argv])
-                except SystemExit:
-                    parsed = None  # Help or a parse error cannot invoke a handler.
-                stdout.seek(0)
-                stdout.truncate(0)
-                stderr.seek(0)
-                stderr.truncate(0)
-                if parsed is not None:
-                    _authorize(command, parsed, allow_approval=allow_approval, scope=scope)
-                try:
-                    exit_code = int(main([command, *command_args]))
-                except SystemExit as exc:
-                    exit_code = int(exc.code) if isinstance(exc.code, int) else 1
-        finally:
-            if previous is None:
-                os.environ.pop("UNIMEM_ROOT", None)
-            else:
-                os.environ["UNIMEM_ROOT"] = previous
+    env = _subprocess_env(abs_root)
+    cmd = [sys.executable]
+    if sys.version_info >= (3, 11):
+        cmd.append("-P")
+    cmd.extend(["-m", "unimem", command, *command_args])
+    try:
+        completed = subprocess.run(
+            cmd,
+            cwd=abs_root if os.path.isdir(abs_root) else None,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
+        )
+        exit_code = int(completed.returncode)
+        raw_out = completed.stdout or ""
+        raw_err = completed.stderr or ""
+    except subprocess.TimeoutExpired as exc:
+        exit_code = 124
+        raw_out = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+        raw_err = ((exc.stderr or "") if isinstance(exc.stderr, str) else "") + (
+            f"\n[unimem] command {command} timed out after {_SUBPROCESS_TIMEOUT_SECONDS:.0f}s\n"
+        )
+    if not raw_out and not raw_err and parse_output:
+        raw_out = parse_output
     elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
     return {
         "command": command,
         "args": argv,
         "exit_code": exit_code,
         "ok": exit_code == 0,
-        "stdout": stdout.getvalue()[:MAX_OUTPUT_CHARS],
-        "stderr": stderr.getvalue()[:MAX_OUTPUT_CHARS],
-        "truncated": stdout.truncated or stderr.truncated,
+        "stdout": raw_out[:MAX_OUTPUT_CHARS],
+        "stderr": raw_err[:MAX_OUTPUT_CHARS],
+        "truncated": len(raw_out) > MAX_OUTPUT_CHARS or len(raw_err) > MAX_OUTPUT_CHARS,
         "elapsed_ms": elapsed_ms,
     }

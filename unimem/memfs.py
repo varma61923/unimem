@@ -136,11 +136,38 @@ def _memory_files(root: str) -> list[str]:
 
 
 def _staged(root: str) -> list[str]:
-    names = _git(root, "diff", "--cached", "--name-only", "--diff-filter=ACM").splitlines()
-    return [os.path.join(root, n) for n in names if n.strip()]
+    ok, raw, err = memory_git._run_git_bytes(
+        ["-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--diff-filter=ACM", "-z"],
+        root,
+    )
+    if not ok:
+        raise MemfsError(err.decode("utf-8", "replace").strip() or "git diff --cached failed")
+    names = [chunk.decode("utf-8", "surrogateescape") for chunk in raw.split(b"\x00") if chunk]
+    return [os.path.join(root, n.replace("/", os.sep)) for n in names]
 
 
-def validate(root: str, files: list[str] | None = None) -> Report:
+def _staged_blob(root: str, rel: str, limit: int) -> tuple[bool, int, str]:
+    """Read staged index mode and UTF-8 content directly from the Git object database."""
+    git_rel = rel.replace(os.sep, "/")
+    ok, ls_out, _ = memory_git._run_git_bytes(["ls-files", "-s", "-z", "--", git_rel], root)
+    if ok and ls_out:
+        header = ls_out.split(b"\x00", 1)[0].split(b"\t", 1)[0].decode("ascii", "replace")
+        mode = header.split(" ", 1)[0] if header else ""
+        if mode == "120000":
+            return True, 0, ""
+    ok_size, size_out, _ = memory_git._run_git(["cat-file", "-s", f":{git_rel}"], root)
+    if not ok_size:
+        raise MemfsError(f"cannot stat staged object :{git_rel}")
+    size = int(size_out.strip())
+    if size > limit:
+        return False, size, ""
+    ok_cat, raw_bytes, err = memory_git._run_git_bytes(["cat-file", "-p", f":{git_rel}"], root)
+    if not ok_cat:
+        raise MemfsError(err.decode("utf-8", "replace").strip() or f"cannot read staged object :{git_rel}")
+    return False, size, raw_bytes.decode("utf-8")
+
+
+def validate(root: str, files: list[str] | None = None, *, staged: bool = False) -> Report:
     """Check memory files against the store's limits: sizes, counts, parseable JSONL
     and lesson frontmatter, conflict markers, and credentials in text files."""
     from unimem import frontmatter, memory_guard
@@ -151,21 +178,41 @@ def validate(root: str, files: list[str] | None = None) -> Report:
     if len(every) > cfg["max_files"]:
         report.problems.append(f"memory/ holds {len(every)} files; the limit is {cfg['max_files']}")
     for path in every if files is None else files:
-        if not os.path.isfile(path):
-            continue
         rel = os.path.relpath(path, root)
-        report.checked += 1
-        size = os.path.getsize(path)
-        if size > cfg["max_file_bytes"]:
-            report.problems.append(f"{rel}: {size} bytes; the limit is {cfg['max_file_bytes']}")
-            continue
+        if staged:
+            try:
+                is_symlink, size, text = _staged_blob(root, rel, cfg["max_file_bytes"])
+            except (MemfsError, UnicodeDecodeError, ValueError) as exc:
+                report.problems.append(f"{rel}: unreadable staged blob ({exc})")
+                continue
+            report.checked += 1
+            if is_symlink:
+                report.problems.append(f"{rel}: symbolic links are not allowed in staged memory")
+                continue
+            if size > cfg["max_file_bytes"]:
+                report.problems.append(f"{rel}: {size} bytes; the limit is {cfg['max_file_bytes']}")
+                continue
+        else:
+            if os.path.islink(path):
+                report.checked += 1
+                report.problems.append(f"{rel}: symbolic links are not allowed in memory")
+                continue
+            if not os.path.isfile(path):
+                continue
+            report.checked += 1
+            size = os.path.getsize(path)
+            if size > cfg["max_file_bytes"]:
+                report.problems.append(f"{rel}: {size} bytes; the limit is {cfg['max_file_bytes']}")
+                continue
+            if not path.endswith(TEXT_SUFFIXES):
+                continue
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            except (OSError, UnicodeDecodeError) as exc:
+                report.problems.append(f"{rel}: unreadable ({exc})")
+                continue
         if not path.endswith(TEXT_SUFFIXES):
-            continue
-        try:
-            with open(path, encoding="utf-8") as fh:
-                text = fh.read()
-        except (OSError, UnicodeDecodeError) as exc:
-            report.problems.append(f"{rel}: unreadable ({exc})")
             continue
         if _CONFLICT.search(text):
             report.problems.append(f"{rel}: unresolved merge conflict (run `unimem memory repair`)")
@@ -185,7 +232,7 @@ def validate(root: str, files: list[str] | None = None) -> Report:
                 report.problems.append(f"{rel}: invalid JSON ({exc})")
         elif path.endswith(".md") and os.sep + "lessons" + os.sep in path:
             try:
-                fm, body = frontmatter.read(path)
+                fm, body = frontmatter.parse_content(text, source=rel) if staged else frontmatter.read(path)
             except frontmatter.FrontmatterError as exc:
                 report.problems.append(f"{rel}: {exc}")
                 continue
@@ -504,21 +551,33 @@ def sign_snapshot(root: str, *, issuer: str) -> dict:
 
 
 def verify_snapshot(root: str, attestation: dict) -> bool:
+    import re
+
+    from unimem import memory_authority
+
     try:
         claims = {k: v for k, v in attestation.items() if k not in ("signature", "origin")}
-        if "origin" in attestation:
-            from unimem import memory_authority
-
+        if type(claims.get("version")) is not int or claims["version"] != 1:
+            return False
+        commit_id = claims.get("commit")
+        if not isinstance(commit_id, str) or not re.fullmatch(r"[0-9a-f]{40,64}", commit_id):
+            return False
+        alg = memory_authority.signing_config(root).get("algorithm", "hmac-sha256")
+        if alg == "ed25519":
+            if "origin" not in attestation or "signature" in attestation:
+                return False
             return (
                 memory_authority.verify(root, attestation["origin"], claims)
-                and _tree_digest(root, claims["commit"], claims["scope"]) == claims["tree"]
+                and _tree_digest(root, commit_id, claims["scope"]) == claims["tree"]
             )
+        if "origin" in attestation or "signature" not in attestation:
+            return False
         signature = hmac.new(_key(root), json.dumps(claims, sort_keys=True).encode(), hashlib.sha256).hexdigest()
         return (
             hmac.compare_digest(signature.encode(), str(attestation["signature"]).encode("utf-8", "replace"))
-            and _tree_digest(root, claims["commit"], claims["scope"]) == claims["tree"]
+            and _tree_digest(root, commit_id, claims["scope"]) == claims["tree"]
         )
-    except (KeyError, ValueError, MemfsError):
+    except (KeyError, ValueError, TypeError, MemfsError):
         return False
 
 

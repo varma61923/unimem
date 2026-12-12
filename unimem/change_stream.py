@@ -41,8 +41,10 @@ def subscribe(
     predicate: str = "",
     ack_seconds: int = 3600,
 ) -> dict[str, Any]:
+    from unimem import entitlements
     from unimem import nextwave_store as store
 
+    entitlements.require("change-streams")
     store.operator()
     fp.text(identity)
     fp.count(ack_seconds, 10, 7 * 86400)
@@ -81,6 +83,9 @@ def publish(
     revision: str = "",
     event_id: str = "",
 ) -> dict[str, Any]:
+    from unimem import entitlements
+
+    entitlements.require("change-streams")
     if kind not in KINDS:
         raise ValueError("UniMem unknown change-stream event")
     fp.text(identity)

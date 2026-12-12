@@ -129,8 +129,6 @@ def add_rest_routes(
             denied = await delegation.admit_request(request, authenticated, config, session_factory)
             return (None, denied) if denied is not None else (authenticated, None)
 
-        if request.method == "DELETE":
-            return await delegated()
         allowed, retry_after = await org_limiter.check(authenticated.org_id)
         if allowed:
             return await delegated()
@@ -142,6 +140,27 @@ def add_rest_routes(
 
     async def _authenticate(request: Request):
         client_key = rate_limit_key(request, trusted_proxy_hops)
+        raw_key = request.headers.get("X-API-Key", "")
+        authorization = request.headers.get("authorization", "")
+        if not raw_key and authorization.lower().startswith("bearer "):
+            candidate = authorization[len("bearer ") :].strip()
+            if candidate.startswith(auth._KEY_PREFIX):
+                raw_key = candidate
+
+        # Fast path for in-memory verified keys: avoid two DB writes (check + refund) on every request.
+        cached = auth.cached_key(raw_key) if raw_key else None
+        if cached is not None:
+            peek = getattr(auth_limiter, "peek_blocked", None)
+            if peek is not None:
+                blocked, retry_after = peek(client_key)
+                if blocked:
+                    return None, JSONResponse(
+                        {"error": "rate_limited", "detail": "too many requests"},
+                        status_code=429,
+                        headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
+                    )
+            return await _admit(request, cached)
+
         allowed, retry_after = await auth_limiter.check(client_key)
         if not allowed:
             return None, JSONResponse(
@@ -149,12 +168,6 @@ def add_rest_routes(
                 status_code=429,
                 headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
             )
-        raw_key = request.headers.get("X-API-Key", "")
-        authorization = request.headers.get("authorization", "")
-        if not raw_key and authorization.lower().startswith("bearer "):
-            candidate = authorization[len("bearer ") :].strip()
-            if candidate.startswith(auth._KEY_PREFIX):
-                raw_key = candidate
         if not raw_key and authorization.lower().startswith("bearer "):
             bearer = authorization[len("bearer ") :].strip()
             from hub.sso import looks_like_jwt
@@ -183,13 +196,11 @@ def add_rest_routes(
             return None, _json_error(401, "unauthorized", "OIDC bearer token was rejected or is not linked")
         if not raw_key:
             return None, _json_error(401, "unauthorized", "X-API-Key or linked OIDC bearer token is required")
-        authenticated = auth.cached_key(raw_key)
-        if authenticated is None:
-            async with session_scope(session_factory, operator=True) as session:
-                authenticated = await auth.verify_api_key(session, raw_key)
+        async with session_scope(session_factory, operator=True) as session:
+            authenticated = await auth.verify_api_key(session, raw_key)
         if authenticated is None:
             return None, _json_error(401, "unauthorized", "that key was not accepted")
-        # The limiter bounds failed guesses; a valid key must not spend the budget.
+        # Cold-cache verification succeeded; refund the attempt token.
         auth_limiter.refund(client_key)
         return await _admit(request, authenticated)
 

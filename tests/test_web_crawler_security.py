@@ -117,10 +117,10 @@ def test_response_limit_is_enforced_without_silent_truncation(monkeypatch, size,
     response.headers = {"Content-Type": "text/plain"}
     monkeypatch.setattr(web_crawler._OPENER, "open", lambda *args, **kwargs: response)
     if accepted:
-        assert web_crawler._get("http://localhost/page", "bot", 1, 10)[1] == b"x" * size
+        assert web_crawler._get("https://93.184.216.34/page", "bot", 1, 10)[1] == b"x" * size
     else:
         with pytest.raises(ValueError, match="size limit"):
-            web_crawler._get("http://localhost/page", "bot", 1, 10)
+            web_crawler._get("https://93.184.216.34/page", "bot", 1, 10)
 
 
 def test_oversized_robots_fails_closed(monkeypatch):

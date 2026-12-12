@@ -35,7 +35,11 @@ def _app(token: str = "s3cret", session_factory=_explode, config: HubConfig | No
 
 
 def _client(app: Starlette) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Origin": "http://test"},
+    )
 
 
 class TestConsoleIsAbsentUnlessConfigured:

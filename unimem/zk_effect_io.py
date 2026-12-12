@@ -478,7 +478,9 @@ def _risc0_verify(root: str, proof: Mapping[str, Any], expected_challenge: str) 
 
 
 def prove(root: str, study: str, *, backend: str = "transparent", context: Sequence[str] = ()) -> dict[str, Any]:
-    from unimem import _jsonl, incident, policy_io, sentinel_io, transparency_log
+    from unimem import _jsonl, entitlements, incident, policy_io, sentinel_io, transparency_log
+
+    entitlements.require("zero-knowledge")
 
     store = _store()
     store.operator()

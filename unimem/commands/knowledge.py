@@ -1236,7 +1236,7 @@ def memory_run_validate(args, root) -> int:
         memfs.require_repo(root)
         mem_dir = paths.memory_dir(root)
         files = [f for f in memfs._staged(root) if paths.is_within_directory(mem_dir, f)]
-        report = memfs.validate(root, files)
+        report = memfs.validate(root, files, staged=True)
     else:
         report = memfs.validate(root)
     data = {"ok": report.ok, "checked": report.checked, "problems": report.problems}

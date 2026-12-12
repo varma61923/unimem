@@ -240,8 +240,9 @@ def _publish(
 
 def enable(root: str, policy: Policy | None = None, *, now: datetime.datetime | None = None) -> Schedule:
     """Start adaptive allocation for the running experiment: every memory begins at the explore rate."""
-    from unimem import holdout_io
+    from unimem import entitlements, holdout_io
 
+    entitlements.require("adaptive-allocation")
     config = holdout_io.load_config(root)
     if not (config.started_at and config.running):
         raise ValueError("start an experiment first (unimem experiment --configure)")
@@ -278,8 +279,10 @@ def plan(
     root: str, *, now: datetime.datetime | None = None, alpha: float = 0.05, require_certificate: bool = False
 ) -> Schedule:
     """Publish the next era's rates from every outcome recorded so far."""
-    from unimem import holdout_io
+    from unimem import entitlements, holdout_io
     from unimem.commands import experiment_cmd
+
+    entitlements.require("adaptive-allocation")
 
     config = holdout_io.load_config(root)
     current = active(root, config.salt, now)

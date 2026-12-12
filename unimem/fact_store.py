@@ -579,10 +579,10 @@ class FactMap(MutableMapping):
             from unimem import policy_io
 
             for identity, _fact, payload, delete in changed:
-                if not delete:
-                    prior = self.before[identity]
-                    if prior is not None:
-                        policy_io.assert_write(self.root, json.loads(prior))
+                prior = self.before[identity]
+                if prior is not None:
+                    policy_io.assert_write(self.root, json.loads(prior))
+                if not delete or prior is None:
                     policy_io.assert_write(self.root, payload)
         identities = [identity for identity, _, _, _ in changed]
         for group in _chunks(identities):
@@ -952,7 +952,7 @@ def search(
     if limit <= 0 or (selected == "bm25-v1" and not terms):
         return []
     with transaction(root) as facts:
-        lineage_blocked = memory_authority.lineage_checker(root)
+        admitted = memory_authority.fact_read_checker(root, include_forgotten=include_forgotten)
 
         def eligible(fact):
             return (
@@ -966,7 +966,7 @@ def search(
                     else h._known_at(fact, known) and (not as_of or h._valid_at(fact, moment))
                 )
                 and (show_expired or not h._is_expired(fact, moment))
-                and (include_forgotten or not lineage_blocked(fact.id))
+                and admitted(fact)
             )
 
         candidates: set[str] = set()

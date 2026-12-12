@@ -199,7 +199,9 @@ def erase(
     Certificates explicitly scope backup claims to pre-encrypted envelopes.
     Unencrypted history and remote stores require their own deletion adapters.
     """
-    from unimem import hierarchical, lesson_admission, lesson_io, privacy_erasure
+    from unimem import entitlements, hierarchical, lesson_admission, lesson_io, privacy_erasure
+
+    entitlements.require("certified-erasure")
 
     if not memory_authority.is_operator():
         raise PermissionError("certified erasure requires an operator")

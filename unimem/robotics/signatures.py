@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+import os
 import statistics
+import threading
 import time
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
@@ -131,15 +133,39 @@ def build(
     return cast(dict[str, Any], signed["record"])
 
 
+_PROFILE_CACHE_LOCK = threading.Lock()
+_PROFILE_CACHE: dict[str, tuple[tuple[int, int, int, int], dict[tuple[str, str, str], dict[str, Any]]]] = {}
+
+
 def _latest(root: str, skill: str, embodiment: str, site: str) -> dict[str, Any]:
-    rows = [
-        row
-        for row in fp.journal(root, JOURNAL)
-        if row.get("skill") == skill and row.get("embodiment") == embodiment and row.get("site") == site
-    ]
-    if not rows:
+    path = fp.filename(root, JOURNAL)
+    real_path = os.path.realpath(path)
+    try:
+        st = os.stat(real_path)
+    except FileNotFoundError as exc:
+        raise KeyError("no proprioceptive signature profile is registered for this robot/task/site") from exc
+    stat_key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    with _PROFILE_CACHE_LOCK:
+        cached = _PROFILE_CACHE.get(real_path)
+        if cached is not None and cached[0] == stat_key:
+            cached_map = cached[1]
+            hit = cached_map.get((skill, embodiment, site))
+            if hit is None:
+                raise KeyError("no proprioceptive signature profile is registered for this robot/task/site")
+            return hit
+
+    latest_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in fp.journal(root, JOURNAL):
+        k = (str(row.get("skill") or ""), str(row.get("embodiment") or ""), str(row.get("site") or ""))
+        latest_by_key[k] = row
+    with _PROFILE_CACHE_LOCK:
+        if len(_PROFILE_CACHE) >= 64:
+            _PROFILE_CACHE.clear()
+        _PROFILE_CACHE[real_path] = (stat_key, latest_by_key)
+    hit = latest_by_key.get((skill, embodiment, site))
+    if hit is None:
         raise KeyError("no proprioceptive signature profile is registered for this robot/task/site")
-    return rows[-1]
+    return hit
 
 
 def check(

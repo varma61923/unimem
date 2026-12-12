@@ -813,6 +813,7 @@ jobs:
           HUB_READ_RATE_LIMIT_BURST: "600"
           HUB_CONSOLE_SECRET: "ci-test-console-secret-not-for-production"
           HUB_SIGNUP_ENABLED: "true"
+          HUB_ALLOW_INSECURE_HTTP: "true"
         run: |
           docker compose up -d --build
           echo "--- services ---"

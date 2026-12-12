@@ -259,14 +259,58 @@ def lesson_page(
     return out, len(filtered)
 
 
+_HISTORY_FRONTMATTER_BYTES = 64 * 1024
+
+
+def _load_single_lesson(root: str, path: str, entry_name: str) -> tuple[str, dict, str] | None:
+    try:
+        st = os.lstat(path)
+        if os.path.islink(path):
+            return None
+        lesson_admission.validate_path(root, path)
+        fm, body = _cached_lesson(os.path.abspath(path), _identity(st), isolated=True)
+    except Exception:  # noqa: BLE001
+        return None
+    slug = str(fm.get("name") or entry_name.removesuffix(".md"))
+    if not lesson_io.SLUG_RE.fullmatch(slug) or lesson_io.canonical_slug(slug) != lesson_io.canonical_slug(entry_name):
+        return None
+    return (slug, fm, body)
+
+
 def _find(root: str, slug: str, scope: str = ""):
     if not isinstance(slug, str) or not lesson_io.SLUG_RE.match(slug):
         raise WorkbenchError(400, "bad_request", "slug must be letters, digits, '_' or '-'")
     want = lesson_io.canonical_slug(slug)
-    rows = _lessons(root)
-    for row in rows:
-        if lesson_io.canonical_slug(row[0]) == want and _scope_allowed(row[1], scope):
-            return row, rows
+    ldir = paths.lessons_dir(root)
+    row = None
+    direct_name = f"{want}.md"
+    if want != "lesson_template" and direct_name.startswith("lesson_"):
+        candidate = _load_single_lesson(root, os.path.join(ldir, direct_name), direct_name)
+        if candidate is not None and lesson_io.canonical_slug(candidate[0]) == want:
+            row = candidate
+    if row is None:
+        try:
+            with os.scandir(ldir) as entries:
+                for entry in entries:
+                    if not (entry.name.startswith("lesson_") and entry.name.endswith(".md")):
+                        continue
+                    if entry.name == "lesson_template.md":
+                        continue
+                    if lesson_io.canonical_slug(entry.name) != want:
+                        continue
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    candidate = _load_single_lesson(root, entry.path, entry.name)
+                    if candidate is not None and lesson_io.canonical_slug(candidate[0]) == want:
+                        row = candidate
+                        break
+        except OSError:
+            row = None
+    if row is not None and _scope_allowed(row[1], scope):
+        return row, [row]
     raise WorkbenchError(404, "not_found", f"no lesson {slug!r}")
 
 
@@ -275,10 +319,14 @@ def _section(body: str, name: str) -> str:
     return m.group(1).strip() if m else ""
 
 
-def detail(root: str, slug: str, scope: str = "") -> dict:
-    (name, fm, body), rows = _find(root, slug, scope)
-    scoped_rows = [row for row in rows if _scope_allowed(row[1], scope)]
-    out = _summary(name, fm, body, _active_texts(scoped_rows, name) if fm.get("status") == "review" else [])
+def detail(root: str, slug: str, scope: str = "", *, approver: str | None = None) -> dict:
+    (name, fm, body), _rows = _find(root, slug, scope)
+    if fm.get("status") == "review":
+        scoped_rows = [row for row in _lessons(root, isolated=False) if _scope_allowed(row[1], scope)]
+        active = _active_texts(scoped_rows, name)
+    else:
+        active = []
+    out = _summary(name, fm, body, active)
     out.update(
         {
             "applies_when": str(fm.get("applies_when", "")),
@@ -299,9 +347,13 @@ def detail(root: str, slug: str, scope: str = "") -> dict:
             ][-50:],
         }
     )
+    resolved_approver = (approver or "").strip() or os.environ.get("UNIMEM_APPROVER") or "console"
     try:
         approval.check(
-            approval.load_policy(root), slug=name, approver="console", authors=approval.authors_of(root, name)
+            approval.load_policy(root),
+            slug=name,
+            approver=resolved_approver,
+            authors=approval.authors_of(root, name),
         )
         out["separation_of_duties"] = None
     except (approval.ApprovalDenied, approval.PolicyError) as exc:
@@ -475,13 +527,29 @@ def _history_files(root: str, directory: str, suffix: str) -> tuple[list[str], b
     return sorted(names, reverse=True), False
 
 
-def _history_read(root: str, directory: str, name: str, suffix: str) -> str:
-    from unimem.ingest import _read_bytes
+def _history_read(root: str, directory: str, name: str, suffix: str, *, max_prefix_bytes: int | None = None) -> str:
+    from unimem.ingest import _open_regular, _read_bytes
 
     if not _HISTORY_NAME.fullmatch(name) or not name.endswith(suffix):
         raise WorkbenchError(400, "invalid_history_id", "invalid history file identifier")
+    target = os.path.join(root, "memory", directory, name)
     try:
-        return _read_bytes(os.path.join(root, "memory", directory, name), HISTORY_FILE_BYTES).decode("utf-8-sig")
+        if max_prefix_bytes is None:
+            return _read_bytes(target, HISTORY_FILE_BYTES).decode("utf-8-sig")
+        with _open_regular(target, HISTORY_FILE_BYTES) as fh:
+            chunks: list[bytes] = []
+            remaining = max_prefix_bytes
+            while remaining > 0:
+                piece = fh.read(min(8192, remaining))
+                if not piece:
+                    break
+                chunks.append(piece)
+                remaining -= len(piece)
+                joined = b"".join(chunks)
+                # Stop once closing YAML frontmatter delimiter is read.
+                if joined.startswith(b"---") and b"\n---" in joined[3:]:
+                    break
+            return b"".join(chunks).decode("utf-8-sig", errors="replace")
     except FileNotFoundError as exc:
         raise WorkbenchError(404, "not_found", "history file not found") from exc
     except (OSError, ValueError) as exc:
@@ -492,12 +560,19 @@ def trace_page(root: str, *, limit: int = 50, offset: int = 0) -> dict:
     """A bounded metadata page; source text is loaded only for the selected trace."""
     from unimem import memory_guard
 
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise WorkbenchError(400, "bad_request", "limit must be between 1 and 200")
+    if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 10_000:
+        raise WorkbenchError(400, "bad_request", "offset must be between 0 and 10000")
+
     names, truncated = _history_files(root, "traces", ".md")
     rows: list[dict] = []
     skipped = 0
     for name in names[offset : offset + limit]:
         try:
-            fm, _ = frontmatter.parse_content(_history_read(root, "traces", name, ".md"))
+            fm, _ = frontmatter.parse_content(
+                _history_read(root, "traces", name, ".md", max_prefix_bytes=_HISTORY_FRONTMATTER_BYTES)
+            )
             metadata = {key: str(fm.get(key, ""))[:2000] for key in ("id", "title", "date", "agent_type")}
             metadata, _ = memory_guard.sanitize_metadata(metadata, pii=memory_guard.privacy_redaction_enabled())
             rows.append({"file": name, **metadata})
@@ -531,6 +606,9 @@ def trace_detail(root: str, name: str) -> dict:
 def benchmark_history(root: str, *, limit: int = 100) -> dict:
     """Actual saved scores and adjacent deltas; absent/invalid values stay null."""
     import math
+
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise WorkbenchError(400, "bad_request", "limit must be between 1 and 200")
 
     names, truncated = _history_files(root, "benchmark_reports", ".json")
     rows: list[dict] = []

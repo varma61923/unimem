@@ -125,6 +125,7 @@ class JWKSCache:
         if fresh is not None:
             return fresh[1]
         with self._refetch_lock:
+            now = self._clock()
             fresh = self._fresh(jwks_uri, now, self._ttl)
             if fresh is not None:
                 return fresh[1]
@@ -136,6 +137,7 @@ class JWKSCache:
             return None
         seen = self._cached.get(jwks_uri)
         with self._refetch_lock:
+            now = self._clock()
             current = self._cached.get(jwks_uri)
             if current is not seen and current is not None:
                 # Another thread refreshed while this one waited: its document is
@@ -172,7 +174,7 @@ class JWKSCache:
             raise IdentityError(
                 f"could not fetch the identity provider's signing keys ({type(exc).__name__})"
             ) from None
-        self._cached[jwks_uri] = (now, document)
+        self._cached[jwks_uri] = (self._clock(), document)
         self._retry_not_before.pop(jwks_uri, None)
         return document
 
@@ -187,14 +189,45 @@ class JWKSCache:
                 self._retry_not_before.clear()
 
 
+def _validate_remote_jwks_host(hostname: str, port: int) -> None:
+    import ipaddress
+    import socket
+
+    if not hostname or hostname == "localhost" or hostname.endswith(".localhost"):
+        raise ValueError("OIDC JWKS URI must not resolve to loopback or internal addresses")
+    try:
+        addresses = [ipaddress.ip_address(hostname)]
+    except ValueError:
+        try:
+            answers = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        except OSError:
+            return
+        addresses = []
+        for answer in answers:
+            addr_raw = answer[4][0]
+            if isinstance(addr_raw, str):
+                addresses.append(ipaddress.ip_address(addr_raw.split("%", 1)[0]))
+    for raw_addr in addresses:
+        addr = (
+            raw_addr.ipv4_mapped
+            if isinstance(raw_addr, ipaddress.IPv6Address) and raw_addr.ipv4_mapped is not None
+            else raw_addr
+        )
+        if not (addr.is_global and not addr.is_multicast and not getattr(addr, "is_site_local", False)):
+            raise ValueError("OIDC JWKS URI must resolve to public network addresses only")
+
+
 def fetch_jwks(uri: str, *, timeout_seconds: float = 5.0) -> dict:
     """Fetch an OIDC JWKS document over HTTPS (or loopback HTTP) without redirects or unbounded reads."""
     parts = urlsplit(uri)
     hostname = (parts.hostname or "").rstrip(".").lower()
-    if parts.scheme != "https" and not (parts.scheme == "http" and hostname in _LOOPBACK_HOSTS):
+    is_loopback = hostname in _LOOPBACK_HOSTS
+    if parts.scheme != "https" and not (parts.scheme == "http" and is_loopback):
         raise ValueError("OIDC JWKS URI must use https (or http for localhost)")
     if not parts.netloc:
         raise ValueError("OIDC JWKS URI must include a host")
+    if not is_loopback:
+        _validate_remote_jwks_host(hostname, parts.port or 443)
 
     import httpx
 
@@ -304,6 +337,7 @@ def verify_bearer_token(
             leeway=clock_skew_seconds,
             options={
                 "require": ["exp", "iat", "sub"],
+                **({"verify_exp": False, "verify_nbf": False} if now is not None else {}),
             },
         )
     except jwt.ExpiredSignatureError as exc:
@@ -316,6 +350,16 @@ def verify_bearer_token(
         raise IdentityError(f"token issuer does not match the configured provider {provider.issuer!r}") from exc
     except jwt.PyJWTError as exc:
         raise IdentityError(f"signature or claim verification failed: {exc}") from exc
+
+    if now is not None:
+        exp = payload.get("exp")
+        if isinstance(exp, bool) or not isinstance(exp, (int, float)) or float(exp) + clock_skew_seconds < now:
+            raise IdentityError("token has expired")
+        nbf = payload.get("nbf")
+        if nbf is not None and (
+            isinstance(nbf, bool) or not isinstance(nbf, (int, float)) or float(nbf) - clock_skew_seconds > now
+        ):
+            raise IdentityError("signature or claim verification failed: token not yet valid")
 
     subject = str(payload.get("sub", ""))
     if not subject:

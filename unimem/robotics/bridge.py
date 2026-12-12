@@ -719,8 +719,44 @@ def working_memory_node(
 
         node.create_subscription(message_type, topic, callback, 10)
 
-    subscribe(config["add"], lambda body: memory.add(**body))
-    subscribe(config["query"], lambda body: memory.retrieve(**body))
+    _ROS_ADD_FIELDS = {
+        "scopes",
+        "memory_type",
+        "source_trace_id",
+        "valid_from",
+        "valid_until",
+        "expires_at",
+        "category",
+        "confidence",
+        "local",
+    }
+
+    def _add_message(body: dict[str, Any]) -> dict[str, Any]:
+        unknown = set(body) - _ROS_ADD_FIELDS - {"text", "statement"}
+        if unknown:
+            raise ValueError(f"unsupported ROS add fields: {', '.join(sorted(unknown))}")
+        kwargs: dict[str, Any] = {}
+        for key in _ROS_ADD_FIELDS:
+            if key in body:
+                kwargs[key] = body[key]
+        text = body.get("text") if "text" in body else body.get("statement")
+        if not isinstance(text, str):
+            raise ValueError("ROS add requires string text")
+        return memory.add(text, **kwargs)
+
+    def _query_message(body: dict[str, Any]) -> dict[str, Any]:
+        allowed = {"budget", "scopes", "category", "as_of", "space", "channels"}
+        unknown = set(body) - allowed - {"query"}
+        if unknown:
+            raise ValueError(f"unsupported ROS query fields: {', '.join(sorted(unknown))}")
+        query = body.get("query")
+        if not isinstance(query, str):
+            raise ValueError("ROS query requires string query")
+        kwargs: dict[str, Any] = {key: body[key] for key in allowed if key in body}
+        return memory.retrieve(query, **kwargs)
+
+    subscribe(config["add"], _add_message)
+    subscribe(config["query"], _query_message)
     if root is not None:
         subscribe(
             config["consolidate"],

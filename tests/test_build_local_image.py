@@ -26,6 +26,7 @@ def make_checkout(root: Path) -> None:
     (root / "deploy" / "docker" / "local-entrypoint.sh").write_text("#!/bin/sh\n", encoding="utf-8")
     (root / "scripts").mkdir(parents=True)
     (root / "scripts" / "compile_extensions.py").write_text("# compiler\n", encoding="utf-8")
+    (root / "scripts" / "license_admin.py").write_text("# license\n", encoding="utf-8")
     (root / ".dockerignore").write_text("must not be copied\n", encoding="utf-8")
     (root / "Dockerfile.local.dockerignore").write_text("must not be copied\n", encoding="utf-8")
     (root / "hub" / "secrets").mkdir(parents=True)
@@ -66,6 +67,7 @@ class BuildLocalImageTests(unittest.TestCase):
                         "protocol/schema.json",
                         "deploy/docker/local-entrypoint.sh",
                         "scripts/compile_extensions.py",
+                        "scripts/license_admin.py",
                     },
                 )
                 self.assertNotIn(".dockerignore", files)

@@ -6,7 +6,9 @@ import datetime
 import hashlib
 import io
 import json
+import math
 import os
+import tempfile
 from dataclasses import dataclass, field
 
 from unimem import (
@@ -49,12 +51,21 @@ def load_state(root: str) -> dict | None:
 
 
 def _save_state(root: str, state: dict) -> None:
+    from unimem import _jsonl
+
     os.makedirs(paths.memory_dir(root), exist_ok=True)
-    tmp = state_path(root) + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(state, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.replace(tmp, state_path(root))
+    target = state_path(root)
+    with _jsonl.locked(target):
+        fd, tmp = tempfile.mkstemp(prefix=".proof-state-", suffix=".tmp", dir=os.path.dirname(target))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(state, fh, indent=2, sort_keys=True)
+                fh.write("\n")
+            os.replace(tmp, target)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
 
 
 def _now(now: datetime.datetime | None) -> datetime.datetime:
@@ -103,8 +114,13 @@ def start(
     label = (label or "").strip()
     if not label:
         raise ProofError("a label is required, e.g. the customer or the agent fleet")
-    if value_per_occasion is not None and not value_per_occasion > 0:
-        raise ProofError("value_per_occasion must be a positive number")
+    if value_per_occasion is not None and (
+        isinstance(value_per_occasion, bool)
+        or not isinstance(value_per_occasion, (int, float))
+        or not math.isfinite(value_per_occasion)
+        or value_per_occasion <= 0
+    ):
+        raise ProofError("value_per_occasion must be a finite positive number")
     existing = load_state(root)
     if existing is not None and not force:
         raise ProofError(
@@ -957,17 +973,24 @@ def _verify(directory: str, key: bytes | None) -> list[Check]:
     )
 
     if not record.get("signature"):
-        checks.append(
-            Check(
-                "issuer signature", UNSIGNED, "this package carries no signature, so who issued it is not established"
+        if key is not None:
+            checks.append(
+                Check(
+                    "issuer signature",
+                    FAIL,
+                    "a verification key was supplied, but the signature was stripped from this package",
+                )
             )
-        )
-    elif key is None:
-        checks.append(
-            Check("issuer signature", SKIP, "a signature is present; pass the issuer's key (--key-file) to check it")
-        )
+        else:
+            checks.append(
+                Check(
+                    "issuer signature",
+                    UNSIGNED,
+                    "this package carries no signature, so who issued it is not established",
+                )
+            )
     else:
-        ok = value.verify_ledger_signature(
+        ok = key is not None and value.verify_ledger_signature(
             entries,
             record["signature"],
             key,

@@ -57,8 +57,31 @@ def _app(
     return app
 
 
-def _client(app: Starlette) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+def _client(app: Starlette, *, secret: str = SECRET) -> httpx.AsyncClient:
+    async def _attach_csrf(request: httpx.Request) -> None:
+        if "origin" not in request.headers and "sec-fetch-site" not in request.headers:
+            request.headers["Origin"] = "http://test"
+        if (
+            request.method == "POST"
+            and not request.url.path.endswith("/signin")
+            and "x-csrf-token" not in request.headers
+        ):
+            cookie = request.headers.get("cookie", "")
+            for part in cookie.split(";"):
+                name, _, val = part.strip().partition("=")
+                if name == console.SESSION_COOKIE:
+                    claims = console.read_session(secret, val)
+                    if claims and claims.get("sid"):
+                        request.headers["X-CSRF-Token"] = console.csrf_token(
+                            secret, str(claims["sid"]), request.url.path
+                        )
+                    break
+
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        event_hooks={"request": [_attach_csrf]},
+    )
 
 
 @pytest_asyncio.fixture
@@ -292,12 +315,14 @@ class TestSignIn:
         async with _client(_app(session_factory=session_factory)) as client:
             await _signed_in(client, raw_key)
             page = await client.get(f"{console.CONSOLE_PATH}/signout")
-            assert page.status_code == 200 and "Sign out?" in page.text
+            assert page.status_code == 405
             assert (await client.get(console.CONSOLE_PATH)).status_code == 200
             overview = (await client.get(console.CONSOLE_PATH)).text
             assert f'<form method="post" action="{console.CONSOLE_PATH}/signout">' in overview
             forged = await client.post(f"{console.CONSOLE_PATH}/signout", headers={"Sec-Fetch-Site": "cross-site"})
             assert forged.status_code == 403
+            missing_csrf = await client.post(f"{console.CONSOLE_PATH}/signout", headers={"X-CSRF-Token": "invalid"})
+            assert missing_csrf.status_code == 403
             assert (await client.get(console.CONSOLE_PATH)).status_code == 200
 
     async def test_sign_in_attempts_from_one_ipv6_slash_64_share_a_limit(self, session_factory):

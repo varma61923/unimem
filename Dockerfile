@@ -10,16 +10,25 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
+ARG UNIMEM_VENDOR_LICENSE_PUBLIC_KEY=""
+ARG UNIMEM_REQUIRE_VENDOR_KEY=0
 COPY hub/requirements.txt hub/requirements-lock.txt ./hub/
 RUN pip install --prefix=/install -r hub/requirements.txt -c hub/requirements-lock.txt \
-    && pip install --target=/compiler-tools "Cython>=3.1,<4.0" setuptools==78.1.1 wheel
+    && pip install --target=/compiler-tools "Cython>=3.1,<4.0" "setuptools>=84.2.1" "wheel>=0.46,<1.0"
 
 COPY hub/ /build/app/hub/
 COPY protocol/ /build/app/protocol/
 COPY unimem/ /build/app/unimem/
 COPY scripts/compile_extensions.py /build/compile_extensions.py
+COPY scripts/license_admin.py /build/license_admin.py
 
-RUN rm -rf /build/app/hub/tests \
+RUN if [ -n "$UNIMEM_VENDOR_LICENSE_PUBLIC_KEY" ]; then \
+        python /build/license_admin.py embed-key --public-key "$UNIMEM_VENDOR_LICENSE_PUBLIC_KEY" --file /build/app/unimem/_vendor_key.py; \
+    fi \
+    && if [ "$UNIMEM_REQUIRE_VENDOR_KEY" = "1" ]; then \
+        python -c "import re, sys; src=open('/build/app/unimem/_vendor_key.py', encoding='utf-8').read(); sys.exit(0 if re.search(r'^VENDOR_LICENSE_PUBLIC_KEY\s*=\s*\"[0-9a-f]{64}\"$', src, re.M) else 'missing pinned VENDOR_LICENSE_PUBLIC_KEY in release build')"; \
+    fi \
+    && rm -rf /build/app/hub/tests \
     && PYTHONPATH=/compiler-tools python /build/compile_extensions.py compile \
         --root /build/app/hub \
         --root /build/app/unimem \

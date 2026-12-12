@@ -59,7 +59,7 @@ async def _experiment(session, org_id, experiment_id=None):
     return row
 
 
-async def _sources(session, session_factory, org_id, identities, scope, *, allow_missing=False):
+async def _sources(session, session_factory, org_id, identities, scope, *, allow_missing=False, lock=True):
     from hub.memory_records import PostgresJournal
 
     context = {**scope, "tenant": org_id}
@@ -71,30 +71,21 @@ async def _sources(session, session_factory, org_id, identities, scope, *, allow
             trace_ids.append(str(uuid.UUID(identity)))
         except ValueError:
             pass
-    traces = (
-        (
-            await session.execute(
-                select(Trace)
-                .where(
-                    Trace.org_id == org_id,
-                    # Worker cohorts combine many individually bounded assignments.
-                    # One typed array avoids asyncpg's 32,767-argument ceiling.
-                    Trace.id == any_(bindparam(None, trace_ids, type_=ARRAY(Trace.id.type))),
-                    Trace.quarantined.is_(False),
-                    Trace.superseded_at.is_(None),
-                    delegation.trace_predicate(),
-                    policies.trace_predicate(policy),
-                    or_(Trace.valid_from.is_(None), Trace.valid_from <= at),
-                    or_(Trace.valid_until.is_(None), Trace.valid_until > at),
-                )
-                .with_for_update()
-            )
-        )
-        .scalars()
-        .all()
-        if trace_ids
-        else []
+    trace_stmt = select(Trace).where(
+        Trace.org_id == org_id,
+        # Worker cohorts combine many individually bounded assignments.
+        # One typed array avoids asyncpg's 32,767-argument ceiling.
+        Trace.id == any_(bindparam(None, trace_ids, type_=ARRAY(Trace.id.type))),
+        Trace.quarantined.is_(False),
+        Trace.superseded_at.is_(None),
+        delegation.trace_predicate(),
+        policies.trace_predicate(policy),
+        or_(Trace.valid_from.is_(None), Trace.valid_from <= at),
+        or_(Trace.valid_until.is_(None), Trace.valid_until > at),
     )
+    if lock:
+        trace_stmt = trace_stmt.with_for_update()
+    traces = (await session.execute(trace_stmt)).scalars().all() if trace_ids else []
     labels = set(context.get("labels", []))
     result = {}
     for row in traces:
@@ -106,23 +97,15 @@ async def _sources(session, session_factory, org_id, identities, scope, *, allow
             "revision": revision.revision_of_trace(row.title, row.context_text, row.solution_text, row.tags),
             "protected": bool(row.extensions.get("protected", False)),
         }
-    records = (
-        (
-            await session.execute(
-                select(MemoryRecordProjection)
-                .where(
-                    MemoryRecordProjection.org_id == org_id,
-                    MemoryRecordProjection.id
-                    == any_(bindparam(None, identities, type_=ARRAY(MemoryRecordProjection.id.type))),
-                    delegation.record_predicate(),
-                    MemoryRecordProjection.scope.op("<@")(context),
-                )
-                .with_for_update()
-            )
-        )
-        .scalars()
-        .all()
+    record_stmt = select(MemoryRecordProjection).where(
+        MemoryRecordProjection.org_id == org_id,
+        MemoryRecordProjection.id == any_(bindparam(None, identities, type_=ARRAY(MemoryRecordProjection.id.type))),
+        delegation.record_predicate(),
+        MemoryRecordProjection.scope.op("<@")(context),
     )
+    if lock:
+        record_stmt = record_stmt.with_for_update()
+    records = (await session.execute(record_stmt)).scalars().all()
     if records:
         allowed = await PostgresJournal(session_factory, org_id)._cap_allowed_ids(
             session, context, now(), (), identities=[row.id for row in records]
@@ -203,7 +186,8 @@ async def _operate(session_factory, org_id, principal, operation, payload=None, 
     if "labels" in scope:
         scope["labels"] = sorted(set(scope["labels"]))
     async with session_scope(session_factory, org_id=org_id) as session:
-        await _lock(session, org_id)
+        if operation != "status":
+            await _lock(session, org_id)
         if operation == "configure":
             config = contract.validate_config(payload)
             experiment_id = str(uuid.uuid4())
@@ -424,7 +408,9 @@ async def _scoped_status(session, session_factory, org_id, principal, experiment
         return {}, {"decisions": [], "blocked": ["status_budget_exceeded"], "evidence": 0, "stale_sources": []}
     identities = sorted({arm["id"] for row in rows for arm in row["arms"]})
     current = (
-        await _sources(session, session_factory, org_id, identities, scope, allow_missing=True) if identities else []
+        await _sources(session, session_factory, org_id, identities, scope, allow_missing=True, lock=False)
+        if identities
+        else []
     )
     pairs = {(source["id"], source["revision"]) for source in current}
     keys = {

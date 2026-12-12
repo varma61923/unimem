@@ -15,6 +15,7 @@ ROOT_TREES = ("unimem", "protocol")
 EXTRA_FILES = (
     os.path.join("deploy", "docker", "local-entrypoint.sh"),
     os.path.join("scripts", "compile_extensions.py"),
+    os.path.join("scripts", "license_admin.py"),
 )
 EXCLUDED_DIRS = {".git", ".pytest_cache", "__pycache__"}
 EXCLUDED_SUFFIXES = {".pyc", ".pyo"}
@@ -86,16 +87,28 @@ def build_local_image(
     image_tag: str,
     docker_command: str = "docker",
     run: Callable[..., object] = subprocess.run,
+    *,
+    license_public_key: str | None = None,
+    require_vendor_key: bool = False,
 ) -> None:
     """Build an image and always remove its temporary context."""
     with tempfile.TemporaryDirectory(prefix="unimem-local-build-") as temporary_root:
         context_root = os.path.join(temporary_root, "context")
         copy_allowlisted_context(source_root, context_root)
         dockerfile = os.path.join(context_root, "Dockerfile.local")
-        run(
-            [docker_command, "build", "--tag", image_tag, "--file", dockerfile, context_root],
-            check=True,
+        command = [docker_command, "build", "--tag", image_tag, "--file", dockerfile]
+        raw_key = (
+            license_public_key
+            if license_public_key is not None
+            else os.environ.get("UNIMEM_VENDOR_LICENSE_PUBLIC_KEY", "")
         )
+        key = raw_key.strip()
+        if key:
+            command.extend(["--build-arg", f"UNIMEM_VENDOR_LICENSE_PUBLIC_KEY={key}"])
+        if require_vendor_key:
+            command.extend(["--build-arg", "UNIMEM_REQUIRE_VENDOR_KEY=1"])
+        command.append(context_root)
+        run(command, check=True)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -35,29 +35,62 @@ def purge_fact(root: str, identity: str, *, reason: str) -> dict:
 def _purge_fact(root: str, identity: str, *, reason: str) -> dict:
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("hard erasure requires a reason")
+    pending_file = os.path.join(paths.memory_dir(root), "pending-erasures.jsonl")
     facts = hierarchical.load_facts(root)
-    if identity not in facts:
+    pending_entry: dict | None = None
+    if os.path.isfile(pending_file):
+        with _jsonl.locked(pending_file):
+            for row in _jsonl.read_rows(pending_file):
+                if row.get("identity") == identity or identity in row.get("deleted", []):
+                    pending_entry = row
+                    break
+    if identity not in facts and pending_entry is None:
         raise ValueError("fact not found")
-    deleted = {identity}
-    while True:
-        derived = {
-            fact.id
-            for fact in facts.values()
-            if any(e.kind == "fact" and e.source_id in deleted for e in fact.evidence)
-        }
-        derived.update(
-            successor for key in deleted if (successor := facts[key].superseded_by) is not None and successor in facts
-        )
-        if derived <= deleted:
-            break
-        deleted |= derived
-    for key in deleted:
-        from unimem import incident
+    if identity in facts:
+        deleted = {identity}
+        while True:
+            derived = {
+                fact.id
+                for fact in facts.values()
+                if any(e.kind == "fact" and e.source_id in deleted for e in fact.evidence)
+            }
+            derived.update(
+                successor
+                for key in deleted
+                if (successor := facts[key].superseded_by) is not None and successor in facts
+            )
+            if derived <= deleted:
+                break
+            deleted |= derived
+        if pending_entry is not None:
+            deleted |= set(pending_entry.get("deleted", []))
+        for key in deleted:
+            from unimem import incident
 
-        incident.assert_unpinned(root, [key])
+            incident.assert_unpinned(root, [key])
+        digests = {hashlib.sha256(facts[key].statement.encode()).hexdigest() for key in deleted if key in facts} | set(
+            pending_entry.get("digests", []) if pending_entry else []
+        )
+        pending_record = {
+            "identity": identity,
+            "deleted": sorted(deleted),
+            "digests": sorted(digests),
+            "at": now(),
+        }
+        with _jsonl.locked(pending_file):
+            existing = [
+                row
+                for row in _jsonl.read_rows(pending_file)
+                if row.get("identity") != identity and identity not in row.get("deleted", [])
+            ]
+            existing.append(pending_record)
+            _jsonl.write_rows(pending_file, existing)
+    else:
+        assert pending_entry is not None
+        deleted = set(pending_entry.get("deleted", [identity]))
+        digests = set(pending_entry.get("digests", []))
     for key in deleted:
         memory_authority.record_forgetting(root, key, forgotten=True)
-    digests = {hashlib.sha256(facts[key].statement.encode()).hexdigest() for key in deleted}
     from unimem import team_io
 
     with team_io.erasure(root, sorted(deleted)):
@@ -165,6 +198,14 @@ def _purge_fact(root: str, identity: str, *, reason: str) -> dict:
         result["deleted_managed_artifacts"] = managed_deleted
     with _jsonl.locked(audit):
         _jsonl.append_row(audit, result)
+    if os.path.isfile(pending_file):
+        with _jsonl.locked(pending_file):
+            remaining = [
+                row
+                for row in _jsonl.read_rows(pending_file)
+                if row.get("identity") != identity and not (set(row.get("deleted", [])) <= deleted)
+            ]
+            _jsonl.write_rows(pending_file, remaining)
     return result
 
 

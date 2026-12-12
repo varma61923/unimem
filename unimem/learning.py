@@ -15,7 +15,7 @@ from typing import Any
 
 from unimem import capabilities as authority
 from unimem import learning_contract as contract
-from unimem import memory_authority, purpose
+from unimem import memory_authority, paths, purpose
 from unimem.memory_journal import Journal
 from unimem.memory_record import MemoryRecord
 from unimem.record_visibility import now, scope_from_labels, visible
@@ -584,7 +584,7 @@ def operate(
 
 def run_pending(root: str, *, limit: int = 20) -> dict:
     """Resume atomically accepted numeric work without any LLM dependency."""
-    path = os.path.join(root, "memory", "runtime.sqlite3")
+    path = os.path.join(paths.memory_dir(root), "runtime.sqlite3")
     if not os.path.isfile(path):
         return {"processed": 0, "failed": 0}
     journal = Journal(root)
@@ -610,7 +610,7 @@ def enqueue_pending(root: str, *, limit: int = 20) -> int:
     A crash between databases cannot lose work: the pending bit is only cleared
     with the measured decision, and repeated queue delivery is idempotent.
     """
-    if not os.path.isfile(os.path.join(root, "memory", "runtime.sqlite3")) or limit <= 0:
+    if not os.path.isfile(os.path.join(paths.memory_dir(root), "runtime.sqlite3")) or limit <= 0:
         return 0
     journal = Journal(root)
     _initialize(journal)

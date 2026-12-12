@@ -32,6 +32,9 @@ def _signed_append(root: str, name: str, record: dict, *, sources=None) -> dict:
 
 
 def record_recall(root: str, occasion: str, evidence: list[dict], context: str, scopes: list[str]) -> dict:
+    from unimem import entitlements
+
+    entitlements.require("assurance")
     sources = {
         r["record"].get("id"): r
         for r in _jsonl.read_rows(_journal(root, "origins"))
@@ -70,6 +73,9 @@ def recall(root: str, occasion: str) -> dict:
 
 
 def usage(root: str, occasion: str, response, *, seconds: float, provider: str, prices: dict | None = None) -> dict:
+    from unimem import entitlements
+
+    entitlements.require("assurance")
     value = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
 
     def field(*names):

@@ -28,23 +28,32 @@ async def run(session_factory, *, interval_seconds: int, stop_event: asyncio.Eve
 
 
 async def _deliver_webhooks_once(session_factory, *, signing_key: str, cipher, batch_size: int) -> None:
-    async with session_scope(session_factory) as session:
-        result = await events.deliver_pending(
-            session,
+    if events.deliver_pending is events._ORIGINAL_DELIVER_PENDING:
+        result = await events.deliver_pending_decoupled(
+            session_factory,
             events.http_transport(),
             signing_key=signing_key,
             limit=batch_size,
             cipher=cipher,
         )
-        if result.attempted:
-            logger.info(
-                "webhook scheduler: attempted=%d delivered=%d retrying=%d gave_up=%d deferred=%d",
-                result.attempted,
-                result.delivered,
-                result.retrying,
-                result.gave_up,
-                result.deferred,
+    else:
+        async with session_scope(session_factory) as session:
+            result = await events.deliver_pending(
+                session,
+                events.http_transport(),
+                signing_key=signing_key,
+                limit=batch_size,
+                cipher=cipher,
             )
+    if result.attempted:
+        logger.info(
+            "webhook scheduler: attempted=%d delivered=%d retrying=%d gave_up=%d deferred=%d",
+            result.attempted,
+            result.delivered,
+            result.retrying,
+            result.gave_up,
+            result.deferred,
+        )
 
 
 async def run_webhook_delivery(
@@ -73,6 +82,7 @@ async def run_webhook_delivery(
 
 
 async def run_connector_sweep(session_factory, *, interval_seconds: int, stop_event: asyncio.Event) -> None:
+    from hub import billing
     from hub.connectors import service
 
     while not stop_event.is_set():
@@ -82,6 +92,12 @@ async def run_connector_sweep(session_factory, *, interval_seconds: int, stop_ev
                 logger.info("connector sweep: finalized %d outcome(s)", finalized)
         except Exception:
             logger.exception("connector sweep failed")
+        try:
+            pruned = await billing.prune_processed_webhook_events(session_factory)
+            if pruned:
+                logger.info("webhook ledger sweep: pruned %d expired event(s)", pruned)
+        except Exception:
+            logger.exception("webhook ledger sweep failed")
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
         except asyncio.TimeoutError:

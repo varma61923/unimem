@@ -102,11 +102,17 @@ async def _scope_to_current_org(session: AsyncSession, *, operator: bool = False
 _RLS_BYPASS_SQL = text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")
 _RLS_POLICIES_SQL = text("SELECT count(*) FROM pg_policies WHERE schemaname = current_schema()")
 _RLS_UNPROTECTED_SQL = text(
-    "SELECT DISTINCT p.tablename FROM pg_policies p "
-    "JOIN pg_namespace n ON n.nspname = p.schemaname "
-    "JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename "
-    "WHERE p.schemaname = current_schema() AND (NOT c.relrowsecurity OR "
-    "(NOT c.relforcerowsecurity AND pg_has_role(c.relowner, 'USAGE'))) ORDER BY p.tablename"
+    "SELECT DISTINCT c.relname FROM pg_class c "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') "
+    "AND ("
+    "  EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'org_id' AND NOT a.attisdropped)"
+    "  OR EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = n.nspname AND p.tablename = c.relname)"
+    ") AND ("
+    "  NOT c.relrowsecurity "
+    "  OR (NOT c.relforcerowsecurity AND pg_has_role(c.relowner, 'USAGE')) "
+    "  OR NOT EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = n.nspname AND p.tablename = c.relname)"
+    ") ORDER BY c.relname"
 )
 
 

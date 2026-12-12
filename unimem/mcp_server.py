@@ -214,13 +214,18 @@ async def _run_cli_async(command: str, argv: list[str]) -> tuple[int, str, str]:
     """
 
     def invoke() -> tuple[int, str, str]:
-        completed = subprocess.run(
-            [sys.executable, "-m", "unimem.cli", command, *argv],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return completed.returncode, completed.stdout, completed.stderr
+        timeout = 60.0
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-m", "unimem.cli", command, *argv],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout,
+            )
+            return completed.returncode, (completed.stdout or "")[:256_000], (completed.stderr or "")[:256_000]
+        except subprocess.TimeoutExpired:
+            return 124, "", f"command {command} timed out after {timeout:.0f}s"
 
     return await STORE_WORKERS.run(invoke)
 
@@ -1274,9 +1279,16 @@ def build_server(root: str, *, allow_approval: bool = True):
         if rc != 0:
             return _err(err.strip() or "capture refused this trace.")
         path = out.strip().splitlines()[-1] if out.strip() else ""
-        if not path or not os.path.exists(path):
+
+        def _read_trace_info() -> dict | None:
+            if not path or not os.path.exists(path):
+                return None
+            instance, _ = trace_io.read(path)
+            return instance
+
+        instance = await STORE_WORKERS.run(_read_trace_info)
+        if instance is None:
             return _err(f"capture reported success but wrote no readable trace: {out!r}")
-        instance, _ = trace_io.read(path)
         recorded = dict(instance.get("outcome") or {})
         return _ok(
             trace_id=instance.get("id"),
@@ -1321,7 +1333,7 @@ def build_server(root: str, *, allow_approval: bool = True):
         Traces already covered by an existing lesson are skipped, so running
         this repeatedly does not re-propose what is already curated.
         """
-        before = set(glob.glob(os.path.join(paths.lessons_dir(root), "lesson_*.md")))
+        before = await STORE_WORKERS.run(lambda: set(glob.glob(os.path.join(paths.lessons_dir(root), "lesson_*.md"))))
         argv = [
             "--dest",
             root,
@@ -1345,23 +1357,25 @@ def build_server(root: str, *, allow_approval: bool = True):
         if rc != 0:
             return _err(err.strip() or out.strip() or "distill failed.")
 
-        written = []
-        for path in sorted(set(glob.glob(os.path.join(paths.lessons_dir(root), "lesson_*.md"))) - before):
-            try:
-                fm, body = frontmatter.read(path)
-            except Exception:  # noqa: BLE001
-                continue
-            written.append(
-                {
-                    "slug": fm.get("name"),
-                    "description": fm.get("description"),
-                    "from_traces": len(fm.get("source_traces") or []),
-                    "tags": list(fm.get("tags") or []),
-                    "unfilled": templates.unfilled_placeholders(fm, body),
-                }
-            )
+        def _collect_written() -> tuple[list[dict], int]:
+            items = []
+            for path in sorted(set(glob.glob(os.path.join(paths.lessons_dir(root), "lesson_*.md"))) - before):
+                try:
+                    fm, body = frontmatter.read(path)
+                except Exception:  # noqa: BLE001
+                    continue
+                items.append(
+                    {
+                        "slug": fm.get("name"),
+                        "description": fm.get("description"),
+                        "from_traces": len(fm.get("source_traces") or []),
+                        "tags": list(fm.get("tags") or []),
+                        "unfilled": templates.unfilled_placeholders(fm, body),
+                    }
+                )
+            return items, len(load_trace_candidates(root, None))
 
-        n_traces = len(load_trace_candidates(root, None))
+        written, n_traces = await STORE_WORKERS.run(_collect_written)
         if not written:
             return _ok(
                 candidates=[], n_traces=n_traces, note=(out.strip().splitlines() or ["No repeated pattern yet."])[-1]
@@ -1927,24 +1941,29 @@ def build_server(root: str, *, allow_approval: bool = True):
 
         try:
             labels = context or []
-            change_stream.subscribe(
-                root,
-                identity,
-                context=labels,
-                namespace=namespace,
-                entity=entity,
-                predicate=predicate,
-                ack_seconds=ack_seconds,
-            )
-            result = change_stream.poll(root, identity, cursor=cursor, context=labels)
-            store.put(
-                root,
-                "stream-views",
-                identity,
-                {"cursor": cursor},
-                scopes=labels,
-                sources=[store.reference("stream-subscriptions", identity)],
-            )
+
+            def _subscribe_and_poll() -> dict:
+                change_stream.subscribe(
+                    root,
+                    identity,
+                    context=labels,
+                    namespace=namespace,
+                    entity=entity,
+                    predicate=predicate,
+                    ack_seconds=ack_seconds,
+                )
+                polled = change_stream.poll(root, identity, cursor=cursor, context=labels)
+                store.put(
+                    root,
+                    "stream-views",
+                    identity,
+                    {"cursor": cursor},
+                    scopes=labels,
+                    sources=[store.reference("stream-subscriptions", identity)],
+                )
+                return polled
+
+            result = await STORE_WORKERS.run(_subscribe_and_poll)
             try:
                 connection = getattr(ctx, "connection", None) or getattr(ctx, "session", None)
             except (RuntimeError, ValueError):
@@ -3662,12 +3681,12 @@ def build_server(root: str, *, allow_approval: bool = True):
                 return identity, metadata["scopes"], view["cursor"]
 
             async def native_belief_subscribe(ctx, params):
-                identity, labels, cursor = subscribed_identity(params.uri)
+                identity, labels, cursor = await STORE_WORKERS.run(subscribed_identity, params.uri)
                 start_belief_watch(identity, ctx.session, cursor, labels)
                 return mcp_types.EmptyResult()
 
             async def native_belief_unsubscribe(ctx, params):
-                identity, _labels, _cursor = subscribed_identity(params.uri)
+                identity, _labels, _cursor = await STORE_WORKERS.run(subscribed_identity, params.uri)
                 task = belief_watchers.pop(identity, None)
                 if task is not None:
                     task.cancel()

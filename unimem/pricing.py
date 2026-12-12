@@ -72,6 +72,8 @@ class PriceSchedule:
             raise PricingError("fees cannot be negative")
         if data["cap_per_invoice"] is not None and data["cap_per_invoice"] < 0:
             raise PricingError("cap_per_invoice cannot be negative")
+        if data["cap_per_invoice"] is not None and data["cap_per_invoice"] < data["minimum_invoice"]:
+            raise PricingError("cap_per_invoice cannot be less than minimum_invoice")
         if data["value_basis"] not in VALUE_BASES:
             raise PricingError(f"value_basis must be one of {', '.join(VALUE_BASES)}")
         if not data["currency"].strip():
@@ -153,12 +155,23 @@ def read_book(directory: str) -> dict:
 
 
 def write_book(directory: str, book: dict) -> None:
+    import tempfile
+
+    from unimem import _jsonl
+
     os.makedirs(directory, exist_ok=True)
-    tmp = os.path.join(directory, BOOK_NAME + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(book, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.replace(tmp, os.path.join(directory, BOOK_NAME))
+    target = os.path.join(directory, BOOK_NAME)
+    with _jsonl.locked(target):
+        fd, tmp = tempfile.mkstemp(prefix=".billing-book-", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(book, fh, indent=2, sort_keys=True)
+                fh.write("\n")
+            os.replace(tmp, target)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
 
 
 @dataclass
@@ -170,14 +183,25 @@ class Assessment:
     evidence: dict = field(default_factory=dict)
 
 
-def assess(directory: str, schedule: PriceSchedule, key: bytes | None = None) -> Assessment:
+def assess(
+    directory: str,
+    schedule: PriceSchedule,
+    key: bytes | None = None,
+    *,
+    org: str | None = None,
+) -> Assessment:
     """What this package supports billing, or why nothing."""
+    from unimem import entitlements
+
+    entitlements.require("value-billing")
     try:
         checks = proof.verify(directory, key=key)
         with open(os.path.join(directory, proof.RECORD_NAME), encoding="utf-8") as fh:
             record = json.load(fh)
     except (proof.ProofError, OSError, ValueError) as exc:
         return Assessment(False, f"the package cannot be read: {exc}")
+    if org is not None and record.get("org_id") is not None and record.get("org_id") != org:
+        return Assessment(False, f"the proof belongs to organization {record.get('org_id')!r}, not {org!r}")
     evidence = {
         "label": record.get("label"),
         "ledger_root": record.get("ledger_root"),
@@ -246,6 +270,9 @@ def invoice(
     key: bytes | None = None,
     commit: bool = True,
 ) -> Invoice:
+    from unimem import entitlements
+
+    entitlements.require("value-billing")
     if not (math.isfinite(agent_months) and agent_months >= 0):
         raise PricingError("agent_months must be a finite, non-negative number")
     if any(i["org"] == org and i["period"] == period for i in book["invoices"]):
@@ -268,17 +295,12 @@ def invoice(
     value_total = 0.0
     credit_pool = _carried_credit(book, org)
     for directory in packages:
-        a = assess(directory, schedule, key)
+        a = assess(directory, schedule, key, org=org)
         if not a.ok:
             inv.refused.append({"package": directory, "reason": a.reason, "evidence": a.evidence})
             continue
         scoped = _experiment_key(org, a.experiment)
-        state = (
-            new_state.get(scoped)
-            or book["experiments"].get(scoped)
-            or book["experiments"].get(a.experiment)
-            or {"billed_basis": 0.0, "ledger_roots": []}
-        )
+        state = new_state.get(scoped) or book["experiments"].get(scoped) or {"billed_basis": 0.0, "ledger_roots": []}
         if a.evidence["ledger_root"] in state["ledger_roots"]:
             inv.refused.append(
                 {"package": directory, "reason": "this package was already billed", "evidence": a.evidence}

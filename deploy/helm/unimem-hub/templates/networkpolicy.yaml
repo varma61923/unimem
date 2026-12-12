@@ -8,6 +8,7 @@ spec:
   podSelector:
     matchLabels:
       app: {{ include "hub.name" . }}
+      component: server
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
@@ -21,8 +22,16 @@ spec:
       ports:
         - { port: 8420, protocol: TCP }
   egress:
-    # DNS, the database and whatever the operator's outbound calls (webhook delivery, SSO keys) need.
-    - ports:
+    # Restrict DNS lookups to cluster DNS rather than arbitrary external resolvers.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dnsNamespace | default "kube-system" | quote }}
+          {{- if .Values.networkPolicy.dnsPodLabels }}
+          podSelector:
+            matchLabels: {{- toYaml .Values.networkPolicy.dnsPodLabels | nindent 14 }}
+          {{- end }}
+      ports:
         - { port: 53, protocol: UDP }
         - { port: 53, protocol: TCP }
     {{- if .Values.networkPolicy.postgresCIDR }}
@@ -36,6 +45,8 @@ spec:
             cidr: 0.0.0.0/0
             except:
               - 169.254.0.0/16
+      ports:
+        - { port: 5432, protocol: TCP }
     {{- end }}
     {{- if .Values.networkPolicy.httpsCIDRs }}
     - to:

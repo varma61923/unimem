@@ -334,16 +334,22 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def cross_origin_refused(request: Request) -> bool:
-    """Whether a state-changing request came from another origin's page."""
+    """Whether a state-changing request came from another origin or omitted origin context."""
     if request.method in _SAFE_METHODS:
         return False
-    site = request.headers.get("sec-fetch-site")
+    host = request.headers.get("host", "").lower()
+    origin = (request.headers.get("origin") or "").strip()
+    if origin and urlsplit(origin).netloc.lower() != host:
+        return True
+    site = (request.headers.get("sec-fetch-site") or "").strip().lower()
     if site:
         return site not in ("same-origin", "none")
-    origin = request.headers.get("origin")
-    if not origin:
+    if origin:
         return False
-    return urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
+    referer = (request.headers.get("referer") or "").strip()
+    if referer:
+        return urlsplit(referer).netloc.lower() != host
+    return True
 
 
 def malformed_id_param(request: Request) -> str | None:
@@ -405,21 +411,55 @@ def _flash_sig(admin_token: str, message: str) -> str:
     return hmac.new(admin_token.encode(), b"flash\0" + message.encode(), "sha256").hexdigest()[:32]
 
 
-def _csrf_token(admin_token: str, action: str, target: str) -> str:
+_CSRF_TTL_SECONDS = 3600
+
+
+def _csrf_token(
+    admin_token: str,
+    action: str,
+    target: str,
+    *,
+    session_id: str = "",
+    issued_at: int | None = None,
+) -> str:
     import hashlib
+    import time
 
-    return hmac.new(admin_token.encode("utf-8"), f"{action}:{target}".encode("utf-8"), hashlib.sha256).hexdigest()
+    ts = int(time.time()) if issued_at is None else int(issued_at)
+    payload = f"v2\0{ts}\0{session_id}\0{action}\0{target}".encode("utf-8")
+    digest = hmac.new(admin_token.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    return f"{ts}.{digest}"
 
 
-def _csrf_ok(admin_token: str, action: str, target: str, presented: str) -> bool:
-    return hmac.compare_digest(
-        _csrf_token(admin_token, action, target).encode(), (presented or "").encode("utf-8", "replace")
-    )
+def _csrf_ok(
+    admin_token: str,
+    action: str,
+    target: str,
+    presented: str,
+    *,
+    session_id: str = "",
+    max_age: int = _CSRF_TTL_SECONDS,
+) -> bool:
+    import hashlib
+    import time
+
+    if not presented or "." not in presented:
+        return False
+    ts_str, _, sig = presented.partition(".")
+    try:
+        ts = int(ts_str)
+    except ValueError:
+        return False
+    now = int(time.time())
+    if ts > now + 60 or now - ts > max_age:
+        return False
+    payload = f"v2\0{ts}\0{session_id}\0{action}\0{target}".encode("utf-8")
+    expected = hmac.new(admin_token.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected.encode("ascii"), sig.encode("utf-8", "replace"))
 
 
 def _same_site(request: Request) -> bool:
-    site = request.headers.get("sec-fetch-site")
-    return site in (None, "", "same-origin", "same-site", "none")
+    return not cross_origin_refused(request)
 
 
 def _unauthorized() -> Response:
@@ -448,22 +488,37 @@ def _authorized(request: Request, token: str) -> bool:
 async def _overview(session) -> dict:
     orgs = (await session.execute(select(Organization).order_by(Organization.name).limit(_MAX_ROWS))).scalars().all()
     total_orgs = int(await session.scalar(select(func.count()).select_from(Organization)) or 0)
+    org_ids = [org.id for org in orgs]
 
-    traces_by_org = dict((await session.execute(select(Trace.org_id, func.count()).group_by(Trace.org_id))).all())
-    quarantined_by_org = dict(
-        (
+    traces_by_org: dict[str, int] = {}
+    quarantined_by_org: dict[str, int] = {}
+    keys_by_org: dict[str, int] = {}
+    if org_ids:
+        trace_stats = (
             await session.execute(
-                select(Trace.org_id, func.count()).where(Trace.quarantined.is_(True)).group_by(Trace.org_id)
+                select(
+                    Trace.org_id,
+                    func.count(),
+                    func.count().filter(Trace.quarantined.is_(True)),
+                )
+                .where(Trace.org_id.in_(org_ids))
+                .group_by(Trace.org_id)
             )
         ).all()
-    )
-    keys_by_org = dict(
-        (
-            await session.execute(
-                select(ApiKey.org_id, func.count()).where(ApiKey.revoked_at.is_(None)).group_by(ApiKey.org_id)
-            )
-        ).all()
-    )
+        for oid, total_cnt, q_cnt in trace_stats:
+            traces_by_org[oid] = int(total_cnt or 0)
+            if q_cnt:
+                quarantined_by_org[oid] = int(q_cnt)
+        keys_by_org = {
+            oid: int(cnt or 0)
+            for oid, cnt in (
+                await session.execute(
+                    select(ApiKey.org_id, func.count())
+                    .where(ApiKey.org_id.in_(org_ids), ApiKey.revoked_at.is_(None))
+                    .group_by(ApiKey.org_id)
+                )
+            ).all()
+        }
 
     rows = []
     for org in orgs:
@@ -480,13 +535,28 @@ async def _overview(session) -> dict:
             }
         )
 
+    truncated = total_orgs > len(rows)
+    if truncated:
+        total_traces, total_quarantined = (
+            await session.execute(select(func.count(), func.count().filter(Trace.quarantined.is_(True))))
+        ).one()
+        total_traces = int(total_traces or 0)
+        total_quarantined = int(total_quarantined or 0)
+        total_keys = int(
+            await session.scalar(select(func.count()).select_from(ApiKey).where(ApiKey.revoked_at.is_(None))) or 0
+        )
+    else:
+        total_traces = sum(traces_by_org.values())
+        total_quarantined = sum(quarantined_by_org.values())
+        total_keys = sum(keys_by_org.values())
+
     return {
         "orgs": rows,
         "total_orgs": total_orgs,
-        "truncated": total_orgs > len(rows),
-        "total_traces": sum(traces_by_org.values()),
-        "total_quarantined": sum(quarantined_by_org.values()),
-        "total_keys": sum(keys_by_org.values()),
+        "truncated": truncated,
+        "total_traces": total_traces,
+        "total_quarantined": total_quarantined,
+        "total_keys": total_keys,
         "total_votes": int(await session.scalar(select(func.count()).select_from(Vote)) or 0),
     }
 

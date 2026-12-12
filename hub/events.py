@@ -528,6 +528,158 @@ async def deliver_pending(
     return DeliveryResult(**counts)
 
 
+_ORIGINAL_DELIVER_PENDING = deliver_pending
+
+
+async def deliver_pending_decoupled(
+    session_factory,
+    transport,
+    *,
+    signing_key: str = "",
+    now: datetime.datetime | None = None,
+    limit: int = 100,
+    cipher: EnvelopeCipher = NULL_CIPHER,
+    lease_seconds: int = 60,
+) -> DeliveryResult:
+    """Three-phase outbox delivery: claim short -> HTTP off-DB -> commit outcomes."""
+    from hub.db import operator_session_scope
+
+    moment = now or _now()
+    lease_until = moment + datetime.timedelta(seconds=max(10, lease_seconds))
+    claimed: list[dict] = []
+    counts = {"attempted": 0, "delivered": 0, "retrying": 0, "gave_up": 0, "deferred": 0}
+
+    async with operator_session_scope(session_factory) as session:
+        rows = await session.execute(
+            select(WebhookDelivery)
+            .where(WebhookDelivery.status == STATUS_PENDING, WebhookDelivery.next_attempt_at <= moment)
+            .order_by(WebhookDelivery.created_at, WebhookDelivery.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        deliveries = list(rows.scalars())
+        endpoint_ids = {d.endpoint_id for d in deliveries}
+        endpoints = (
+            {
+                ep.id: ep
+                for ep in (
+                    await session.execute(select(WebhookEndpoint).where(WebhookEndpoint.id.in_(endpoint_ids)))
+                ).scalars()
+            }
+            if endpoint_ids
+            else {}
+        )
+        timestamp = int(moment.timestamp())
+        for delivery in deliveries:
+            endpoint = endpoints.get(delivery.endpoint_id)
+            if endpoint is None or not endpoint.enabled:
+                delivery.status = STATUS_FAILED
+                delivery.last_error = "endpoint removed or disabled before delivery"
+                counts["gave_up"] += 1
+                continue
+            delivery.next_attempt_at = lease_until
+            body = json.dumps(envelope(delivery), ensure_ascii=False, sort_keys=True)
+            headers = {
+                "Content-Type": "application/json",
+                "X-UniMem-Event": delivery.event_type,
+                "X-UniMem-Event-Id": delivery.id,
+                "X-UniMem-Signature": signature_header(
+                    derive_secret(signing_key, endpoint.id, endpoint.key_version),
+                    timestamp,
+                    body,
+                ),
+            }
+            claimed.append(
+                {
+                    "id": delivery.id,
+                    "endpoint_id": endpoint.id,
+                    "url": endpoint_url(cipher, endpoint),
+                    "body": body,
+                    "headers": headers,
+                    "attempts": delivery.attempts + 1,
+                    "next_attempt_at": delivery.next_attempt_at,
+                }
+            )
+
+    if not claimed:
+        return DeliveryResult(**counts)
+
+    queues: dict[str, list[dict]] = {}
+    for item in claimed:
+        queues.setdefault(item["endpoint_id"], []).append(item)
+
+    outcomes: list[tuple[str, dict]] = []
+    gate = asyncio.Semaphore(DELIVERY_CONCURRENCY)
+
+    async def _send_queue(queue: list[dict]) -> None:
+        async with gate:
+            for idx, item in enumerate(queue):
+                counts["attempted"] += 1
+                attempts = item["attempts"]
+                try:
+                    await transport(item["url"], item["body"], item["headers"])
+                except Exception as exc:  # noqa: BLE001 - any failure schedules a retry
+                    err = type(exc).__name__[:100]
+                    if attempts >= MAX_ATTEMPTS:
+                        counts["gave_up"] += 1
+                        retry_at = moment + datetime.timedelta(seconds=_backoff(0))
+                        outcomes.append(
+                            (
+                                item["id"],
+                                {"attempts": attempts, "status": STATUS_FAILED, "last_error": err},
+                            )
+                        )
+                    else:
+                        counts["retrying"] += 1
+                        retry_at = moment + datetime.timedelta(seconds=_backoff(attempts))
+                        outcomes.append(
+                            (
+                                item["id"],
+                                {
+                                    "attempts": attempts,
+                                    "status": STATUS_PENDING,
+                                    "next_attempt_at": retry_at,
+                                    "last_error": err,
+                                },
+                            )
+                        )
+                    for later in queue[idx + 1 :]:
+                        counts["deferred"] += 1
+                        outcomes.append(
+                            (
+                                later["id"],
+                                {"next_attempt_at": max(later["next_attempt_at"], retry_at)},
+                            )
+                        )
+                    return
+                counts["delivered"] += 1
+                outcomes.append(
+                    (
+                        item["id"],
+                        {
+                            "attempts": attempts,
+                            "status": STATUS_DELIVERED,
+                            "delivered_at": moment,
+                            "last_error": "",
+                        },
+                    )
+                )
+
+    await asyncio.gather(*(_send_queue(q) for q in queues.values()))
+
+    async with operator_session_scope(session_factory) as session:
+        outcome_map = dict(outcomes)
+        rows = (
+            await session.execute(select(WebhookDelivery).where(WebhookDelivery.id.in_(list(outcome_map))))
+        ).scalars()
+        for delivery in rows:
+            patch = outcome_map.get(delivery.id, {})
+            for key, val in patch.items():
+                setattr(delivery, key, val)
+
+    return DeliveryResult(**counts)
+
+
 async def pending_count(session, org_id: str | None = None) -> int:
     from sqlalchemy import func
 

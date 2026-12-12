@@ -152,22 +152,29 @@ def egress_match(root: str, tenant: str, text: str) -> dict[str, Any]:
     fp.text(tenant, "tenant", 128)
     fp.text(text or " ", "egress", 64_000)
     canaries = [row["token"] for row in fp.journal(root, "memory-canaries.jsonl") if row["tenant"] == tenant]
-    surfaces, pending = [], [text]
+    surfaces: list[str] = []
+    pending = [text]
     for _ in range(3):
-        following = []
-        for value in pending[:32]:
+        following: list[str] = []
+        for value in pending:
             surfaces.append(_canonical(value))
-            for token in re.findall(r"[A-Za-z0-9+/=_-]{16,2048}", value)[:64]:
+            for match in re.finditer(r"[A-Za-z0-9+/=_-]{16,2048}", value):
+                token = match.group(0)
+                padded = token + "=" * (-len(token) % 4)
                 for decode in (
-                    lambda s: base64.b64decode(s + "=" * (-len(s) % 4), altchars=b"-_", validate=True),
+                    lambda s: base64.b64decode(s, validate=True),
+                    lambda s: base64.b64decode(s, altchars=b"-_", validate=True),
                     bytes.fromhex,
                 ):
                     try:
-                        raw = decode(token)
-                        following.append((raw if isinstance(raw, bytes) else bytes(raw)).decode("utf-8"))
+                        raw = decode(padded if decode is not bytes.fromhex else token)
+                        decoded_text = (raw if isinstance(raw, bytes) else bytes(raw)).decode("utf-8")
+                        following.append(decoded_text)
+                        if len(following) > 4096:
+                            raise ValueError("egress nested decoding volume exceeded inspection budget")
                     except (ValueError, UnicodeError):
                         pass
-        pending = following[:32]
+        pending = following
     matches = [fp.digest(token) for token in canaries if any(_canonical(token) in surface for surface in surfaces)]
     if matches:
         log.append(

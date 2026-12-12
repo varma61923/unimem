@@ -3,28 +3,74 @@ package unimem
 import (
 	"context"
 	"fmt"
+	"sync"
+	"time"
 )
 
 const LearningSchema = "unimem.learning.v1"
 
-type LearningClient struct{ client *Client }
+const defaultCapabilitiesTTL = 60 * time.Second
+
+type LearningClient struct {
+	client       *Client
+	mu           sync.Mutex
+	cachedCaps   map[string]any
+	cachedExpiry time.Time
+}
 
 func (c *Client) Learning() *LearningClient { return &LearningClient{client: c} }
 func learningReply(reply map[string]any, err error) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if errVal, hasErr := reply["error"]; hasErr && errVal != nil {
+		if errMap, ok := errVal.(map[string]any); ok {
+			code, _ := errMap["code"].(string)
+			msg, _ := errMap["message"].(string)
+			if code == "" {
+				code = "learning_refused"
+			}
+			if msg == "" {
+				msg = code
+			}
+			return nil, fmt.Errorf("learning operation refused (%s): %s", code, msg)
+		}
+		return nil, fmt.Errorf("learning operation refused: %v", errVal)
+	}
 	if reply["schema"] != LearningSchema {
 		return nil, fmt.Errorf("peer does not support %s", LearningSchema)
 	}
 	return reply, nil
 }
+func (l *LearningClient) InvalidateCapabilities() {
+	l.mu.Lock()
+	l.cachedCaps = nil
+	l.cachedExpiry = time.Time{}
+	l.mu.Unlock()
+}
 func (l *LearningClient) Capabilities(ctx context.Context) (map[string]any, error) {
-	return learningReply(l.client.request(ctx, "learning", "capabilities", nil))
+	l.mu.Lock()
+	if l.cachedCaps != nil && time.Now().Before(l.cachedExpiry) {
+		cached := l.cachedCaps
+		l.mu.Unlock()
+		return cached, nil
+	}
+	l.mu.Unlock()
+
+	caps, err := learningReply(l.client.request(ctx, "learning", "capabilities", nil))
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.cachedCaps = caps
+	l.cachedExpiry = time.Now().Add(defaultCapabilitiesTTL)
+	l.mu.Unlock()
+	return caps, nil
 }
 func (l *LearningClient) Call(ctx context.Context, operation string, body map[string]any) (map[string]any, error) {
 	switch operation {
 	case "capabilities":
+		l.InvalidateCapabilities()
 		return l.Capabilities(ctx)
 	case "configure", "assign", "delivery", "outcome", "run", "status", "rollback":
 	default:
@@ -45,7 +91,12 @@ func (l *LearningClient) Call(ctx context.Context, operation string, body map[st
 	if !supported {
 		return nil, fmt.Errorf("peer does not support learning %s", operation)
 	}
-	return learningReply(l.client.request(ctx, "learning", operation, body))
+	reply, err := learningReply(l.client.request(ctx, "learning", operation, body))
+	if err != nil {
+		l.InvalidateCapabilities()
+		return nil, err
+	}
+	return reply, nil
 }
 func (l *LearningClient) Configure(ctx context.Context, mode string, options map[string]any) (map[string]any, error) {
 	body := copyLearning(options)

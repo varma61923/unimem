@@ -18,9 +18,10 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     status = sub.add_parser("status", help="Show the active edition and which features it unlocks.")
     status.add_argument("--json", action="store_true")
     activate = sub.add_parser("activate", help="Verify a license key and save it for this user.")
-    source = activate.add_mutually_exclusive_group(required=True)
-    source.add_argument("key", nargs="?", help="License key token.")
+    source = activate.add_mutually_exclusive_group(required=False)
+    source.add_argument("key", nargs="?", help="License key token (prefer --file, --stdin, or UNIMEM_LICENSE_KEY).")
     source.add_argument("--file", help="Read the license key from a file.")
+    source.add_argument("--stdin", action="store_true", help="Read the license key from stdin.")
     sub.add_parser("deactivate", help="Remove the saved license key; Community features keep working.")
     parser.set_defaults(func=run, operation="status", json=False)
 
@@ -46,13 +47,25 @@ def _print_status(as_json: bool) -> int:
 
 
 def _activate(args: argparse.Namespace) -> int:
+    import sys
     import tempfile
 
     if args.file:
         with open(args.file, encoding="utf-8") as handle:
             token = handle.read(65_537).strip()
+    elif getattr(args, "stdin", False):
+        token = sys.stdin.read(65_537).strip()
+    elif args.key:
+        print(
+            "[unimem] warning: passing a license key as a CLI argument exposes it to local process listings; "
+            "prefer --stdin, --file, or UNIMEM_LICENSE_KEY",
+            file=sys.stderr,
+        )
+        token = args.key.strip()
+    elif os.environ.get("UNIMEM_LICENSE_KEY", "").strip():
+        token = os.environ["UNIMEM_LICENSE_KEY"].strip()
     else:
-        token = (args.key or "").strip()
+        raise ValueError("provide a license key via --stdin, --file, or UNIMEM_LICENSE_KEY")
     key, _source = entitlements.authority_key()
     if key is None:
         raise PermissionError("this build has no pinned license authority; it cannot activate paid editions")

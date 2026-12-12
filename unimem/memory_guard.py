@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -531,8 +532,10 @@ def scan_injection(text: str, field: str = "") -> list[Finding]:
     if not text:
         return []
     findings: list[Finding] = []
+    seen_labels: set[str] = set()
     for label, pattern in _INJECTION_PHRASE_PATTERNS:
         for m in pattern.finditer(text):
+            seen_labels.add(label)
             findings.append(
                 Finding(
                     CATEGORY_INJECTION,
@@ -544,6 +547,24 @@ def scan_injection(text: str, field: str = "") -> list[Finding]:
                     _redact(text, m.start(), m.end()),
                 )
             )
+    normalized = _HIDDEN_CHARS_RE.sub("", unicodedata.normalize("NFKC", text))
+    if normalized != text:
+        for label, pattern in _INJECTION_PHRASE_PATTERNS:
+            if label in seen_labels:
+                continue
+            for m in pattern.finditer(normalized):
+                seen_labels.add(label)
+                findings.append(
+                    Finding(
+                        CATEGORY_INJECTION,
+                        CONFIDENCE_HIGH,
+                        label,
+                        field,
+                        m.start(),
+                        m.end(),
+                        _redact(normalized, m.start(), m.end()),
+                    )
+                )
     for m in _HIDDEN_CHARS_RE.finditer(text):
         findings.append(
             Finding(
@@ -589,14 +610,18 @@ def scan_fields(fields: dict) -> GuardReport:
     findings: list[Finding] = []
     if len(fields) > 100_000:
         raise ValueError("content safety scan exceeds 100000 metadata nodes")
-    pending = list(reversed(list(fields.items())))
+    pending: list[tuple[str, str | None, Any]] = [
+        (str(k), k if isinstance(k, str) else None, fields[k]) for k in reversed(fields)
+    ]
     seen: set[int] = set()
     visited = 0
     while pending:
-        name, value = pending.pop()
+        name, key_text, value = pending.pop()
         visited += 1
-        if visited > 100_000 or len(str(name)) > 4096:
+        if visited > 100_000 or len(name) > 4096:
             raise ValueError("content safety scan exceeds 100000 metadata nodes")
+        if key_text:
+            findings.extend(scan_text(key_text, field=f"{name}.<key>"))
         if isinstance(value, str) and value:
             findings.extend(scan_text(value, field=name))
         elif isinstance(value, (dict, list, tuple)) and id(value) not in seen:
@@ -604,7 +629,9 @@ def scan_fields(fields: dict) -> GuardReport:
             if visited + len(pending) + len(value) > 100_000:
                 raise ValueError("content safety scan exceeds 100000 metadata nodes")
             if isinstance(value, dict):
-                pending.extend((f"{name}.{key}", value[key]) for key in reversed(value))
+                pending.extend(
+                    (f"{name}.{key}", key if isinstance(key, str) else None, value[key]) for key in reversed(value)
+                )
             else:
-                pending.extend((f"{name}[{i}]", value[i]) for i in range(len(value) - 1, -1, -1))
+                pending.extend((f"{name}[{i}]", None, value[i]) for i in range(len(value) - 1, -1, -1))
     return GuardReport(findings=findings)

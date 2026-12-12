@@ -648,6 +648,26 @@ class TestGroupsAreMembershipOnly:
             still_there = await scim.get_group(session, org, group_id)
         assert still_there is not None
 
+    async def test_duplicate_group_rename_raises_409_conflict(self, session_factory, org):
+        async with session_scope(session_factory) as session:
+            await scim.create_group(session, org, {"displayName": "TargetName"}, actor="test")
+            other = await scim.create_group(session, org, {"displayName": "SourceName"}, actor="test")
+            other_id = other.id
+        async with session_scope(session_factory) as session:
+            with pytest.raises(scim.ScimError) as exc_info:
+                await scim.replace_group(session, org, other_id, {"displayName": "TargetName"}, actor="test")
+        assert exc_info.value.status == 409
+        async with session_scope(session_factory) as session:
+            with pytest.raises(scim.ScimError) as exc_info2:
+                await scim.patch_group(
+                    session,
+                    org,
+                    other_id,
+                    {"Operations": [{"op": "replace", "path": "displayName", "value": "TargetName"}]},
+                    actor="test",
+                )
+        assert exc_info2.value.status == 409
+
 
 class TestGroupsRoutesEndToEnd:
     async def test_post_then_get_then_patch_then_delete(self, session_factory, org):

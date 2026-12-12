@@ -10,9 +10,51 @@ use unimem_effect_core::Statement;
 #[serde(deny_unknown_fields)]
 struct Verification {
     receipt: Receipt,
-    image_id: String,
+    #[serde(default)]
+    image_id: Option<String>,
     expected_challenge: String,
     expected_statement: Statement,
+}
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .fold(0u8, |acc, (left, right)| acc | (left ^ right))
+            == 0
+}
+fn pinned_image_id() -> Result<Option<Digest>, String> {
+    #[cfg(feature = "prove")]
+    {
+        Ok(Some(Digest::from(
+            unimem_effect_methods::UNIMEM_EFFECT_GUEST_ID,
+        )))
+    }
+    #[cfg(not(feature = "prove"))]
+    {
+        match option_env!("UNIMEM_EFFECT_GUEST_ID") {
+            Some(hex_id) => Digest::from_hex(hex_id)
+                .map(Some)
+                .map_err(|_| "invalid build-time UNIMEM_EFFECT_GUEST_ID".to_string()),
+            None => Ok(None),
+        }
+    }
+}
+fn resolve_verification_image(
+    pinned: Option<Digest>,
+    supplied: Option<&str>,
+) -> Result<Digest, String> {
+    if let Some(expected) = pinned {
+        if let Some(raw) = supplied {
+            let parsed =
+                Digest::from_hex(raw).map_err(|_| "invalid guest image_id hex".to_string())?;
+            if !constant_time_eq(expected.as_bytes(), parsed.as_bytes()) {
+                return Err("receipt image_id does not match the pinned guest image_id".into());
+            }
+        }
+        return Ok(expected);
+    }
+    let raw = supplied.ok_or_else(|| "missing guest image_id".to_string())?;
+    Digest::from_hex(raw).map_err(|_| "invalid guest image_id hex".to_string())
 }
 fn verify_receipt(receipt: &Receipt, image: Digest) -> Result<Statement, String> {
     if matches!(&receipt.inner, InnerReceipt::Fake(_)) {
@@ -37,10 +79,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .ok_or("expected describe, prove or verify")?;
     if action == "describe" {
-        #[cfg(feature = "prove")]
-        let image = Some(Digest::from(unimem_effect_methods::UNIMEM_EFFECT_GUEST_ID).to_string());
-        #[cfg(not(feature = "prove"))]
-        let image: Option<String> = None;
+        let image = pinned_image_id()
+            .map_err(io::Error::other)?
+            .map(|digest| digest.to_string());
         println!(
             "{}",
             json!({"schema":"unimem.risc0-backend.v1", "sdk":"3.0.6", "image_id":image,
@@ -58,7 +99,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match action.as_str() {
         "verify" => {
             let request: Verification = serde_json::from_slice(&input)?;
-            let image = Digest::from_hex(&request.image_id)?;
+            let pinned = pinned_image_id().map_err(io::Error::other)?;
+            let image = resolve_verification_image(pinned, request.image_id.as_deref())
+                .map_err(io::Error::other)?;
             let statement = verify_receipt(&request.receipt, image).map_err(io::Error::other)?;
             if statement != request.expected_statement
                 || statement.challenge_hash != request.expected_challenge
@@ -69,7 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!(
                 "{}",
-                json!({"verified":true,"statement":statement,"image_id":request.image_id})
+                json!({"verified":true,"statement":statement,"image_id":image.to_string()})
             );
         }
         "prove" => {
@@ -117,5 +160,19 @@ mod tests {
         assert!(verify_receipt(&receipt, image)
             .unwrap_err()
             .contains("development"));
+    }
+
+    #[test]
+    fn pinned_image_id_rejects_mismatched_request_image_id() {
+        let pinned = Digest::from([1u32; 8]);
+        let matching = pinned.to_string();
+        let other = Digest::from([2u32; 8]).to_string();
+        assert_eq!(
+            resolve_verification_image(Some(pinned), Some(&matching)).unwrap(),
+            pinned
+        );
+        assert_eq!(resolve_verification_image(Some(pinned), None).unwrap(), pinned);
+        let err = resolve_verification_image(Some(pinned), Some(&other)).unwrap_err();
+        assert!(err.contains("pinned guest image_id"));
     }
 }

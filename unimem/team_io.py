@@ -59,8 +59,10 @@ def isolation(
     fp.text(space, "space", 128)
     if level is None:
         return {"space": space, **config(root).get(space, {"level": "none", "scopes": []})}
+    from unimem import entitlements
     from unimem import nextwave_store as store
 
+    entitlements.require("team-memory")
     store.operator()
     if level not in pure.LEVELS:
         raise ValueError("UniMem isolation must be none, snapshot, serializable or sequenced")
@@ -150,6 +152,9 @@ def lease(
     lease_id: str = "",
     fencing_token: int | None = None,
 ) -> dict[str, Any]:
+    from unimem import entitlements
+
+    entitlements.require("team-memory")
     fp.text(work_item, "work item", 128)
     fp.count(seconds, 1, 3600, "lease seconds")
     if type(release) is not bool:
@@ -240,7 +245,9 @@ def _visible(
 def fetch(
     root: str, *, identities: Sequence[str], space: str = "default", context: Sequence[str] = ()
 ) -> dict[str, Any]:
-    from unimem import fact_store, hierarchical
+    from unimem import entitlements, fact_store, hierarchical
+
+    entitlements.require("team-memory")
 
     if not isinstance(identities, (list, tuple)):
         raise ValueError("UniMem team identities must be a list of fact IDs")

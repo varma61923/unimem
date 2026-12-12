@@ -9,6 +9,7 @@ spec:
   selector:
     matchLabels:
       app: unimem-hub
+      component: server
   strategy:
     rollingUpdate:
       maxSurge: 1
@@ -17,8 +18,19 @@ spec:
     metadata:
       labels:
         app: unimem-hub
+        component: server
     spec:
       automountServiceAccountToken: false
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: unimem-hub
+                    component: server
+                topologyKey: kubernetes.io/hostname
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -76,4 +88,5 @@ spec:
       terminationGracePeriodSeconds: 35  # > HUB_GRACEFUL_SHUTDOWN_SECONDS (30s default)
       volumes:
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 128Mi

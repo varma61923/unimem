@@ -14,7 +14,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, cast, delete, func, or_, select, text
+from sqlalchemy import ARRAY, any_, bindparam, delete, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
@@ -190,11 +190,28 @@ class PostgresJournal:
         )
         if any(row.scope != record.scope for row in incoming):
             raise ValueError("forward record relationships cannot cross scopes")
-        for identities in record.relations.values():
-            for identity in identities:
-                source = await session.get(MemoryRecordProjection, (self.org_id, identity))
-                if source is not None and source.scope != record.scope:
-                    raise ValueError("record relationships cannot cross scopes")
+        rel_ids = sorted({identity for identities in record.relations.values() for identity in identities if identity})
+        if rel_ids:
+            rel_rows = (
+                await session.execute(
+                    select(MemoryRecordProjection.id, MemoryRecordProjection.scope).where(
+                        MemoryRecordProjection.org_id == self.org_id,
+                        MemoryRecordProjection.id
+                        == any_(bindparam(None, rel_ids, type_=ARRAY(MemoryRecordProjection.id.type))),
+                    )
+                )
+            ).all()
+            if any(scope != record.scope for _rel_id, scope in rel_rows):
+                raise ValueError("record relationships cannot cross scopes")
+        raw_forget_after = record.payload.get("forget_after")
+        forget_at = None
+        if raw_forget_after:
+            ts = str(raw_forget_after).strip()
+            if ts.endswith("Z"):
+                ts = ts[:-1] + "+00:00"
+            forget_at = datetime.fromisoformat(ts)
+            if forget_at.tzinfo is None:
+                forget_at = forget_at.replace(tzinfo=timezone.utc)
         await delegation.stamp_record(session, self.org_id, record)
         session.add(
             MemoryRecordEvent(org_id=self.org_id, id=record.id, version=record.version, record=record.to_dict())
@@ -207,6 +224,7 @@ class PostgresJournal:
             change_seq=change_seq,
             record=record.to_dict(),
             scope=record.scope,
+            forget_at=forget_at,
         )
         await session.execute(
             statement.on_conflict_do_update(
@@ -216,6 +234,7 @@ class PostgresJournal:
                     "change_seq": change_seq,
                     "record": record.to_dict(),
                     "scope": record.scope,
+                    "forget_at": forget_at,
                 },
             )
         )
@@ -419,37 +438,37 @@ class PostgresJournal:
             policy = await policies.active(session, self.org_id)
         cap_mode = capabilities.CURRENT.get() is not None or delegation.enrolled() or policy is not None
         allowed_ids = None
+        if cap_mode:
+            async with session_scope(self.factory, org_id=self.org_id) as session:
+                allowed_ids = await self._cap_allowed_ids(session, context, reference, kinds)
+                if not allowed_ids:
+                    return []
         if vector is None and query.strip() and self.projection_factory is not None:
             try:
                 async with self.projection_factory.acquire(self.org_id) as projection:
                     if projection.org_id != self.org_id:
                         raise ValueError("projection owner cannot override authenticated organization")
                     await projection.drain(limit=128)
-                    if not cap_mode:
+                    if cap_mode:
+                        projection_cursor, projected_hits = await projection.candidates(
+                            query, top_k=max(100, limit * 5), allowed_ids=allowed_ids
+                        )
+                    else:
                         projection_cursor, projected_hits = await projection.candidates(
                             query, top_k=max(100, limit * 5)
                         )
             except Exception as exc:  # noqa: BLE001 - optional dense failure preserves lexical retrieval
                 logging.getLogger(__name__).debug("Hosted dense fallback: %s", type(exc).__name__)
+        vec_hits = None
+        if projected_hits is None and vector is not None and self.vector_index is not None:
+            if allowed_ids is not None:
+                vec_hits = await self.vector_index.search(vector, top_k=max(100, limit * 5), allowed_ids=allowed_ids)
+            else:
+                vec_hits = await self.vector_index.search(vector, top_k=max(100, limit * 5))
+
         async with session_scope(self.factory, org_id=self.org_id) as session:
-            if self.projection_factory is not None or cap_mode:
-                # Keep candidate hydration and recursive proof checks on one
-                # tenant revision while writes and erasures use the same fence.
-                await self._lock_owner(session)
             from sqlalchemy import func
 
-            if cap_mode:
-                allowed_ids = await self._cap_allowed_ids(session, context, reference, kinds)
-                if not allowed_ids:
-                    return []
-                if vector is None and query.strip() and self.projection_factory is not None:
-                    try:
-                        async with self.projection_factory.acquire(self.org_id) as projection:
-                            projection_cursor, projected_hits = await projection.candidates(
-                                query, top_k=max(100, limit * 5), allowed_ids=allowed_ids
-                            )
-                    except Exception as exc:  # noqa: BLE001 - optional dense errors preserve admitted sparse reads
-                        logging.getLogger(__name__).debug("Hosted scoped dense fallback: %s", type(exc).__name__)
             statement = select(MemoryRecordProjection).where(
                 MemoryRecordProjection.org_id == self.org_id,
                 delegation.record_predicate(),
@@ -471,13 +490,8 @@ class PostgresJournal:
             found = {row.id: MemoryRecord(**row.record) for row in rows}
             sparse_order = list(found)
             dense_order = []
-            if projected_hits is not None or vector is not None and self.vector_index is not None:
-                if projected_hits is not None:
-                    hits = projected_hits
-                elif allowed_ids is not None:
-                    hits = await self.vector_index.search(vector, top_k=max(100, limit * 5), allowed_ids=allowed_ids)
-                else:
-                    hits = await self.vector_index.search(vector, top_k=max(100, limit * 5))
+            if projected_hits is not None or vec_hits is not None:
+                hits = projected_hits if projected_hits is not None else (vec_hits or [])
                 hit_ids = list(dict.fromkeys(hit.key for hit in hits))
                 dense_records: dict[str, MemoryRecord] = {}
                 for start in range(0, len(hit_ids), _VECTOR_CANDIDATE_BATCH):
@@ -759,13 +773,7 @@ class PostgresJournal:
 
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("expiration batch must be in 1..100")
-        expires_at = cast(
-            func.nullif(MemoryRecordProjection.record["payload"]["forget_after"].astext, ""),
-            DateTime(timezone=True),
-        )
         async with session_scope(self.factory, org_id=self.org_id) as session:
-            # Match record_visibility.moment(): naive ISO timestamps mean UTC.
-            await session.execute(text("SET LOCAL TIME ZONE 'UTC'"))
             rows = (
                 await session.execute(
                     select(
@@ -775,9 +783,10 @@ class PostgresJournal:
                     )
                     .where(
                         MemoryRecordProjection.org_id == self.org_id,
-                        expires_at <= datetime.now(timezone.utc),
+                        MemoryRecordProjection.forget_at.is_not(None),
+                        MemoryRecordProjection.forget_at <= datetime.now(timezone.utc),
                     )
-                    .order_by(expires_at, MemoryRecordProjection.id)
+                    .order_by(MemoryRecordProjection.forget_at, MemoryRecordProjection.id)
                     .limit(limit)
                 )
             ).all()
@@ -798,6 +807,84 @@ class PostgresJournal:
                 if str(exc) != "expiration record version changed":
                     raise
         return results
+
+    async def _closure_from_sql(self, session, identity: str) -> tuple[set[str], dict[str, int], dict[str, dict]]:
+        visited: set[str] = set()
+        frontier: list[str] = [identity]
+        versions: dict[str, int] = {}
+        source_episode_records: dict[str, dict] = {}
+        while frontier:
+            wave: list[str] = []
+            for item in frontier:
+                if item not in visited:
+                    visited.add(item)
+                    wave.append(item)
+            frontier = []
+            if not wave:
+                break
+            for start in range(0, len(wave), 500):
+                chunk = wave[start : start + 500]
+                own_rows = (
+                    (
+                        await session.execute(
+                            select(MemoryRecordEvent).where(
+                                MemoryRecordEvent.org_id == self.org_id,
+                                MemoryRecordEvent.id
+                                == any_(bindparam(None, chunk, type_=ARRAY(MemoryRecordEvent.id.type))),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                upstream_candidates: dict[str, set[str]] = {}
+                for row in own_rows:
+                    versions[row.id] = max(versions.get(row.id, 0), row.version)
+                    rec = row.record
+                    scope_key = json.dumps(rec["scope"], sort_keys=True)
+                    for src in rec.get("payload", {}).get("source_message_ids", []):
+                        if isinstance(src, str) and src not in visited:
+                            upstream_candidates.setdefault(scope_key, set()).add(src)
+                all_upstream = sorted({s for ids in upstream_candidates.values() for s in ids})
+                if all_upstream:
+                    ep_rows = (
+                        (
+                            await session.execute(
+                                select(MemoryRecordEvent).where(
+                                    MemoryRecordEvent.org_id == self.org_id,
+                                    MemoryRecordEvent.id
+                                    == any_(bindparam(None, all_upstream, type_=ARRAY(MemoryRecordEvent.id.type))),
+                                    MemoryRecordEvent.record["kind"].astext == "episode",
+                                )
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    for ep in ep_rows:
+                        ep_scope = json.dumps(ep.record["scope"], sort_keys=True)
+                        if ep.id in upstream_candidates.get(ep_scope, ()):
+                            source_episode_records[ep.id] = ep.record
+                            if ep.id not in visited:
+                                frontier.append(ep.id)
+                dep_stmt = text(
+                    "SELECT DISTINCT id FROM memory_record_events "
+                    "WHERE org_id = :org_id AND ("
+                    "EXISTS (SELECT 1 FROM jsonb_each(record->'relations') AS rel WHERE rel.value ?| :ids) "
+                    "OR EXISTS (SELECT 1 FROM jsonb_array_elements("
+                    "CASE WHEN jsonb_typeof(record->'payload'->'evidence') = 'array' "
+                    "THEN record->'payload'->'evidence' ELSE '[]'::jsonb END"
+                    ") AS ev WHERE ev->>'source_id' = ANY(:ids))"
+                    ")"
+                ).bindparams(
+                    bindparam("org_id", self.org_id),
+                    bindparam("ids", chunk, type_=ARRAY(MemoryRecordEvent.id.type)),
+                )
+                dep_rows = (await session.execute(dep_stmt)).scalars().all()
+                for dep_id in dep_rows:
+                    if dep_id not in visited:
+                        frontier.append(dep_id)
+        return visited, versions, source_episode_records
 
     async def forget(
         self,
@@ -851,40 +938,36 @@ class PostgresJournal:
                     and digest(current.record) != _expected_digest
                 ):
                     raise ValueError("expiration record version changed")
-            rows = (
-                (await session.execute(select(MemoryRecordEvent).where(MemoryRecordEvent.org_id == self.org_id)))
-                .scalars()
-                .all()
-            )
-            # Historical revisions, cited episodes and typed evidence receipts
-            # all contribute edges; long chains must not rescan the tenant on
-            # every step while holding its writer fence.
-            deleted, source_episodes = _erasure_closure(rows, identity)
+            deleted, versions, source_episode_records = await self._closure_from_sql(session, identity)
             if capabilities.CURRENT.get() is not None:
                 # Naming a hidden episode as evidence must not grant permission
                 # to erase that upstream source. Descendant invalidation remains
                 # part of the authorized privacy cascade.
-                for row in rows:
-                    if row.id in source_episodes:
-                        capability_io.assert_forget(
-                            delegation.ROOT.get(),
-                            capability_io.runtime_descriptor(MemoryRecord(**row.record)),
-                            namespace="records",
+                for record_dict in source_episode_records.values():
+                    capability_io.assert_forget(
+                        delegation.ROOT.get(),
+                        capability_io.runtime_descriptor(MemoryRecord(**record_dict)),
+                        namespace="records",
+                    )
+            sorted_deleted = sorted(deleted)
+            for start in range(0, len(sorted_deleted), 1000):
+                chunk = sorted_deleted[start : start + 1000]
+                if self.vector_index is not None:
+                    await session.execute(
+                        insert(MemoryVectorErasure)
+                        .values([{"org_id": self.org_id, "record_id": value} for value in chunk])
+                        .on_conflict_do_nothing()
+                    )
+                await redact_changes(session, self.org_id, set(chunk))
+                for removed in chunk:
+                    await append_change(session, self.org_id, None, record_id=removed, version=versions.get(removed, 1))
+                for model in (MemoryRecordProjection, MemoryRecordEvent):
+                    await session.execute(
+                        delete(model).where(
+                            model.org_id == self.org_id,
+                            model.id == any_(bindparam(None, chunk, type_=ARRAY(model.id.type))),
                         )
-            if self.vector_index is not None:
-                await session.execute(
-                    insert(MemoryVectorErasure)
-                    .values([{"org_id": self.org_id, "record_id": value} for value in sorted(deleted)])
-                    .on_conflict_do_nothing()
-                )
-            await redact_changes(session, self.org_id, deleted)
-            versions: dict[str, int] = {}
-            for row in rows:
-                versions[row.id] = max(versions.get(row.id, 0), row.version)
-            for removed in sorted(deleted):
-                await append_change(session, self.org_id, None, record_id=removed, version=versions.get(removed, 1))
-            for model in (MemoryRecordProjection, MemoryRecordEvent):
-                await session.execute(delete(model).where(model.org_id == self.org_id, model.id.in_(deleted)))
+                    )
             safe_reason = memory_guard.sanitize_metadata({"reason": reason}, pii=True)[0]["reason"]
             result = {"deleted": sorted(deleted), "reason": safe_reason, "at": now()}
             await audit.record(

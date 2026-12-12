@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import re
+import secrets
 import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -50,6 +51,40 @@ SESSION_COOKIE = "unimem_console"
 
 SESSION_TTL_SECONDS = 8 * 60 * 60
 DEFAULT_IDLE_TIMEOUT_SECONDS = 900  # 15 min inactivity limit (HIPAA §164.312(a)(2)(iii))
+_CSRF_TTL_SECONDS = 3600
+
+
+def csrf_token(secret: str, sid: str, action: str, *, issued_at: int | None = None) -> str:
+    """Expiring session-bound HMAC token for console HTML forms."""
+    ts = int(time.time()) if issued_at is None else int(issued_at)
+    payload = f"console-csrf\0{ts}\0{sid}\0{action}".encode("utf-8")
+    sig = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    return f"{ts}.{sig}"
+
+
+def csrf_ok(
+    secret: str,
+    sid: str,
+    action: str,
+    presented: str,
+    *,
+    max_age: int = _CSRF_TTL_SECONDS,
+) -> bool:
+    """Verify an expiring session-bound console CSRF token."""
+    if not secret or not sid or not presented or "." not in presented:
+        return False
+    ts_str, _, sig = presented.partition(".")
+    try:
+        ts = int(ts_str)
+    except ValueError:
+        return False
+    now = int(time.time())
+    if ts > now + 60 or now - ts > max_age:
+        return False
+    payload = f"console-csrf\0{ts}\0{sid}\0{action}".encode("utf-8")
+    expected = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected.encode("ascii"), sig.encode("utf-8", "replace"))
+
 
 MAX_KEY_EXPIRY_DAYS = auth.MAX_KEY_EXPIRY_DAYS
 
@@ -78,6 +113,7 @@ def issue_session(
     *,
     last_active: int | None = None,
     expires_at: int | None = None,
+    session_id: str | None = None,
 ) -> str:
     """A signed, self-contained session token.
 
@@ -88,7 +124,8 @@ def issue_session(
     now = int(time.time())
     exp = int(expires_at) if expires_at is not None else now + SESSION_TTL_SECONDS
     act = now if last_active is None else int(last_active)
-    claims: dict[str, str | int] = {"org": org_id, "key": key_prefix, "exp": exp, "act": act}
+    sid = session_id or secrets.token_hex(16)
+    claims: dict[str, str | int] = {"org": org_id, "key": key_prefix, "exp": exp, "act": act, "sid": sid}
     if key_id:
         claims["kid"] = key_id
     payload = json.dumps(claims, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -274,6 +311,27 @@ def _document(
     )
 
 
+_POST_FORM_RE = re.compile(
+    r'(<form\b[^>]*\bmethod=["\']?post["\']?[^>]*\baction=["\']([^"\']+)["\'][^>]*>)',
+    re.IGNORECASE,
+)
+
+
+def _inject_console_csrf(html: str) -> str:
+    view = _VIEW.get()
+    secret = str(view.get("csrf_secret") or "")
+    sid = str(view.get("sid") or "")
+    if not secret or not sid:
+        return html
+
+    def _add_field(match: re.Match[str]) -> str:
+        tag, action = match.group(1), match.group(2)
+        token = csrf_token(secret, sid, action)
+        return f'{tag}<input type="hidden" name="csrf" value="{h(token)}">'
+
+    return _POST_FORM_RE.sub(_add_field, html)
+
+
 def _page(
     title: str,
     body: str,
@@ -285,7 +343,7 @@ def _page(
         return _document(title, f'<main id="main" class="auth">{body}</main>', _FORM_GUARD_SCRIPT)
     badge = live_badge(auto_refresh_seconds)
     refresh_script = auto_refresh_script(auto_refresh_seconds) if auto_refresh_seconds else ""
-    shell = (
+    shell = _inject_console_csrf(
         '<a class="skip" href="#main">Skip to content</a>'
         f'<div class="shell">{_sidebar(title)}<div class="col">{_topbar(title, badge)}'
         f'<main id="main" tabindex="-1">{body}</main></div></div>'
@@ -2176,6 +2234,8 @@ def add_console_routes(
                 "plan": row[3],
                 "key_prefix": prefix,
                 "is_admin": scopes.satisfies(row[1], scopes.SCOPE_ADMIN),
+                "sid": str(claims.get("sid") or ""),
+                "csrf_secret": _secret(),
             }
         )
         _pending_refresh.set(claims)
@@ -2235,17 +2295,6 @@ def add_console_routes(
         return response
 
     async def signout(request: Request) -> Response:
-        if request.method != "POST":
-            if await _claims(request) is None:
-                return _redirect_to_signin()
-            return _page(
-                "Sign out",
-                (
-                    "<h1>Sign out?</h1>"
-                    f'<form method="post" action="{CONSOLE_PATH}/signout">'
-                    '<button type="submit" class="btn">Sign out</button></form>'
-                ),
-            )
         response = RedirectResponse(f"{CONSOLE_PATH}/signin", status_code=303)
         response.delete_cookie(SESSION_COOKIE, path=CONSOLE_PATH)
         return response
@@ -3440,6 +3489,7 @@ def add_console_routes(
                             str(claims.get("kid") or ""),
                             last_active=now_ts,
                             expires_at=int(claims["exp"]),
+                            session_id=str(claims.get("sid") or ""),
                         )
                         response.set_cookie(
                             SESSION_COOKIE,
@@ -3456,82 +3506,155 @@ def add_console_routes(
 
         return wrapped
 
+    def _require_csrf(endpoint):
+        async def checked(request: Request) -> Response:
+            claims = await _claims(request)
+            if claims is not None:
+                sid = str(claims.get("sid") or "")
+                presented = request.headers.get("x-csrf-token")
+                if not presented:
+                    form = await request.form()
+                    presented = str(form.get("csrf") or "")
+                if not csrf_ok(_secret(), sid, request.url.path, presented):
+                    return Response("invalid or missing request token", status_code=403)
+            return await endpoint(request)
+
+        return checked
+
     app.add_route(f"{CONSOLE_PATH}/signin", _refresh(signin_page), methods=["GET"])
     app.add_route(f"{CONSOLE_PATH}/signin", refuse_cross_origin(_refresh(signin)), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/signout", refuse_cross_origin(_refresh(signout)), methods=["GET", "POST"])
+    app.add_route(f"{CONSOLE_PATH}/signout", refuse_cross_origin(_refresh(_require_csrf(signout))), methods=["POST"])
     app.add_route(CONSOLE_PATH, _refresh(overview), methods=["GET"])
     app.add_route(f"{CONSOLE_PATH}/learning", _refresh(learning_page), methods=["GET"])
     for operation in ("configure", "run", "rollback"):
         app.add_route(
-            f"{CONSOLE_PATH}/learning/{operation}", refuse_cross_origin(_refresh(learning_change)), methods=["POST"]
+            f"{CONSOLE_PATH}/learning/{operation}",
+            refuse_cross_origin(_refresh(_require_csrf(learning_change))),
+            methods=["POST"],
         )
     app.add_route(f"{CONSOLE_PATH}/proof", _refresh(proof), methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/proof/share", refuse_cross_origin(_refresh(proof_share)), methods=["POST"])
     app.add_route(
-        f"{CONSOLE_PATH}/proof/share/revoke", refuse_cross_origin(_refresh(proof_share_revoke)), methods=["POST"]
+        f"{CONSOLE_PATH}/proof/share",
+        refuse_cross_origin(_refresh(_require_csrf(proof_share))),
+        methods=["POST"],
+    )
+    app.add_route(
+        f"{CONSOLE_PATH}/proof/share/revoke",
+        refuse_cross_origin(_refresh(_require_csrf(proof_share_revoke))),
+        methods=["POST"],
     )
     app.add_route(f"{CONSOLE_PATH}/proof/shared/{{token}}", _refresh(proof_shared), methods=["GET"])
     app.add_route(f"{CONSOLE_PATH}/proof/assignments.csv", _refresh(assignments_csv), methods=["GET"])
     app.add_route(
-        f"{CONSOLE_PATH}/proof/experiment/start", refuse_cross_origin(_refresh(experiment_start)), methods=["POST"]
+        f"{CONSOLE_PATH}/proof/experiment/start",
+        refuse_cross_origin(_refresh(_require_csrf(experiment_start))),
+        methods=["POST"],
     )
     app.add_route(
-        f"{CONSOLE_PATH}/proof/experiment/stop", refuse_cross_origin(_refresh(experiment_stop)), methods=["POST"]
+        f"{CONSOLE_PATH}/proof/experiment/stop",
+        refuse_cross_origin(_refresh(_require_csrf(experiment_stop))),
+        methods=["POST"],
     )
-    app.add_route(f"{CONSOLE_PATH}/billing/checkout", refuse_cross_origin(_refresh(billing_checkout)), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/billing/portal", refuse_cross_origin(_refresh(billing_portal)), methods=["POST"])
+    app.add_route(
+        f"{CONSOLE_PATH}/billing/checkout",
+        refuse_cross_origin(_refresh(_require_csrf(billing_checkout))),
+        methods=["POST"],
+    )
+    app.add_route(
+        f"{CONSOLE_PATH}/billing/portal",
+        refuse_cross_origin(_refresh(_require_csrf(billing_portal))),
+        methods=["POST"],
+    )
     app.add_route(f"{CONSOLE_PATH}/memory", _refresh(memory), methods=["GET"])
     app.add_route(f"{CONSOLE_PATH}/kb", _refresh(knowledge_base), methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/kb/submit", refuse_cross_origin(_refresh(kb_submit)), methods=["POST"])
-    app.add_route(f"{CONSOLE_PATH}/kb/vote", refuse_cross_origin(_refresh(kb_vote)), methods=["POST"])
     app.add_route(
-        f"{CONSOLE_PATH}/kb/auto-contribute", refuse_cross_origin(_refresh(kb_auto_contribute)), methods=["POST"]
+        f"{CONSOLE_PATH}/kb/submit",
+        refuse_cross_origin(_refresh(_require_csrf(kb_submit))),
+        methods=["POST"],
+    )
+    app.add_route(f"{CONSOLE_PATH}/kb/vote", refuse_cross_origin(_refresh(_require_csrf(kb_vote))), methods=["POST"])
+    app.add_route(
+        f"{CONSOLE_PATH}/kb/auto-contribute",
+        refuse_cross_origin(_refresh(_require_csrf(kb_auto_contribute))),
+        methods=["POST"],
     )
     app.add_route(f"{CONSOLE_PATH}/users", _refresh(users_page), methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/users/create", refuse_cross_origin(_refresh(users_create)), methods=["POST"])
     app.add_route(
-        f"{CONSOLE_PATH}/users/{{user_id}}/role", refuse_cross_origin(_refresh(users_set_role)), methods=["POST"]
+        f"{CONSOLE_PATH}/users/create",
+        refuse_cross_origin(_refresh(_require_csrf(users_create))),
+        methods=["POST"],
     )
     app.add_route(
-        f"{CONSOLE_PATH}/users/{{user_id}}/disable", refuse_cross_origin(_refresh(users_disable)), methods=["POST"]
+        f"{CONSOLE_PATH}/users/{{user_id}}/role",
+        refuse_cross_origin(_refresh(_require_csrf(users_set_role))),
+        methods=["POST"],
     )
     app.add_route(
-        f"{CONSOLE_PATH}/users/{{user_id}}/enable", refuse_cross_origin(_refresh(users_enable)), methods=["POST"]
+        f"{CONSOLE_PATH}/users/{{user_id}}/disable",
+        refuse_cross_origin(_refresh(_require_csrf(users_disable))),
+        methods=["POST"],
+    )
+    app.add_route(
+        f"{CONSOLE_PATH}/users/{{user_id}}/enable",
+        refuse_cross_origin(_refresh(_require_csrf(users_enable))),
+        methods=["POST"],
     )
     app.add_route(f"{CONSOLE_PATH}/keys", _refresh(keys_page), methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/keys/issue", refuse_cross_origin(_refresh(keys_issue)), methods=["POST"])
     app.add_route(
-        f"{CONSOLE_PATH}/keys/{{key_id}}/rotate", refuse_cross_origin(_refresh(keys_rotate)), methods=["POST"]
+        f"{CONSOLE_PATH}/keys/issue",
+        refuse_cross_origin(_refresh(_require_csrf(keys_issue))),
+        methods=["POST"],
     )
     app.add_route(
-        f"{CONSOLE_PATH}/keys/{{key_id}}/revoke", refuse_cross_origin(_refresh(keys_revoke)), methods=["POST"]
+        f"{CONSOLE_PATH}/keys/{{key_id}}/rotate",
+        refuse_cross_origin(_refresh(_require_csrf(keys_rotate))),
+        methods=["POST"],
+    )
+    app.add_route(
+        f"{CONSOLE_PATH}/keys/{{key_id}}/revoke",
+        refuse_cross_origin(_refresh(_require_csrf(keys_revoke))),
+        methods=["POST"],
     )
     app.add_route(f"{CONSOLE_PATH}/alerts", _refresh(alerts_page), methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/alerts/create", refuse_cross_origin(_refresh(alerts_create)), methods=["POST"])
     app.add_route(
-        f"{CONSOLE_PATH}/alerts/{{rule_id}}/delete", refuse_cross_origin(_refresh(alerts_delete)), methods=["POST"]
+        f"{CONSOLE_PATH}/alerts/create",
+        refuse_cross_origin(_refresh(_require_csrf(alerts_create))),
+        methods=["POST"],
+    )
+    app.add_route(
+        f"{CONSOLE_PATH}/alerts/{{rule_id}}/delete",
+        refuse_cross_origin(_refresh(_require_csrf(alerts_delete))),
+        methods=["POST"],
     )
     app.add_route(
         f"{CONSOLE_PATH}/alerts/generate-report",
-        refuse_cross_origin(_refresh(alerts_generate_report)),
+        refuse_cross_origin(_refresh(_require_csrf(alerts_generate_report))),
         methods=["POST"],
     )
     app.add_route(f"{CONSOLE_PATH}/webhooks", _refresh(webhooks_page), methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/webhooks/create", refuse_cross_origin(_refresh(webhooks_create)), methods=["POST"])
+    app.add_route(
+        f"{CONSOLE_PATH}/webhooks/create",
+        refuse_cross_origin(_refresh(_require_csrf(webhooks_create))),
+        methods=["POST"],
+    )
     app.add_route(
         f"{CONSOLE_PATH}/webhooks/{{endpoint_id}}/rotate",
-        refuse_cross_origin(_refresh(webhooks_rotate)),
+        refuse_cross_origin(_refresh(_require_csrf(webhooks_rotate))),
         methods=["POST"],
     )
     app.add_route(
         f"{CONSOLE_PATH}/webhooks/{{endpoint_id}}/disable",
-        refuse_cross_origin(_refresh(webhooks_disable)),
+        refuse_cross_origin(_refresh(_require_csrf(webhooks_disable))),
         methods=["POST"],
     )
     app.add_route(f"{CONSOLE_PATH}/audit", _refresh(audit_page), methods=["GET"])
     app.add_route(f"{CONSOLE_PATH}/incidents", _refresh(incidents_page), methods=["GET"])
-    app.add_route(f"{CONSOLE_PATH}/incidents/freeze", refuse_cross_origin(_refresh(incidents_freeze)), methods=["POST"])
+    app.add_route(
+        f"{CONSOLE_PATH}/incidents/freeze",
+        refuse_cross_origin(_refresh(_require_csrf(incidents_freeze))),
+        methods=["POST"],
+    )
     app.add_route(f"{CONSOLE_PATH}/incidents/{{incident_id}}/pack", _refresh(incidents_download), methods=["GET"])
 
 
-__all__ = ["CONSOLE_PATH", "add_console_routes", "issue_session", "read_session"]
+__all__ = ["CONSOLE_PATH", "add_console_routes", "csrf_ok", "csrf_token", "issue_session", "read_session"]

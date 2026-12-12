@@ -300,6 +300,9 @@ def labels(root: str, identity: str) -> dict[str, Any]:
 
 
 def explain(root: str, identity: str) -> dict[str, Any]:
+    from unimem import entitlements
+
+    entitlements.require("lineage-audit")
     return {
         "id": identity,
         **labels(root, identity),

@@ -922,13 +922,19 @@ def search(
                     for key in snapshot.confidence_order
                     if filters.allows(snapshot.records[key], moment)
                 )
+            from unimem import memory_authority
+
+            admitted = memory_authority.fact_read_checker(root, include_forgotten=include_forgotten)
             resolver = EvidenceResolver(root, view, as_of=as_of)
             result: list[tuple[AtomicFact, float]] = []
             for key, score in ranked:
                 record = snapshot.records[key]
                 if record.bound and not resolver.assess(key).eligible:
                     continue
-                result.append((view[key], score))
+                fact = view[key]
+                if not admitted(fact):
+                    continue
+                result.append((fact, score))
                 if len(result) == limit:
                     break
             view.ensure_current()
