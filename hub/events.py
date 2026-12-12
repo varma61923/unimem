@@ -669,13 +669,13 @@ async def deliver_pending_decoupled(
 
     async with operator_session_scope(session_factory) as session:
         outcome_map = dict(outcomes)
-        rows = (
+        updated_deliveries = (
             await session.execute(select(WebhookDelivery).where(WebhookDelivery.id.in_(list(outcome_map))))
         ).scalars()
-        for delivery in rows:
-            patch = outcome_map.get(delivery.id, {})
+        for delivery_row in updated_deliveries:
+            patch = outcome_map.get(delivery_row.id, {})
             for key, val in patch.items():
-                setattr(delivery, key, val)
+                setattr(delivery_row, key, val)
 
     return DeliveryResult(**counts)
 
