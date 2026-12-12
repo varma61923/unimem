@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 
 from unimem.configuration import getenv as _configuration_getenv
@@ -67,6 +68,63 @@ class _Lock:
         self.release()
 
 
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        process = kernel32.OpenProcess(0x1000, False, pid)
+        if not process:
+            # Error 5 (ERROR_ACCESS_DENIED) means process exists under another token.
+            return ctypes.GetLastError() == 5  # type: ignore[attr-defined]
+        try:
+            exit_code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(process, ctypes.byref(exit_code)):
+                return int(exit_code.value) == 259  # STILL_ACTIVE
+            return True
+        finally:
+            kernel32.CloseHandle(process)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _clear_stale_excl_lock(path: str) -> bool:
+    no_follow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, os.O_RDONLY | no_follow)
+    except OSError:
+        return False
+    try:
+        raw = os.read(fd, 64).decode("utf-8", errors="replace").strip()
+    except OSError:
+        return False
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    try:
+        pid = int(raw) if raw else -1
+    except ValueError:
+        pid = -1
+    if _pid_alive(pid):
+        return False
+    try:
+        os.unlink(path)
+        return True
+    except OSError:
+        return False
+
+
 def acquire_lock(root: str) -> _Lock | None:
     """Non-blocking acquire; returns None when another pass holds the lock."""
     path = lock_path(root)
@@ -88,10 +146,16 @@ def acquire_lock(root: str) -> _Lock | None:
                 pass
             return None
         return _Lock(path, fh=fh)
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        fd = os.open(path, flags, 0o600)
     except FileExistsError:
-        return None
+        if not _clear_stale_excl_lock(path):
+            return None
+        try:
+            fd = os.open(path, flags, 0o600)
+        except OSError:
+            return None
     except OSError:
         return None
     try:
@@ -171,15 +235,30 @@ def _load_daemon_state(root: str) -> dict:
 
 
 def _save_daemon_state(root: str, state: dict) -> None:
+    target = state_path(root)
+    tmp_path: str | None = None
     try:
-        os.makedirs(os.path.dirname(state_path(root)), exist_ok=True)
-        tmp = state_path(root) + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        parent = os.path.dirname(target)
+        os.makedirs(parent, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=parent,
+            prefix=".daemon_state.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = fh.name
             json.dump(state, fh, indent=2, sort_keys=True)
             fh.write("\n")
-        os.replace(tmp, state_path(root))
+        os.replace(tmp_path, target)
     except OSError:
-        pass
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def _invoke_hooks(root: str) -> dict:
@@ -249,9 +328,6 @@ def run_once(root: str, triggers=None) -> dict:
         trigger_list = triggers
     else:
         trigger_list = [triggers]
-    state = _load_daemon_state(root)
-    if not any(should_run(t, state) for t in trigger_list):
-        return {"ok": True, "ran": False, "skipped": True, "reason": "no trigger fired", "root": root}
     lock = acquire_lock(root)
     if lock is None:
         return {
@@ -262,13 +338,20 @@ def run_once(root: str, triggers=None) -> dict:
             "root": root,
         }
     try:
+        state = _load_daemon_state(root)
+        if not any(should_run(t, state) for t in trigger_list):
+            return {"ok": True, "ran": False, "skipped": True, "reason": "no trigger fired", "root": root}
         mpath = marker_path(root)
         recovered = False
         try:
-            if os.path.exists(mpath):
+            if os.path.lexists(mpath):
                 recovered = True
             os.makedirs(os.path.dirname(mpath), exist_ok=True)
-            with open(mpath, "w", encoding="utf-8", newline="\n") as fh:
+            if os.path.islink(mpath):
+                os.unlink(mpath)
+            no_follow = getattr(os, "O_NOFOLLOW", 0)
+            mfd = os.open(mpath, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | no_follow, 0o600)
+            with os.fdopen(mfd, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump({"pid": os.getpid(), "started": time.time()}, fh)
         except OSError:
             pass

@@ -84,6 +84,8 @@ def init(root: str) -> dict:
             fh.write(GITIGNORE)
     hook = install_hook(root)
     commit = memory_git.commit_all(root, "unimem: version memory")
+    if not commit.get("ok"):
+        raise MemfsError(commit.get("error", "git commit failed"))
     return {"root": root, "hook": hook, "committed": commit.get("committed", False)}
 
 
@@ -95,10 +97,14 @@ def install_hook(root: str) -> str:
     os.makedirs(hooks, exist_ok=True)
     path = os.path.join(hooks, "pre-commit")
     prefix = shlex.quote(sys.executable)
+    env_line = ""
     if not getattr(sys, "frozen", False):
         prefix += " -m unimem.cli"
+        package_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env_line = f'export PYTHONPATH="${{PYTHONPATH:+$PYTHONPATH:}}"{shlex.quote(package_root)}\n'
     script = (
         "#!/bin/sh\n# installed by unimem: validate memory before it is committed\n"
+        f"{env_line}"
         f"exec {prefix} memory validate --staged --dest {shlex.quote(os.path.abspath(root))}\n"
     )
     with open(path, "w", encoding="utf-8") as fh:
@@ -130,11 +136,38 @@ def _memory_files(root: str) -> list[str]:
 
 
 def _staged(root: str) -> list[str]:
-    names = _git(root, "diff", "--cached", "--name-only", "--diff-filter=ACM").splitlines()
-    return [os.path.join(root, n) for n in names if n.strip()]
+    ok, raw, err = memory_git._run_git_bytes(
+        ["-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--diff-filter=ACM", "-z"],
+        root,
+    )
+    if not ok:
+        raise MemfsError(err.decode("utf-8", "replace").strip() or "git diff --cached failed")
+    names = [chunk.decode("utf-8", "surrogateescape") for chunk in raw.split(b"\x00") if chunk]
+    return [os.path.join(root, n.replace("/", os.sep)) for n in names]
 
 
-def validate(root: str, files: list[str] | None = None) -> Report:
+def _staged_blob(root: str, rel: str, limit: int) -> tuple[bool, int, str]:
+    """Read staged index mode and UTF-8 content directly from the Git object database."""
+    git_rel = rel.replace(os.sep, "/")
+    ok, ls_out, _ = memory_git._run_git_bytes(["ls-files", "-s", "-z", "--", git_rel], root)
+    if ok and ls_out:
+        header = ls_out.split(b"\x00", 1)[0].split(b"\t", 1)[0].decode("ascii", "replace")
+        mode = header.split(" ", 1)[0] if header else ""
+        if mode == "120000":
+            return True, 0, ""
+    ok_size, size_out, _ = memory_git._run_git(["cat-file", "-s", f":{git_rel}"], root)
+    if not ok_size:
+        raise MemfsError(f"cannot stat staged object :{git_rel}")
+    size = int(size_out.strip())
+    if size > limit:
+        return False, size, ""
+    ok_cat, raw_bytes, err = memory_git._run_git_bytes(["cat-file", "-p", f":{git_rel}"], root)
+    if not ok_cat:
+        raise MemfsError(err.decode("utf-8", "replace").strip() or f"cannot read staged object :{git_rel}")
+    return False, size, raw_bytes.decode("utf-8")
+
+
+def validate(root: str, files: list[str] | None = None, *, staged: bool = False) -> Report:
     """Check memory files against the store's limits: sizes, counts, parseable JSONL
     and lesson frontmatter, conflict markers, and credentials in text files."""
     from unimem import frontmatter, memory_guard
@@ -145,21 +178,41 @@ def validate(root: str, files: list[str] | None = None) -> Report:
     if len(every) > cfg["max_files"]:
         report.problems.append(f"memory/ holds {len(every)} files; the limit is {cfg['max_files']}")
     for path in every if files is None else files:
-        if not os.path.isfile(path):
-            continue
         rel = os.path.relpath(path, root)
-        report.checked += 1
-        size = os.path.getsize(path)
-        if size > cfg["max_file_bytes"]:
-            report.problems.append(f"{rel}: {size} bytes; the limit is {cfg['max_file_bytes']}")
-            continue
+        if staged:
+            try:
+                is_symlink, size, text = _staged_blob(root, rel, cfg["max_file_bytes"])
+            except (MemfsError, UnicodeDecodeError, ValueError) as exc:
+                report.problems.append(f"{rel}: unreadable staged blob ({exc})")
+                continue
+            report.checked += 1
+            if is_symlink:
+                report.problems.append(f"{rel}: symbolic links are not allowed in staged memory")
+                continue
+            if size > cfg["max_file_bytes"]:
+                report.problems.append(f"{rel}: {size} bytes; the limit is {cfg['max_file_bytes']}")
+                continue
+        else:
+            if os.path.islink(path):
+                report.checked += 1
+                report.problems.append(f"{rel}: symbolic links are not allowed in memory")
+                continue
+            if not os.path.isfile(path):
+                continue
+            report.checked += 1
+            size = os.path.getsize(path)
+            if size > cfg["max_file_bytes"]:
+                report.problems.append(f"{rel}: {size} bytes; the limit is {cfg['max_file_bytes']}")
+                continue
+            if not path.endswith(TEXT_SUFFIXES):
+                continue
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            except (OSError, UnicodeDecodeError) as exc:
+                report.problems.append(f"{rel}: unreadable ({exc})")
+                continue
         if not path.endswith(TEXT_SUFFIXES):
-            continue
-        try:
-            with open(path, encoding="utf-8") as fh:
-                text = fh.read()
-        except (OSError, UnicodeDecodeError) as exc:
-            report.problems.append(f"{rel}: unreadable ({exc})")
             continue
         if _CONFLICT.search(text):
             report.problems.append(f"{rel}: unresolved merge conflict (run `unimem memory repair`)")
@@ -179,7 +232,7 @@ def validate(root: str, files: list[str] | None = None) -> Report:
                 report.problems.append(f"{rel}: invalid JSON ({exc})")
         elif path.endswith(".md") and os.sep + "lessons" + os.sep in path:
             try:
-                fm, body = frontmatter.read(path)
+                fm, body = frontmatter.parse_content(text, source=rel) if staged else frontmatter.read(path)
             except frontmatter.FrontmatterError as exc:
                 report.problems.append(f"{rel}: {exc}")
                 continue
@@ -247,6 +300,66 @@ def restore(root: str, rev: str) -> dict:
 # --- conflict repair -------------------------------------------------------------------
 
 
+_CHAINED_JSONL_FIELDS = frozenset(
+    {"previous", "previous_hash", "prev_hash", "sequence", "seq", "chain_hash", "entry_hash"}
+)
+
+
+def _is_chained_jsonl_text(text: str) -> bool:
+    """Return True if any JSONL row carries hash-chain or sequence fields."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("<<<<<<<", "=======", ">>>>>>>")):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if any(k in obj for k in _CHAINED_JSONL_FIELDS):
+            return True
+        record = obj.get("record")
+        if isinstance(record, dict) and any(k in record for k in _CHAINED_JSONL_FIELDS):
+            return True
+    return False
+
+
+def _atomic_write_text(target: str, content: str, *, mode: int | None = None) -> None:
+    """Write text to a temp file in the target directory and replace target atomically."""
+    import tempfile
+
+    parent = os.path.dirname(os.path.abspath(target))
+    prefix = f".{os.path.basename(target)}."
+    fd, tmp_path = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        if mode is not None:
+            os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _read_regular_utf8(path: str) -> str | None:
+    """Read a regular non-symlink UTF-8 file, returning None if skipped or unreadable."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, encoding="utf-8") as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def _merge_jsonl(ours: str, theirs: str) -> str:
     rows, order = {}, []
     for line in ours.splitlines() + theirs.splitlines():
@@ -264,22 +377,22 @@ def _merge_jsonl(ours: str, theirs: str) -> str:
 
 
 def repair(root: str) -> dict:
-    """Resolve merge conflicts in memory files. Append-only JSONL takes the union of
-    both sides (a row with the same id keeps the later side); any other file keeps
-    our side and parks theirs beside it as <name>.theirs for review."""
+    """Resolve merge conflicts in memory files. Append-only keyed JSONL takes the union
+    of both sides (a row with the same id keeps the later side); hash-chained or sequenced
+    JSONL and any other file keep our side and park theirs beside it as <name>.theirs."""
     repaired, parked, resolved = [], [], []
     for path in _memory_files(root):
-        if not path.endswith(TEXT_SUFFIXES):
+        if not path.endswith(TEXT_SUFFIXES) or os.path.islink(path):
+            continue
+        text = _read_regular_utf8(path)
+        if text is None or not _CONFLICT.search(text):
             continue
         try:
-            with open(path, encoding="utf-8") as fh:
-                text = fh.read()
-        except (OSError, UnicodeDecodeError):
-            continue
-        if not _CONFLICT.search(text):
-            continue
+            file_mode = os.lstat(path).st_mode & 0o777
+        except OSError:
+            file_mode = None
         rel = os.path.relpath(path, root)
-        if path.endswith(".jsonl"):
+        if path.endswith(".jsonl") and not _is_chained_jsonl_text(text):
             merged = _CONFLICT.sub(lambda m: _merge_jsonl(m.group(1), m.group(2)), text)
             merged = _merge_jsonl(merged, "")
             repaired.append(rel)
@@ -287,14 +400,10 @@ def repair(root: str) -> dict:
         else:
             merged = _CONFLICT.sub(lambda m: m.group(1), text)
             theirs = _CONFLICT.sub(lambda m: m.group(2), text)
-            with open(path + ".theirs", "w", encoding="utf-8") as fh:
-                fh.write(theirs)
+            _atomic_write_text(path + ".theirs", theirs)
             parked.append(rel + ".theirs")
             resolved.append(rel)
-        tmp = path + ".repair"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(merged)
-        os.replace(tmp, path)
+        _atomic_write_text(path, merged, mode=file_mode)
     if memory_git.owns_repo(root) and resolved:
         _git(root, "add", "--", *resolved, check=False)
     return {"repaired": repaired, "parked": parked}
@@ -442,21 +551,33 @@ def sign_snapshot(root: str, *, issuer: str) -> dict:
 
 
 def verify_snapshot(root: str, attestation: dict) -> bool:
+    import re
+
+    from unimem import memory_authority
+
     try:
         claims = {k: v for k, v in attestation.items() if k not in ("signature", "origin")}
-        if "origin" in attestation:
-            from unimem import memory_authority
-
+        if type(claims.get("version")) is not int or claims["version"] != 1:
+            return False
+        commit_id = claims.get("commit")
+        if not isinstance(commit_id, str) or not re.fullmatch(r"[0-9a-f]{40,64}", commit_id):
+            return False
+        alg = memory_authority.signing_config(root).get("algorithm", "hmac-sha256")
+        if alg == "ed25519":
+            if "origin" not in attestation or "signature" in attestation:
+                return False
             return (
                 memory_authority.verify(root, attestation["origin"], claims)
-                and _tree_digest(root, claims["commit"], claims["scope"]) == claims["tree"]
+                and _tree_digest(root, commit_id, claims["scope"]) == claims["tree"]
             )
+        if "origin" in attestation or "signature" not in attestation:
+            return False
         signature = hmac.new(_key(root), json.dumps(claims, sort_keys=True).encode(), hashlib.sha256).hexdigest()
         return (
             hmac.compare_digest(signature.encode(), str(attestation["signature"]).encode("utf-8", "replace"))
-            and _tree_digest(root, claims["commit"], claims["scope"]) == claims["tree"]
+            and _tree_digest(root, commit_id, claims["scope"]) == claims["tree"]
         )
-    except (KeyError, ValueError, MemfsError):
+    except (KeyError, ValueError, TypeError, MemfsError):
         return False
 
 
@@ -471,7 +592,7 @@ def attach(root: str, shared_root: str, *, agent_id: str, token: str) -> dict:
     path = os.path.join(paths.memory_dir(root), "attachments.jsonl")
     row = {"shared_root": shared_root, "agent_id": agent_id, "handoff": token, "commit": claims["commit"]}
     with _jsonl.locked(path):
-        _jsonl.append_row(path, row)
+        _jsonl.append_row(path, row, nofollow=True)
     os.chmod(path, 0o600)
     return {k: v for k, v in row.items() if k != "handoff"}
 

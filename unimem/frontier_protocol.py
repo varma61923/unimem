@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, NoReturn
 
-from unimem import _jsonl, frontmatter, memory_authority, origin, paths
+from unimem import _jsonl, frontmatter, origin, paths
 
 MAX_BYTES = 1_048_576
 MAX_ROWS = 100_000
@@ -290,6 +290,8 @@ def _json_copy(value: Any) -> Any:
 
 def sign(root: str, record: dict[str, Any], *, durable: bool = True) -> dict[str, Any]:
     """Use the store's pinned signing identity, without recursively logging."""
+    from unimem import memory_authority
+
     wire(record)
     config = memory_authority.signing_config(root)
     algorithm = config["algorithm"]
@@ -303,6 +305,8 @@ def sign(root: str, record: dict[str, Any], *, durable: bool = True) -> dict[str
 
 
 def verify(root: str, signed: dict[str, Any]) -> bool:
+    from unimem import memory_authority
+
     return bool(memory_authority.verify(root, signed))
 
 

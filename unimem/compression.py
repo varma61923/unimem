@@ -124,7 +124,7 @@ def _events(root):
     for row in events:
         if not memory_authority.verify(root, row.get("origin", {}), {k: v for k, v in row.items() if k != "origin"}):
             raise PermissionError("compression trial receipt invalid")
-    return events
+    return [row for row in events if row["origin"]["authority"] == "operator"]
 
 
 def _append(root, record):
@@ -203,7 +203,9 @@ def propose(
 def active(root: str, *, context: list[str] | None = None) -> list[dict]:
     rows = memory_control.records(root, "compression")
     candidates = {r["id"]: r for r in rows if r["data"].get("status") == "active"}
-    admissions = [r for r in _events(root) if r["event"] == "admit"]
+    events = _events(root)
+    log_sha256 = policy.digest(events) if candidates else ""
+    admissions = [r for r in events if r["event"] == "admit"]
     valid: dict[str, dict] = {}
     for row in sorted(candidates.values(), key=lambda r: LEVELS.index(r["data"]["level"])):
         data = row["data"]
@@ -211,18 +213,18 @@ def active(root: str, *, context: list[str] | None = None) -> list[dict]:
             (r for r in admissions if r["proposal_id"] == row["id"] and r["admitted_sha256"] == policy.digest(row)),
             None,
         )
-        if (
-            admission is None
-            or admission["actor"] == data["author"]
-            or evaluate(root, admission["experiment_id"])["verdict"] != "HELPS"
-        ):
+        if admission is None or admission["actor"] == data["author"]:
             continue
+        admitted = _evaluate_events(events, admission["experiment_id"], log_sha256=log_sha256)
+        if admitted["verdict"] != "HELPS":
+            continue
+        revisions = {policy.digest(row), admitted["proposal_sha256"]}
         experiments = [
             r
-            for r in _events(root)
-            if r["event"] == "register" and r["proposal_id"] == row["id"] and r["proposal_sha256"] == policy.digest(row)
+            for r in events
+            if r["event"] == "register" and r["proposal_id"] == row["id"] and r["proposal_sha256"] in revisions
         ]
-        if any(evaluate(root, e["id"])["verdict"] == "HURTS" for e in experiments):
+        if any(_evaluate_events(events, e["id"], log_sha256=log_sha256)["verdict"] == "HURTS" for e in experiments):
             continue
         if memory_authority.lineage_blocked(root, row["id"]):
             continue
@@ -275,6 +277,8 @@ def register(root: str, proposal_id: str, *, trials: int = 300, seed: str | None
 
 
 def next_trial(root: str, experiment_id: str) -> dict:
+    if not memory_authority.is_operator():
+        raise PermissionError("compression trial assignment requires an operator")
     with _jsonl.locked(_file(root)):
         events = _events(root)
         experiment = next((r for r in events if r["id"] == experiment_id and r["event"] == "register"), None)
@@ -309,6 +313,8 @@ def outcome(root: str, trial_id: str, value: float):
         or not 0 <= value <= 1
     ):
         raise ValueError("trial outcome must be finite in [0,1]")
+    if not memory_authority.is_operator():
+        raise PermissionError("compression trial outcomes require an operator")
     with _jsonl.locked(_file(root)):
         events = _events(root)
         if not any(r["id"] == trial_id and r["event"] == "assign" for r in events):
@@ -321,8 +327,7 @@ def outcome(root: str, trial_id: str, value: float):
         _append(root, {"id": trial_id, "event": "outcome", "value": value})
 
 
-def evaluate(root: str, experiment_id: str) -> dict:
-    events = _events(root)
+def _evaluate_events(events: list[dict], experiment_id: str, *, log_sha256: str | None = None) -> dict:
     experiment = next((r for r in events if r["id"] == experiment_id and r["event"] == "register"), None)
     if experiment is None:
         raise ValueError("unknown compression experiment")
@@ -333,7 +338,7 @@ def evaluate(root: str, experiment_id: str) -> dict:
         "billing_eligible": False,
         "verdict": "UNIDENTIFIED",
         "proposal_sha256": experiment["proposal_sha256"],
-        "log_sha256": policy.digest(events),
+        "log_sha256": policy.digest(events) if log_sha256 is None else log_sha256,
     }
     if len(assigned) != experiment["trials"] or any(r["id"] not in outcomes for r in assigned):
         return {**report, "reason": "complete preregistered fixed horizon required"}
@@ -360,6 +365,10 @@ def evaluate(root: str, experiment_id: str) -> dict:
         "counts": {a: len(v) for a, v in groups.items()},
         "interval": "fixed-horizon Hoeffding, joint alpha .05",
     }
+
+
+def evaluate(root: str, experiment_id: str) -> dict:
+    return _evaluate_events(_events(root), experiment_id)
 
 
 def review(root: str, proposal_id: str, experiment_id: str, *, actor: str, expected_revision: str) -> dict:

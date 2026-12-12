@@ -73,8 +73,10 @@ def add_otlp_routes(
         raw_key = request.headers.get("X-API-Key", "")
         if not raw_key:
             return _json_error(401, "unauthorized", "X-API-Key header is required")
-        async with session_scope(session_factory, operator=True) as session:
-            authenticated = await auth.verify_api_key(session, raw_key)
+        authenticated = auth.cached_key(raw_key)
+        if authenticated is None:
+            async with session_scope(session_factory, operator=True) as session:
+                authenticated = await auth.verify_api_key(session, raw_key)
         if authenticated is None:
             return _json_error(401, "unauthorized", "that key was not accepted")
         # The limiter bounds failed guesses; exporters flushing with a valid key must not spend it.

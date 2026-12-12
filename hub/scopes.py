@@ -46,15 +46,13 @@ def _valid_grants(granted: object) -> TypeGuard[list[str] | tuple[str, ...]]:
 
 
 def satisfies(granted: object, required: str) -> bool:
-    if granted is None:
-        return required in _LEGACY_IMPLIED_SCOPES
     return _valid_grants(granted) and required in granted
 
 
 def describe(granted: object) -> str:
     """Short human-readable rendering for CLI output and audit lines."""
     if granted is None:
-        return f"{','.join(_LEGACY_IMPLIED_SCOPES)} (legacy key, issued before scopes existed)"
+        return "none (no authenticated scopes)"
     if not _valid_grants(granted):
         return "invalid scope data"
     if not granted:

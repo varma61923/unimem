@@ -54,12 +54,18 @@ def _scopes(context: dict[str, str]) -> list[str]:
     return [key + ":" + fp.text(context[key], key, 64) for key in required]
 
 
+def _binding(context: dict[str, str]) -> str:
+    """One label that only the exact site/robot/embodiment/environment context carries."""
+    _scopes(context)
+    return "recovery-context:" + fp.digest(context)[:32]
+
+
 def register(
     root: str, failure: str, recovery: str, *, context: dict[str, str], source_episodes: list[str] | None = None
 ) -> dict[str, Any]:
     fp.text(failure, "failure type", 128)
     fp.text(recovery, "recovery", 1200)
-    scopes = [*_scopes(context), "recovery:" + fp.digest({"failure": failure, "recovery": recovery})[:16]]
+    scopes = [_binding(context)]
     fact, _ = hierarchical.add_fact(root, "Recovery for " + failure + ": " + recovery, scopes=scopes)
     body = {
         "id": fact.id,
@@ -74,7 +80,7 @@ def register(
 
 
 def trial(root: str, identity: str, occasion: str, *, context: dict[str, str]) -> dict[str, Any]:
-    scopes = _scopes(context)
+    scopes = [*_scopes(context), _binding(context)]
     registry = [r for r in fp.journal(root, "recovery-registry.jsonl") if r["id"] == identity]
     if registry and not any(r["context"] == context for r in registry):
         raise PermissionError("recovery is not visible in this site/robot/embodiment context")
@@ -104,7 +110,7 @@ def trial(root: str, identity: str, occasion: str, *, context: dict[str, str]) -
 def recall(root: str, failure: dict[str, Any], context: dict[str, str], *, limit: int = 5) -> dict[str, Any]:
     fp.count(limit, 1, 20)
     fp.text(failure["failure_type"], "failure type", 128)
-    scopes = _scopes(context)
+    scopes = [*_scopes(context), _binding(context)]
     registered = {row["id"]: row for row in fp.journal(root, "recovery-registry.jsonl")}
     identities = list(registered)
     fp.count(len(identities), 0, 2000)

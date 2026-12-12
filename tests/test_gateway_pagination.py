@@ -262,3 +262,26 @@ def test_bounded_scan_metadata_and_limits(root):
     _, agents_big = _call(gw2, "GET", "/v1/agents")
     assert "truncated" in agents_big and "window_events" in agents_big
     assert len(gw2._read_events(10)) == 10
+
+
+def test_workbench_direct_lookup_and_history_page_bounds(root, monkeypatch):
+    _lesson(root, "lesson_active_one", status="active")
+    _lesson(root, "lesson_active_two", status="active")
+
+    called = []
+
+    def fail_scan(*_args, **_kwargs):
+        called.append(True)
+        return []
+
+    monkeypatch.setattr(workbench, "_lessons", fail_scan)
+    info = workbench.detail(root, "lesson_active_one", approver="reviewer-bob")
+    assert info["slug"] == "lesson_active_one"
+    assert not called
+
+    with pytest.raises(workbench.WorkbenchError) as exc_info:
+        workbench.trace_page(root, limit=201)
+    assert exc_info.value.status == 400
+    with pytest.raises(workbench.WorkbenchError) as exc_info2:
+        workbench.benchmark_history(root, limit=201)
+    assert exc_info2.value.status == 400

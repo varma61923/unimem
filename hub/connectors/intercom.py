@@ -28,13 +28,15 @@ def verify(headers: Mapping[str, str], body: bytes, secret: str, *, now: datetim
     if not base.constant_time_equal(expected, supplied):
         raise base.SignatureError("Intercom signature does not match")
     try:
-        created = json.loads(body).get("created_at")
-    except (ValueError, UnicodeDecodeError, AttributeError):
-        return
-    if isinstance(created, (int, float)) and not isinstance(created, bool):
-        age = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)).timestamp() - created
-        if age > FRESHNESS_SECONDS or age < -SKEW_SECONDS:
-            raise base.SignatureError("Intercom notification outside the freshness window")
+        parsed = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        raise base.SignatureError("Intercom notification payload is not valid JSON") from None
+    created = parsed.get("created_at") if isinstance(parsed, dict) else None
+    if isinstance(created, bool) or not isinstance(created, (int, float)):
+        raise base.SignatureError("Intercom notification is missing numeric created_at")
+    age = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)).timestamp() - created
+    if age > FRESHNESS_SECONDS or age < -SKEW_SECONDS:
+        raise base.SignatureError("Intercom notification outside the freshness window")
 
 
 def delivery_id(headers: Mapping[str, str], payload: dict) -> str:

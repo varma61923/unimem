@@ -527,3 +527,35 @@ class TestTheJwkMustFitTheTokensAlgorithm:
         del jwk["alg"]
         claims = sso.verify_bearer_token(_token(key, "k1", alg="RS384"), _provider({"keys": [jwk]}))
         assert claims.subject == "user-1"
+
+
+class TestFetchJwksHardening:
+    def test_rejects_non_https_remote_jwks_uri(self):
+        with pytest.raises(ValueError, match="https"):
+            sso.fetch_jwks("http://idp.example/jwks.json")
+
+    def test_enforces_no_redirects_trust_env_false_and_size_cap(self, monkeypatch):
+        import httpx
+
+        captured: dict = {}
+
+        def handler(request):
+            captured["url"] = str(request.url)
+            return httpx.Response(200, content=b'{"keys": []}')
+
+        real_client = httpx.Client
+
+        def patched_client(*args, **kwargs):
+            captured["follow_redirects"] = kwargs.get("follow_redirects")
+            captured["trust_env"] = kwargs.get("trust_env")
+            return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+        monkeypatch.setattr(httpx, "Client", patched_client)
+        doc = sso.fetch_jwks("https://idp.example/jwks.json")
+        assert doc == {"keys": []}
+        assert captured["follow_redirects"] is False
+        assert captured["trust_env"] is False
+
+        monkeypatch.setattr(sso, "MAX_JWKS_BYTES", 8)
+        with pytest.raises(ValueError, match="exceeds"):
+            sso.fetch_jwks("https://idp.example/jwks.json")

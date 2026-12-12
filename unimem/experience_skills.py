@@ -277,10 +277,13 @@ def change_level(root: str, memory_id: str, level: str, *, verdict: str, evidenc
 
 def cluster_agent_cases(root: str, *, minimum_cases: int = 2) -> list[dict]:
     """Cluster explicitly instrumented cases by procedure shape; never infer outcomes."""
+    from unimem import ttl
     from unimem.commands._traces import load_trace_instances
 
     clusters: dict[tuple[str, str], dict] = {}
     for trace in load_trace_instances(root):
+        if not ttl.trace_is_live(trace):
+            continue
         procedure = trace.get("extensions", {}).get("profile", {}).get("procedure", {})
         steps = procedure.get("steps")
         succeeded = trace.get("outcome", {}).get("resolved")
@@ -298,15 +301,18 @@ def cluster_agent_cases(root: str, *, minimum_cases: int = 2) -> list[dict]:
     }
     for (signature, scope_signature), cluster in clusters.items():
         if len(cluster["cases"]) >= minimum_cases and (signature, tuple(cluster["scopes"])) not in existing:
-            proposals.append(
-                propose(
-                    root,
-                    "procedure-" + signature[:12] + "-" + scope_signature,
-                    steps=cluster["steps"],
-                    cases=cluster["cases"],
-                    context=cluster["scopes"],
-                    applies_when="The task matches the evidenced tool and input structure.",
-                    do_not_apply_when="The tool, input contract, or authority differs from the source cases.",
+            try:
+                proposals.append(
+                    propose(
+                        root,
+                        "procedure-" + signature[:12] + "-" + scope_signature,
+                        steps=cluster["steps"],
+                        cases=cluster["cases"],
+                        context=cluster["scopes"],
+                        applies_when="The task matches the evidenced tool and input structure.",
+                        do_not_apply_when="The tool, input contract, or authority differs from the source cases.",
+                    )
                 )
-            )
+            except ValueError:
+                continue
     return proposals

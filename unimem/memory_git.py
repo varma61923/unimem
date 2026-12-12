@@ -28,6 +28,22 @@ def _run_git(args: list[str], cwd: str, timeout: int = 30) -> tuple[bool, str, s
     return proc.returncode == 0, proc.stdout, proc.stderr
 
 
+def _run_git_bytes(args: list[str], cwd: str, timeout: int = 30) -> tuple[bool, bytes, bytes]:
+    binary = _git_binary()
+    if binary is None:
+        return False, b"", b"git executable not found on PATH"
+    try:
+        proc = subprocess.run(
+            [binary, *args],
+            cwd=cwd,
+            capture_output=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, b"", str(exc).encode("utf-8", "replace")
+    return proc.returncode == 0, proc.stdout, proc.stderr
+
+
 def _toplevel(root: str) -> str | None:
     ok, out, _err = _run_git(["rev-parse", "--show-toplevel"], root)
     if not ok or not out.strip():

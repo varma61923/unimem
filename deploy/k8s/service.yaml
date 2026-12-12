@@ -8,6 +8,7 @@ spec:
   type: ClusterIP
   selector:
     app: unimem-hub
+    component: server
   ports:
     - name: http
       port: 8420

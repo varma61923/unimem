@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextvars
 import logging
@@ -147,9 +148,9 @@ async def authorize(request, authenticated, config, factory):
     if os.path.dirname(os.path.realpath(root)) != directory:
         raise PermissionError("UniMem invalid authenticated tenant directory")
     ROOT.set(root)
-    await drain(factory, authenticated.org_id, root)
+    await drain(factory, authenticated.org_id, root, limit=32)
     if not encoded and not possession:
-        if io.required(root, authenticated.key_prefix):
+        if await asyncio.to_thread(io.required, root, authenticated.key_prefix):
             raise PermissionError("UniMem enrolled delegate must supply capability and possession headers")
         return
     token, proof = _decode(encoded, 96 * 1024), _decode(possession, 8192)
@@ -300,10 +301,11 @@ async def queue(session, org_id, signed):
     session.info["capability_outbox"] = (org_id, ROOT.get())
 
 
-async def drain(factory, org_id, root):
+async def drain(factory, org_id, root, *, limit: int = 256):
     from hub.models import CapabilityAttestation
     from unimem import lineage
 
+    batch_limit = max(1, min(10000, int(limit)))
     async with session_scope(factory, org_id=org_id) as session:
         # Shared DB fence preserves order across worker processes and filesystem drainer retries.
         await session.execute(
@@ -316,15 +318,15 @@ async def drain(factory, org_id, root):
                     select(CapabilityAttestation)
                     .where(CapabilityAttestation.org_id == org_id)
                     .order_by(CapabilityAttestation.created_at, CapabilityAttestation.event_id)
-                    .limit(10001)
+                    .limit(batch_limit + 1)
                 )
             )
             .scalars()
             .all()
         )
         fp.count(len(rows), 0, 10000, "UniMem Hub delegation outbox maintenance bound")
-        for row in rows:
-            lineage.commit_prepared(root, row.body)
+        for row in rows[:batch_limit]:
+            await asyncio.to_thread(lineage.commit_prepared, root, row.body)
             await session.delete(row)
 
 

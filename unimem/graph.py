@@ -787,6 +787,8 @@ def get_neighbors(
             if (side == "out" and edge.source != clean_id) or (side == "in" and edge.target != clean_id):
                 continue
             other_node = nodes.get(other)
+            if other_node is not None and other_node.is_forgotten:
+                continue
             results.append(
                 {
                     "neighbor_id": other,
@@ -876,12 +878,15 @@ def multi_hop_subgraph(
                 continue
             if not _is_active_edge(edge, moment, known, current_at=current_at):
                 continue
+            neighbor = edge.target if edge.source == current else edge.source
+            neighbor_node = nodes.get(neighbor)
+            if neighbor_node is not None and neighbor_node.is_forgotten:
+                continue
             if cap is not None and len(collected) >= cap:
                 break
             if id(edge) not in seen_edges:
                 seen_edges.add(id(edge))
                 collected.append(edge)
-            neighbor = edge.target if edge.source == current else edge.source
             if neighbor not in visited:
                 visited[neighbor] = hop + 1
                 queue.append((neighbor, hop + 1))
@@ -1256,6 +1261,9 @@ def export_mermaid(root: str, as_of: str | None = None) -> str:
         ids[nid] = mid
         lines.append(f'  {mid}["{_mermaid_label(node.name)} ({_mermaid_label(node.entity_type)})"]')
     for edge in active:
+        src_node, dst_node = nodes.get(edge.source), nodes.get(edge.target)
+        if (src_node is not None and src_node.is_forgotten) or (dst_node is not None and dst_node.is_forgotten):
+            continue
         src = ids.get(edge.source) or _mermaid_id(edge.source)
         dst = ids.get(edge.target) or _mermaid_id(edge.target)
         lines.append(f"  {src} -->|{_mermaid_label(edge.relation)}| {dst}")
@@ -1265,11 +1273,18 @@ def export_mermaid(root: str, as_of: str | None = None) -> str:
 def export_json(root: str, as_of: str | None = None) -> dict[str, Any]:
     """The graph as JSON: every node, and the edges active at *as_of*."""
     nodes, active, _adj = _cached_graph(root, as_of)
+    visible_nodes = [n for n in nodes.values() if not n.is_forgotten]
+    visible_edges = [
+        e
+        for e in active
+        if not ((s := nodes.get(e.source)) is not None and s.is_forgotten)
+        and not ((t := nodes.get(e.target)) is not None and t.is_forgotten)
+    ]
     return {
-        "nodes": [n.to_dict() for n in nodes.values()],
-        "edges": [e.to_dict() for e in active],
-        "total_nodes": len(nodes),
-        "total_active_edges": len(active),
+        "nodes": [n.to_dict() for n in visible_nodes],
+        "edges": [e.to_dict() for e in visible_edges],
+        "total_nodes": len(visible_nodes),
+        "total_active_edges": len(visible_edges),
     }
 
 

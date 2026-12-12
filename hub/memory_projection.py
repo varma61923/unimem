@@ -13,7 +13,8 @@ import json
 from dataclasses import dataclass
 from typing import Protocol
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, tuple_
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from hub.db import session_scope
 from hub.models import MemoryChangeClock, MemoryChangeEvent, MemoryEmbeddingCache, MemoryProjectionState
@@ -131,10 +132,12 @@ class HostedProjection:
             )
             if not events:
                 return {"processed": 0, "through": state.cursor}
+
             through = events[-1].sequence
             generation = self._generation(clock.source_id, through)
             latest = {event.record_id: event for event in events}
-            records, deleted, misses = [], [], []
+            deleted: list[str] = []
+            candidates: list[tuple[str, str, str]] = []
             for event in latest.values():
                 body = event.record
                 payload = body.get("payload", {}) if body else {}
@@ -150,33 +153,67 @@ class HostedProjection:
                     deleted.append(event.record_id)
                     continue
                 checksum = hashlib.sha256(content.encode()).hexdigest()
-                cached = await session.get(
-                    MemoryEmbeddingCache, (self.org_id, self.identity.key, event.record_id, checksum)
-                )
-                if cached is None:
-                    misses.append((event.record_id, checksum, content))
-                else:
-                    records.append(
-                        VectorRecord(
-                            event.record_id, _vector(cached.vector, self.identity.dimension), checksum=checksum
+                candidates.append((event.record_id, checksum, content))
+
+            cache_map: dict[tuple[str, str], list] = {}
+            if candidates:
+                pairs = [(record_id, checksum) for record_id, checksum, _ in candidates]
+                for start in range(0, len(pairs), 500):
+                    batch_pairs = pairs[start : start + 500]
+                    cached_rows = (
+                        (
+                            await session.execute(
+                                select(MemoryEmbeddingCache).where(
+                                    MemoryEmbeddingCache.org_id == self.org_id,
+                                    MemoryEmbeddingCache.projection == self.identity.key,
+                                    tuple_(MemoryEmbeddingCache.record_id, MemoryEmbeddingCache.checksum).in_(
+                                        batch_pairs
+                                    ),
+                                )
+                            )
                         )
+                        .scalars()
+                        .all()
                     )
+                    for row in cached_rows:
+                        cache_map[(row.record_id, row.checksum)] = row.vector
+
+            records: list[VectorRecord] = []
+            misses: list[tuple[str, str, str]] = []
+            for record_id, checksum, content in candidates:
+                cached_vec = cache_map.get((record_id, checksum))
+                if cached_vec is None:
+                    misses.append((record_id, checksum, content))
+                else:
+                    vec = _vector(cached_vec, self.identity.dimension)
+                    records.append(VectorRecord(record_id, vec, checksum=checksum))
+
+            new_cache_rows: list[dict] = []
             if misses:
                 vectors = await self.embedder.encode_documents([content for _, _, content in misses])
                 if len(vectors) != len(misses):
                     raise ValueError("embedding batch cardinality mismatch")
                 for (record_id, checksum, _), vector in zip(misses, vectors):
-                    vector = list(_vector(vector, self.identity.dimension))
-                    session.add(
-                        MemoryEmbeddingCache(
-                            org_id=self.org_id,
-                            projection=self.identity.key,
-                            record_id=record_id,
-                            checksum=checksum,
-                            vector=vector,
-                        )
+                    vec_list = list(_vector(vector, self.identity.dimension))
+                    new_cache_rows.append(
+                        {
+                            "org_id": self.org_id,
+                            "projection": self.identity.key,
+                            "record_id": record_id,
+                            "checksum": checksum,
+                            "vector": vec_list,
+                        }
                     )
-                    records.append(VectorRecord(record_id, vector, checksum=checksum))
+                    records.append(VectorRecord(record_id, vec_list, checksum=checksum))
+
+            if new_cache_rows:
+                for start in range(0, len(new_cache_rows), 500):
+                    await session.execute(
+                        pg_insert(MemoryEmbeddingCache)
+                        .values(new_cache_rows[start : start + 500])
+                        .on_conflict_do_nothing()
+                    )
+
             # Erase even if a later event in this batch legitimately reuses an
             # identity: its new vector must not preserve erased old intervals.
             hard_deleted = list(dict.fromkeys(event.record_id for event in events if event.operation == "delete"))

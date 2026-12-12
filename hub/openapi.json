@@ -1966,8 +1966,8 @@
   "info": {
     "description": "Generated from the Hub's live route table by hub/openapi.py. Optional surfaces are registered only when their setting is on (see each tag); a disabled surface answers 404. Every route can also answer 503 (load shed) and 504 (timeout); every body-carrying route 413. When HUB_IP_ALLOWLIST is set, sources outside it get 403 everywhere except /healthz, /readyz and /disclosure.",
     "license": {
-      "identifier": "AGPL-3.0-only",
-      "name": "GNU AGPLv3"
+      "identifier": "LicenseRef-UniMem-Commercial",
+      "name": "UniMem Commercial License"
     },
     "summary": "Every HTTP route the UniMem Hub serves.",
     "title": "UniMem Hub",
@@ -7517,39 +7517,6 @@
       }
     },
     "/app/signout": {
-      "get": {
-        "operationId": "consoleSignoutPage",
-        "responses": {
-          "200": {
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "A confirmation form."
-          },
-          "303": {
-            "$ref": "#/components/responses/SignInRedirect"
-          },
-          "503": {
-            "$ref": "#/components/responses/Overloaded"
-          },
-          "504": {
-            "$ref": "#/components/responses/Timeout"
-          }
-        },
-        "security": [
-          {
-            "consoleSession": []
-          }
-        ],
-        "summary": "Sign-out confirmation",
-        "tags": [
-          "Console"
-        ]
-      },
       "post": {
         "operationId": "consoleSignout",
         "responses": {

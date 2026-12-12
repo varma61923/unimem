@@ -137,7 +137,7 @@ def _apply_update(root: str, run_id: str, update: dict[str, Any], result: AgentR
     kind = update.get("type")
     if kind not in ("memory_block_update", "fact_record"):
         return
-    text = str(update.get("content") if kind == "memory_block_update" else update.get("statement") or "")
+    text = str((update.get("content") if kind == "memory_block_update" else update.get("statement")) or "")
     if not text.strip():
         return
     if memory_guard.scan_fields({"text": text}).should_block:
@@ -220,7 +220,7 @@ class AgentLoop:
                 _apply_update(self.root, result.run_id, update, result)
             result.final_answer = str(response)
             if any(r.get("done") for r in tool_results):
-                result.success = True
+                result.success = not any(r.get("error") for r in tool_results)
                 break
         result.trace_path = _write_execution_trace(self.root, result, self.agent_type)
         with self._lock:
@@ -258,8 +258,9 @@ def llm_executor(config=None) -> Executor:
         try:
             reply = llm._extract_json_object(text)
         except (ValueError, llm.LLMDraftRejected):
-            return text.strip(), [{"type": "done", "done": True}]
-        results = [m for m in reply.get("memory") or [] if isinstance(m, dict)]
+            return text.strip(), [{"type": "done", "done": True, "error": "model reply was not a JSON object"}]
+        memory = reply.get("memory")
+        results = [m for m in memory if isinstance(m, dict)] if isinstance(memory, list) else []
         if reply.get("done"):
             results.append({"type": "done", "done": True})
         response = reply.get("response")

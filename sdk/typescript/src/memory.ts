@@ -28,6 +28,17 @@ function outcomeBody(result: boolean | GradedOutcome): Record<string, unknown> {
   }
   return {metrics: result.metrics};
 }
+function isLinkLocalOrMetadata(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  const v4 = mapped
+    ? [parseInt(mapped[1]!, 16) >> 8, parseInt(mapped[1]!, 16) & 255, parseInt(mapped[2]!, 16) >> 8, parseInt(mapped[2]!, 16) & 255].join(".")
+    : host;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(v4)) return true;
+  if (/^fe[89ab][0-9a-f]:/.test(host)) return true;
+  return host === "fd00:ec2::254";
+}
+
 export class MemoryClient {
   readonly context: string[];
   readonly learning: LearningClient;
@@ -41,11 +52,14 @@ export class MemoryClient {
         (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))) {
       throw new Error("Use HTTPS or a local loopback gateway URL, without embedded credentials");
     }
+    if (isLinkLocalOrMetadata(url.hostname)) {
+      throw new Error("Refusing to connect to link-local or cloud-metadata address");
+    }
     this.url = url.href.replace(/\/$/, "");
     this.token = options.token ?? "";
     this.context = [...new Set([...(options.context ?? []), ...(options.agentId ? [`agent:${options.agentId}`] : [])])];
     this.transport = options.fetch ?? globalThis.fetch;
-    this.learning = new LearningClient((operation, body) => this.learningRequest(operation, body));
+    this.learning = new LearningClient((operation, body) => this.learningRequest(operation, body), 60_000);
   }
   private async learningRequest(operation: LearningOperation, data: Record<string, unknown>): Promise<unknown> {
     return this.request(operation, data, {}, true);
@@ -219,7 +233,7 @@ export function replaceMemoryUpdate(messages: PromptMessage[], context: string):
   if (context) clean.push({role: 'user', content: context});
   return clean;
 }
-async function injectTurn(memory: MemoryClient, session: string, messages: PromptMessage[]) {
+async function injectTurn(memory: MemoryClient, session: string, messages: PromptMessage[], timeoutMs = 1500) {
   const last = messages[messages.length - 1];
   // The AI SDK calls middleware once for each tool-loop model step. Only a new
   // user turn performs capture + retrieval; preserve the current turn's block
@@ -230,7 +244,7 @@ async function injectTurn(memory: MemoryClient, session: string, messages: Promp
   const query = textContent(last.content);
   if (!query.trim()) return clean;
   try {
-    const result = await memory.turn(session, query, {text: query, timeoutMs: 40});
+    const result = await memory.turn(session, query, {text: query, timeoutMs});
     return replaceMemoryUpdate(clean, typeof result.context === 'string' ? result.context : '');
   } catch { return clean; }
 }
@@ -253,13 +267,19 @@ function captureVercelResponse(memory: MemoryClient, session: string, response: 
       payload: {response: text, succeeded}}).catch(() => {});
   } catch { /* Completion capture never changes the model result. */ }
 }
+export interface VercelMemoryOptions {
+  /** Timeout for turn retrieval in milliseconds (default 1500, max 30000). */
+  timeoutMs?: number;
+}
 /** Current Vercel AI SDK middleware: pass to ai.wrapLanguageModel({model, middleware}). */
-export function vercelMemoryMiddleware(memory: MemoryClient, session: string) {
+export function vercelMemoryMiddleware(memory: MemoryClient, session: string, options: VercelMemoryOptions = {}) {
+  const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs! > 0
+    ? Math.min(options.timeoutMs!, 30000) : 1500;
   return {specificationVersion: 'v4' as const,
     transformParams: async <T extends {prompt: RuntimeMessage[]}>({params}: {
       type: 'generate' | 'stream'; params: T;
     }): Promise<T> =>
-      ({...params, prompt: (await injectTurn(memory, session, params.prompt)).map(message =>
+      ({...params, prompt: (await injectTurn(memory, session, params.prompt, timeoutMs)).map(message =>
         typeof message.content === 'string' && message.content.startsWith('<memory_update>') ?
           {...message, content: [{type: 'text', text: message.content}]} : message)}),
     wrapGenerate: async <TResult extends VercelGenerateResult>({doGenerate}:
@@ -299,6 +319,8 @@ export interface MastraMemoryOptions {
   getSessionId?: (requestContext: unknown) => string | undefined;
   /** Resolve request scope (such as `user:alice`) when sharing a client across principals. */
   getContext?: (requestContext: unknown) => string[] | undefined;
+  /** Timeout for turn retrieval in milliseconds (default 1500, max 30000). */
+  timeoutMs?: number;
 }
 export interface MastraProcessInputArgs {
   messages: PromptMessage[];
@@ -342,9 +364,11 @@ export function mastraMemoryProcessor(memory: MemoryClient, session: string, opt
       const scopedSession = mastraSession(session, requestContext, options);
       const requestContextScope = mastraContext(requestContext, options);
       if (!query.trim() || !scopedSession || requestContextScope === null) return messageList;
+      const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs! > 0
+        ? Math.min(options.timeoutMs!, 30000) : 1500;
       try {
         const result = await memory.turn(scopedSession, query,
-          {text: query, timeoutMs: 40, context: requestContextScope});
+          {text: query, timeoutMs, context: requestContextScope});
         if (typeof result.context === 'string' && result.context.trim()) {
           messageList.addSystem(result.context, MASTRA_MEMORY_TAG);
         }

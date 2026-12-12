@@ -37,7 +37,9 @@ def _lock_file(root: str) -> str:
 
 
 def _sanitize_slug(slug: str) -> str:
-    clean = re.sub(r"[^a-zA-Z0-9_\-\/]", "_", str(slug or "").strip().lower()).strip("/_")
+    clean = re.sub(r"[^a-zA-Z0-9_\-\/]", "_", str(slug or "").strip().lower())
+    # "/" is stored as "__", so canonical slugs keep "_" runs single and away from "/" to stay collision-free.
+    clean = re.sub(r"_*/[/_]*", "/", re.sub(r"_+", "_", clean)).strip("/_")
     if not clean:
         raise ValueError("Page slug must contain at least one alphanumeric character")
     if len(clean) > 120:
@@ -65,6 +67,17 @@ class PageNotFoundError(KnowledgePageError):
 
 class VersionConflictError(KnowledgePageError):
     """Raised when expected_version does not match the current page version."""
+
+
+class GovernedPageError(KnowledgePageError, PermissionError):
+    """Raised when a source-bound wiki page is changed outside its refresh registration."""
+
+
+def _registration(root: str, clean_slug: str) -> dict | None:
+    from unimem import memory_control
+
+    rows = [r for r in memory_control.records(root, "wiki") if r["text"] == clean_slug]
+    return max(rows, key=lambda r: (r["recorded_at"], r["revision"])) if rows else None
 
 
 @dataclass
@@ -110,17 +123,16 @@ def get_page(root: str, slug: str, version: int | None = None, *, _check_sources
     except ValueError:
         return None
 
-    if _check_sources:
-        from unimem import memory_control, wiki
+    registration = _registration(root, clean) if _check_sources else None
+    if registration is not None:
+        from unimem import wiki
 
-        for registration in memory_control.records(root, "wiki"):
-            if registration["text"] == clean:
-                try:
-                    digest, _facts = wiki.source_state(root, registration)
-                except PermissionError:
-                    return None
-                if digest != registration["data"].get("source_digest"):
-                    return None
+        try:
+            digest, _facts = wiki.source_state(root, registration)
+        except PermissionError:
+            return None
+        if digest != registration["data"].get("source_digest"):
+            return None
 
     if version is not None:
         # Fetch specific historical version from history
@@ -189,10 +201,8 @@ def list_pages(root: str, tag: str = "", limit: int = 100) -> list[KnowledgePage
             if tag_filter and tag_filter not in [t.lower() for t in page.tags]:
                 continue
             pages.append(page)
-            if len(pages) >= limit:
-                break
     pages.sort(key=lambda p: p.updated_at, reverse=True)
-    return pages
+    return pages[: max(limit, 0)]
 
 
 def update_page(
@@ -205,9 +215,26 @@ def update_page(
     dry_run: bool = False,
     actor: str = "agent",
     comment: str = "",
-    source_binding: dict | None = None,
 ) -> dict[str, Any]:
-    """Create or update a curated knowledge page with dry-run diff preview."""
+    """Create or update a curated knowledge page with dry-run diff preview.
+
+    Source-bound wiki pages are read-only here; only their refresh registration rewrites them.
+    """
+    return _write_page(root, slug, content, title, tags, expected_version, dry_run, actor, comment, None)
+
+
+def _write_page(
+    root: str,
+    slug: str,
+    content: str,
+    title: str,
+    tags: list[str] | None,
+    expected_version: int | None,
+    dry_run: bool,
+    actor: str,
+    comment: str,
+    source_binding: dict | None,
+) -> dict[str, Any]:
     clean = _sanitize_slug(slug)
     os.makedirs(_pages_dir(root), exist_ok=True)
 
@@ -217,16 +244,27 @@ def update_page(
         current_version = current.version if current else 0
         proposed_version = current_version + 1
 
-        if expected_version is not None and current is not None:
-            if current.version != expected_version:
-                raise VersionConflictError(
-                    f"Page '{clean}' version conflict: expected v{expected_version}, but current is v{current.version}"
-                )
+        if expected_version is not None and current_version != expected_version:
+            raise VersionConflictError(
+                f"Page '{clean}' version conflict: expected v{expected_version}, but current is v{current_version}"
+            )
 
         diff = dry_run_diff(old_content, content, slug=clean)
         changed = old_content.strip() != content.strip()
-        if current and current.source_binding and source_binding is None and changed and not dry_run:
-            raise PermissionError("source-bound wiki pages must be updated through their refresh registration")
+        registration = _registration(root, clean)
+        if source_binding is None:
+            if not dry_run and ((current and current.source_binding) or registration):
+                raise GovernedPageError("source-bound wiki pages must be updated through their refresh registration")
+        else:
+            from unimem import wiki
+
+            if (
+                registration is None
+                or source_binding.get("scopes") != registration["scopes"]
+                or source_binding.get("sources") != registration["data"].get("sources")
+                or wiki.source_state(root, registration)[0] != source_binding.get("source_digest")
+            ):
+                raise GovernedPageError("source binding does not match the page's current refresh registration")
 
         if dry_run:
             return {
@@ -339,9 +377,11 @@ def delete_page(root: str, slug: str, actor: str = "agent", comment: str = "") -
     """Delete a knowledge page, archiving the deletion in history."""
     clean = _sanitize_slug(slug)
     with _jsonl.locked(_lock_file(root)):
-        current = get_page(root, clean)
+        current = get_page(root, clean, _check_sources=False)
         if not current:
             return False
+        if current.source_binding or _registration(root, clean):
+            raise GovernedPageError("source-bound wiki pages are retired through their refresh registration")
 
         meta_path = _meta_file(root, clean)
         content_path = _content_file(root, clean)

@@ -573,19 +573,20 @@ class Store:
 
     def read_stamp(self) -> tuple[int, int]:
         """Detect local writes and commits by other connections, including deletions."""
-        version = (
-            self._snapshot_stamp[1]
-            if self._snapshot_stamp is not None and self.db.in_transaction
-            else self.db.execute("PRAGMA data_version").fetchone()[0]
-        )
-        stamp = (self.db.total_changes, version)
-        if stamp != self._read_stamp:
-            self._turn_cache.clear()
-            self._turn_cache_bytes = 0
-            self._read_stamp = stamp
-        if self._snapshot_stamp is not None:
-            self._snapshot_stamp = stamp
-        return stamp
+        with self._lock:
+            version = (
+                self._snapshot_stamp[1]
+                if self._snapshot_stamp is not None and self.db.in_transaction
+                else self.db.execute("PRAGMA data_version").fetchone()[0]
+            )
+            stamp = (self.db.total_changes, version)
+            if stamp != self._read_stamp:
+                self._turn_cache.clear()
+                self._turn_cache_bytes = 0
+                self._read_stamp = stamp
+            if self._snapshot_stamp is not None:
+                self._snapshot_stamp = stamp
+            return stamp
 
     def unit_stamp(self) -> tuple:
         """Dense index generation, changing only when retrieval units change."""
@@ -829,10 +830,12 @@ class Store:
                     (session,),
                 )
             n = self.db.execute("DELETE FROM turns WHERE session=?", (session,)).rowcount
+            self.db.execute("DELETE FROM summaries WHERE session=?", (session,))
             self.db.execute("DELETE FROM sessions WHERE id=?", (session,))
             self.db.execute("DELETE FROM meta WHERE key=?", (f"extracted:{session}",))
             self._reinstate(chains)
-        self._turn_cache.clear()
+            self._turn_cache.clear()
+            self._turn_cache_bytes = 0
         return n
 
     def _chains_for_turns(self, where: str, params: Iterable) -> list[tuple[str, str]]:
@@ -1106,9 +1109,15 @@ class Store:
                 "AND CAST(value AS INTEGER)>(SELECT MAX(idx) FROM turns WHERE session=?)",
                 [(session, f"extracted:{session}", session) for session in affected_sessions],
             )
+            if affected_sessions:
+                self.db.execute(
+                    "DELETE FROM summaries WHERE session IN (SELECT value FROM json_each(?))",
+                    (json.dumps(affected_sessions),),
+                )
             self.db.execute("DELETE FROM sessions WHERE id NOT IN (SELECT DISTINCT session FROM turns)")
             self._reinstate(chains)
-        self._turn_cache.clear()
+            self._turn_cache.clear()
+            self._turn_cache_bytes = 0
         return n
 
     # --- reading -----------------------------------------------------------------
@@ -1158,25 +1167,30 @@ class Store:
         )
 
     def turns(self, ids: Iterable[int]) -> dict[int, Turn]:
-        self.read_stamp()
         ids = list(dict.fromkeys(ids))
-        result = {i: self._turn_cache[i] for i in ids if i in self._turn_cache}
-        missing = [i for i in ids if i not in self._turn_cache]
-        if missing:
-            for r in self.db.execute(
-                "SELECT * FROM turns WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(missing),)
-            ):
-                result[r["id"]] = self._row_turn(r)
-        for i in ids:
-            if i in result:
-                if i not in self._turn_cache:
-                    self._turn_cache_bytes += self._turn_size(result[i])
-                self._turn_cache[i] = result[i]
-                self._turn_cache.move_to_end(i)
-                while len(self._turn_cache) > TURN_CACHE_SIZE or self._turn_cache_bytes > TURN_CACHE_BYTES:
-                    _, removed = self._turn_cache.popitem(last=False)
-                    self._turn_cache_bytes -= self._turn_size(removed)
-        return {i: result[i] for i in ids if i in result}
+        with self._lock:
+            self.read_stamp()
+            result = {i: self._turn_cache[i] for i in ids if i in self._turn_cache}
+            missing = [i for i in ids if i not in self._turn_cache]
+            if missing:
+                for r in self.db.execute(
+                    "SELECT * FROM turns WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(missing),)
+                ):
+                    result[r["id"]] = self._row_turn(r)
+            for i in ids:
+                if i in result:
+                    if i not in self._turn_cache:
+                        self._turn_cache_bytes += self._turn_size(result[i])
+                    self._turn_cache[i] = result[i]
+                    self._turn_cache.move_to_end(i)
+                    while self._turn_cache and (
+                        len(self._turn_cache) > TURN_CACHE_SIZE or self._turn_cache_bytes > TURN_CACHE_BYTES
+                    ):
+                        _, removed = self._turn_cache.popitem(last=False)
+                        self._turn_cache_bytes = max(0, self._turn_cache_bytes - self._turn_size(removed))
+                    if not self._turn_cache:
+                        self._turn_cache_bytes = 0
+            return {i: result[i] for i in ids if i in result}
 
     @staticmethod
     def _turn_size(turn: Turn) -> int:
@@ -1353,6 +1367,11 @@ class Store:
                 values.append(moment)
                 conditions.append(f"({t}.at IS NULL OR {t}.at <= ?)")
                 values.append(moment)
+            if self._has_expiry and allowed is None and not history:
+                now_iso = _iso(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None))
+                expiry_cutoff = moment if moment is not None else now_iso
+                conditions.append(f"({t}.expires IS NULL OR {t}.expires > ?)")
+                values.append(expiry_cutoff)
             if allowed is not None:
                 conditions.append(f"{t}.id IN (SELECT value FROM json_each(?))")  # nosec B608 - fixed alias, bound ids
                 values.append(json.dumps(sorted(allowed)))
@@ -1659,12 +1678,23 @@ class Store:
         from unimem import hierarchical
 
         category = {"preference": "preference", "dislike": "preference", "favorite": "preference"}
+        expires_by_fact = (
+            {
+                r[0]: r[1]
+                for r in self.db.execute(
+                    "SELECT f.id, t.expires FROM facts f JOIN turns t ON t.id=f.turn WHERE t.expires IS NOT NULL"
+                )
+            }
+            if self._has_expiry
+            else {}
+        )
         items = [
             {
                 "statement": f["statement"],
                 "category": category.get(f["kind"], "general"),
                 "scopes": [scope] if scope else [f"conversation:{self.space}"],
                 "valid_from": f["at"][:10] if f["at"] else None,
+                "expires_at": expires_by_fact.get(f["id"]),
             }
             for f in self.facts()
         ]

@@ -77,8 +77,9 @@ def _prefix_digest(rows: Sequence[dict[str, Any]]) -> str:
 def register(
     root: str, source: str, *, origin: str, segments: Sequence[str], context: Sequence[str] = ()
 ) -> dict[str, Any]:
-    from unimem import _jsonl, holdout_io, safety, unit_trials
+    from unimem import _jsonl, entitlements, holdout_io, safety, unit_trials
 
+    entitlements.require("transfer-quarantine")
     store = _store()
     store.operator()
     config = store.get(root, CONFIG, "default")
@@ -216,8 +217,9 @@ def status(root: str, source: str, *, context: Sequence[str] = ()) -> dict[str, 
 
 
 def quarantine(root: str, source: str, *, context: Sequence[str] = (), incident_id: str = "") -> dict[str, Any]:
-    from unimem import change_stream, contagion, incident, lineage, safety
+    from unimem import change_stream, contagion, entitlements, incident, lineage, safety
 
+    entitlements.require("transfer-quarantine")
     store = _store()
     store.operator()
     registration = _registration(root, source, context)

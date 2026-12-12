@@ -77,9 +77,9 @@ class TestTheScopeVocabulary:
         assert not scopes.satisfies(("write",), scopes.SCOPE_READ)
         assert not scopes.satisfies(("read",), scopes.SCOPE_WRITE)
 
-    def test_a_legacy_key_with_no_scope_list_holds_every_original_scope(self):
-        for scope in (scopes.SCOPE_READ, scopes.SCOPE_WRITE, scopes.SCOPE_ADMIN):
-            assert scopes.satisfies(None, scope)
+    def test_a_missing_scope_list_grants_nothing(self):
+        for scope in scopes.ALL_SCOPES:
+            assert not scopes.satisfies(None, scope)
             assert not scopes.satisfies((), scope)
 
     def test_a_legacy_key_does_not_gain_a_scope_added_after_it_was_issued(self):
@@ -169,6 +169,15 @@ class TestANarrowKeyCannotEscalate:
             ):
                 assert payload(await mcp.call_tool(tool, args))["error"] == "forbidden"
 
+    async def test_a_key_with_missing_scopes_is_forbidden_on_every_tool_surface(self, mcp, org):
+        with _Scoped(org, None):
+            for tool, args in (
+                ("search_traces", {"query": "x"}),
+                ("list_tags", {}),
+                ("account_usage", {}),
+            ):
+                assert payload(await mcp.call_tool(tool, args))["error"] == "forbidden"
+
     async def test_the_refusal_says_re_authenticating_will_not_help(self, mcp, org):
         with _Scoped(org, ("read",)):
             result = payload(await mcp.call_tool("vote_trace", {"id": "x", "vote": "up"}))
@@ -182,8 +191,8 @@ class TestAWideKeyStillWorks:
             result = payload(await mcp.call_tool("list_tags", {}))
         assert result.get("error") != "forbidden"
 
-    async def test_a_legacy_key_reaches_every_tool_surface(self, mcp, org):
-        with _Scoped(org, None):
+    async def test_a_default_scoped_key_reaches_every_tool_surface(self, mcp, org):
+        with _Scoped(org, scopes.DEFAULT_SCOPES):
             for tool, args in (
                 ("search_traces", {"query": "x"}),
                 ("list_tags", {}),
@@ -230,5 +239,6 @@ class TestIssuanceRecordsTheGrant:
 
 @pytest.mark.asyncio
 class TestRequireScopeOutsideARequest:
-    async def test_operator_paths_are_not_gated_by_scopes(self):
-        auth.require_scope(scopes.SCOPE_ADMIN)
+    async def test_unauthenticated_context_fails_closed_on_require_scope(self):
+        with pytest.raises(auth.ScopeDenied):
+            auth.require_scope(scopes.SCOPE_ADMIN)

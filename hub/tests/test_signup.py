@@ -20,7 +20,11 @@ def _app(session_factory, *, enabled: bool = True) -> Starlette:
 
 
 def _client(app: Starlette) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Origin": "http://test"},
+    )
 
 
 class TestAbsentUnlessEnabled:

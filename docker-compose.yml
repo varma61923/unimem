@@ -1,7 +1,7 @@
 
 services:
   db:
-    image: postgres:18@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722
+    image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
     environment:
       POSTGRES_USER: unimem
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-not-for-production}
@@ -55,7 +55,7 @@ services:
       HUB_ADMIN_TOKEN: ${HUB_ADMIN_TOKEN:-}
       HUB_METRICS_TOKEN: ${HUB_METRICS_TOKEN:-}
       HUB_RATE_LIMIT_BACKEND: ${HUB_RATE_LIMIT_BACKEND:-memory}
-      HUB_ALLOW_INSECURE_HTTP: "true"
+      HUB_ALLOW_INSECURE_HTTP: ${HUB_ALLOW_INSECURE_HTTP:-false}
       HUB_AUTH_ATTEMPTS_PER_MINUTE: ${HUB_AUTH_ATTEMPTS_PER_MINUTE:-60}
       HUB_AUTH_ATTEMPTS_BURST: ${HUB_AUTH_ATTEMPTS_BURST:-20}
       HUB_READ_RATE_LIMIT_PER_MINUTE: ${HUB_READ_RATE_LIMIT_PER_MINUTE:-300}
@@ -63,6 +63,11 @@ services:
       HUB_CONSOLE_SECRET: ${HUB_CONSOLE_SECRET:-}
       HUB_SIGNUP_ENABLED: ${HUB_SIGNUP_ENABLED:-false}
       HUB_COMMONS_EXPORT_ENABLED: ${HUB_COMMONS_EXPORT_ENABLED:-true}
+      # The Hub is a paid edition: compiled images refuse to start without a license key.
+      HUB_LICENSE_KEY: ${HUB_LICENSE_KEY:-}
+      HUB_DEPLOYMENT_MODE: ${HUB_DEPLOYMENT_MODE:-onprem}
+      # The authenticated /v1 memory, learning and records API used by the SDKs and plugins.
+      HUB_REST_API_ENABLED: ${HUB_REST_API_ENABLED:-true}
     ports:
       - "127.0.0.1:8420:8420"
     depends_on:

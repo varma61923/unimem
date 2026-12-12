@@ -6,7 +6,7 @@ import json
 import threading
 from contextlib import contextmanager
 from functools import wraps
-from typing import Any, Callable, Iterator, ParamSpec, Protocol, TypeVar
+from typing import Any, Callable, Iterator, ParamSpec, Protocol, TypeVar, cast
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -52,9 +52,10 @@ class GatewayRefused(ValueError):
     """The gateway definitively refused a request (one of `REFUSALS`): invalid, or conflicting with
     recorded state. Resending the same body can never succeed, so it must not stay queued."""
 
-    def __init__(self, status: int, code: str = "") -> None:
-        super().__init__(f"gateway refused the request with HTTP {status}" + (f" ({code})" if code else ""))
-        self.status, self.code = status, code
+    def __init__(self, status: int, code: str = "", detail: str = "") -> None:
+        message = f"gateway refused the request with HTTP {status}" + (f" ({code})" if code else "")
+        super().__init__(message + (f": {detail}" if detail else ""))
+        self.status, self.code, self.detail = status, code, detail
 
 
 class GatewayUnavailable(ConnectionError):
@@ -138,7 +139,7 @@ class HTTPGateway:
         except HTTPError as exc:
             try:
                 if exc.code in REFUSALS:
-                    raise GatewayRefused(exc.code, _error_code(exc, seconds=self.timeout)) from None
+                    raise GatewayRefused(exc.code, *_error_parts(exc, seconds=self.timeout)) from None
                 raise GatewayUnavailable(exc.code, _error_code(exc, seconds=self.timeout)) from None
             finally:
                 exc.close()
@@ -154,6 +155,19 @@ def _error_code(exc: HTTPError, *, seconds: float = 10) -> str:
         return fp.text(str(error.get("code", "")), "gateway error code", 64) if isinstance(error, dict) else ""
     except Exception:
         return ""
+
+
+def _error_parts(exc: HTTPError, *, seconds: float = 10) -> tuple[str, str]:
+    """The gateway's error code and its human-readable message (e.g. how to fix the request)."""
+    try:
+        error = json.loads(read_within(exc, 4096, seconds)).get("error", {})
+        if not isinstance(error, dict):
+            return "", ""
+        code = fp.text(str(error.get("code", "")), "gateway error code", 64)
+        message = str(error.get("message", ""))[:300]
+        return code, "".join(ch for ch in message if ch.isprintable())
+    except Exception:
+        return "", ""
 
 
 class RobotLearningClient:
@@ -705,8 +719,44 @@ def working_memory_node(
 
         node.create_subscription(message_type, topic, callback, 10)
 
-    subscribe(config["add"], lambda body: memory.add(**body))
-    subscribe(config["query"], lambda body: memory.retrieve(**body))
+    _ROS_ADD_FIELDS = {
+        "scopes",
+        "memory_type",
+        "source_trace_id",
+        "valid_from",
+        "valid_until",
+        "expires_at",
+        "category",
+        "confidence",
+        "local",
+    }
+
+    def _add_message(body: dict[str, Any]) -> dict[str, Any]:
+        unknown = set(body) - _ROS_ADD_FIELDS - {"text", "statement"}
+        if unknown:
+            raise ValueError(f"unsupported ROS add fields: {', '.join(sorted(unknown))}")
+        kwargs: dict[str, Any] = {}
+        for key in _ROS_ADD_FIELDS:
+            if key in body:
+                kwargs[key] = body[key]
+        text = body.get("text") if "text" in body else body.get("statement")
+        if not isinstance(text, str):
+            raise ValueError("ROS add requires string text")
+        return cast(dict[str, Any], memory.add(text, **kwargs))
+
+    def _query_message(body: dict[str, Any]) -> dict[str, Any]:
+        allowed = {"budget", "scopes", "category", "as_of", "space", "channels"}
+        unknown = set(body) - allowed - {"query"}
+        if unknown:
+            raise ValueError(f"unsupported ROS query fields: {', '.join(sorted(unknown))}")
+        query = body.get("query")
+        if not isinstance(query, str):
+            raise ValueError("ROS query requires string query")
+        kwargs: dict[str, Any] = {key: body[key] for key in allowed if key in body}
+        return cast(dict[str, Any], memory.retrieve(query, **kwargs))
+
+    subscribe(config["add"], _add_message)
+    subscribe(config["query"], _query_message)
     if root is not None:
         subscribe(
             config["consolidate"],

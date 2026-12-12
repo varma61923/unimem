@@ -289,6 +289,7 @@ class SQLiteVectorIndex(_Scoped):
                 raise RuntimeError("vector index is closing or closed")
             self._pending += 1
         finished = False
+        submitted = False
 
         def finish() -> None:
             nonlocal finished
@@ -298,6 +299,10 @@ class SQLiteVectorIndex(_Scoped):
                     self._pending -= 1
                     self._activity.notify_all()
 
+        def mark_submitted() -> None:
+            nonlocal submitted
+            submitted = True
+
         def execute() -> T:
             try:
                 return function()
@@ -305,10 +310,13 @@ class SQLiteVectorIndex(_Scoped):
                 finish()
 
         try:
-            return await STORE_WORKERS.run(execute)
+            return await STORE_WORKERS.run_tracked(mark_submitted, execute)
         except asyncio.CancelledError:
-            # The accepted worker retains its pending slot until it actually
-            # completes. Closing cannot abandon a cancelled caller's write.
+            # If the worker was submitted, it retains its pending slot until
+            # completion; if cancelled before submission, decrement immediately
+            # so close() cannot deadlock.
+            if not submitted:
+                finish()
             raise
         except BaseException:
             finish()  # Also handles rejection before a worker was submitted.

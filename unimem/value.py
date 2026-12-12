@@ -153,7 +153,13 @@ class PolicyEffect:
         return self.effect * self.n_treated
 
 
-def policy_effect(assignments, min_arm: int = experiment.DEFAULT_MIN_ARM, alpha: float = 0.05) -> PolicyEffect:
+def policy_effect(
+    assignments,
+    min_arm: int = experiment.DEFAULT_MIN_ARM,
+    alpha: float = 0.05,
+    *,
+    sequential: bool = False,
+) -> PolicyEffect:
     """Estimate the whole memory policy's effect, on unique occasions."""
     treated_success: dict[str, bool] = {}
     treated_any: dict[str, bool] = {}
@@ -167,10 +173,10 @@ def policy_effect(assignments, min_arm: int = experiment.DEFAULT_MIN_ARM, alpha:
             treated_any[occasion] = treated_any[occasion] or bool(getattr(row, "injected", False))
             continue
         treated_any[occasion] = treated_any.get(occasion, False) or bool(getattr(row, "injected", False))
-        if occasion in treated_success:
-            treated_success[occasion] = treated_success[occasion] and bool(succeeded)
-        else:
-            treated_success[occasion] = bool(succeeded)
+        value = bool(succeeded)
+        if occasion in treated_success and treated_success[occasion] != value:
+            raise ValueError(f"conflicting succeeded outcomes for occasion {occasion!r}")
+        treated_success[occasion] = value
 
     n_treated = n_control = s_treated = s_control = 0
     for occasion, succeeded in treated_success.items():
@@ -208,7 +214,22 @@ def policy_effect(assignments, min_arm: int = experiment.DEFAULT_MIN_ARM, alpha:
 
     effect = rate_treated - rate_control
     _, p_value = experiment.two_proportion_test(s_treated, n_treated, s_control, n_control)
-    ci_low, ci_high = experiment.diff_confidence_interval(s_treated, n_treated, s_control, n_control)
+    if sequential:
+        target = experiment.required_n_per_arm(
+            experiment.SEQUENTIAL_TARGET_EFFECT_MULTIPLE * experiment.DEFAULT_PRACTICAL_EFFECT, 0.5
+        )
+        ci_low, ci_high = experiment.anytime_confidence_interval(
+            s_treated,
+            n_treated,
+            s_control,
+            n_control,
+            alpha=alpha,
+            target_n_per_arm=target,
+        )
+        significant = ci_low > 0.0 or ci_high < 0.0
+    else:
+        ci_low, ci_high = experiment.diff_confidence_interval(s_treated, n_treated, s_control, n_control)
+        significant = p_value < alpha
     return PolicyEffect(
         n_treated=n_treated,
         n_control=n_control,
@@ -218,7 +239,7 @@ def policy_effect(assignments, min_arm: int = experiment.DEFAULT_MIN_ARM, alpha:
         ci_low=ci_low,
         ci_high=ci_high,
         p_value=p_value,
-        significant=p_value < alpha,
+        significant=significant,
         readable=True,
     )
 
@@ -311,6 +332,8 @@ def verify_ledger(entries: list[LedgerEntry]) -> int | None:
     for position, entry in enumerate(entries):
         if entry.previous_hash != previous or entry.index != position:
             return position
+        if not math.isclose(entry.money, round(entry.occasions_improved * entry.rate, 2), rel_tol=0.0, abs_tol=1e-9):
+            return position
         row = _FIELD_SEP.join(
             (
                 str(entry.index),
@@ -372,14 +395,12 @@ def sign_ledger(
     issued_at: str,
     evidence_digest: str = "",
     prereg_fingerprint: str = "",
+    record_digest: str = "",
 ) -> str:
-    payload = (
-        _SIGNATURE_DOMAIN
-        + _FIELD_SEP.encode("utf-8")
-        + _FIELD_SEP.join((org_id, issued_at, ledger_root(entries), evidence_digest, prereg_fingerprint)).encode(
-            "utf-8"
-        )
-    )
+    fields = [org_id, issued_at, ledger_root(entries), evidence_digest, prereg_fingerprint]
+    if record_digest:
+        fields.append(record_digest)
+    payload = _SIGNATURE_DOMAIN + _FIELD_SEP.encode("utf-8") + _FIELD_SEP.join(fields).encode("utf-8")
     return hmac.new(key, payload, hashlib.sha256).hexdigest()
 
 
@@ -392,6 +413,7 @@ def verify_ledger_signature(
     issued_at: str,
     evidence_digest: str = "",
     prereg_fingerprint: str = "",
+    record_digest: str = "",
 ) -> bool:
     expected = sign_ledger(
         entries,
@@ -400,8 +422,9 @@ def verify_ledger_signature(
         issued_at=issued_at,
         evidence_digest=evidence_digest,
         prereg_fingerprint=prereg_fingerprint,
+        record_digest=record_digest,
     )
-    return hmac.compare_digest(expected, signature)
+    return isinstance(signature, str) and signature.isascii() and hmac.compare_digest(expected, signature)
 
 
 def _check_aggregate(counted_slugs: list[str], overlap: OccasionOverlap | None) -> tuple[bool, str]:
@@ -447,7 +470,8 @@ def compute(
         isinstance(value_per_occasion, (int, float)) and math.isfinite(value_per_occasion) and value_per_occasion >= 0
     ):
         raise ValueError(f"value_per_occasion must be a finite, non-negative number, got {value_per_occasion!r}")
-    policy = policy_effect(assignments) if assignments is not None else None
+    is_sequential = any(getattr(e, "e_value", None) is not None for e in effects)
+    policy = policy_effect(assignments, sequential=is_sequential) if assignments is not None else None
     if assignments is not None and overlap is None:
         overlap = overlap_from_assignments(assignments)
 
@@ -500,6 +524,7 @@ def compute(
     unselected_total = 0.0
     variance = 0.0
     counted = 0
+    sequential_half_width = 0.0
     for effect in effects:
         improved = effect.effect * effect.n_injected
         item_low = effect.ci_low * effect.n_injected
@@ -570,8 +595,9 @@ def compute(
             total += improved
             item_se = abs(item_high - item_low) / (2.0 * _Z_95)
             variance += item_se * item_se
+            sequential_half_width += abs(item_high - item_low) / 2.0
 
-    ci_half_width = _Z_95 * math.sqrt(variance)
+    ci_half_width = sequential_half_width if is_sequential else _Z_95 * math.sqrt(variance)
     low = total - ci_half_width
     high = total + ci_half_width
 
@@ -669,7 +695,7 @@ def render(report: ValueReport, unit: str = "occasion") -> str:
     if money is not None and money_range is not None:
         low, high = money_range
         lines += [
-            f"At the {report.value_per_occasion:,.2f} per resolved {unit} you supplied, "
+            f"At the {report.rate:,.2f} per resolved {unit} you supplied, "
             f"that is **{money:+,.0f}** ({low:+,.0f} to {high:+,.0f}).",
             "",
             f"_The {unit} count is measured here; the rate is yours. This repository "

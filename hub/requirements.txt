@@ -20,8 +20,8 @@
 # rather than covering CI's whole 3.10/3.11/3.12 matrix.
 
 mcp==2.3.0                 # MCP server transport (streamable-http), also pulls starlette + uvicorn
-httpx==0.28.1               # direct HTTP integrations outside the MCP transport
-httpx2==2.16.0             # MCP 2.3's native transport client; also pinned in the transitive lock
+httpx==0.29.0               # direct HTTP integrations outside the MCP transport
+httpx2==2.16.2             # MCP 2.3's native transport client; also pinned in the transitive lock
 # 2.0.54 is the newest release that still supports Python 3.10, which this
 # project's CI matrix and ruff target-version both include. sqlalchemy >= 2.1.0
 # is Python >= 3.11 only, so pinning higher silently drops 3.10 support.
@@ -33,7 +33,7 @@ jsonschema==4.26.0         # protocol/schemas/*.json validation
 PyJWT==2.15.1              # OIDC bearer-token verification (hub/sso.py) -- was
                            # only ever a transitive dependency before; now
                            # imported directly, so it is pinned directly too
-cryptography==50.0.2       # AES-256-GCM envelope encryption for WebhookEndpoint.url
+cryptography==51.0.1       # AES-256-GCM envelope encryption for WebhookEndpoint.url
                            # (hub/encryption.py) -- same story as PyJWT above: this was
                            # already resolving as a transitive dependency (underneath
                            # mcp/httpx2's own TLS stack; see hub/requirements-lock.txt,
@@ -49,7 +49,7 @@ cryptography==50.0.2       # AES-256-GCM envelope encryption for WebhookEndpoint
 # 2.2.6 is the newest release that still supports Python 3.10, which this
 # project's CI matrix and ruff target-version both include. numpy >= 2.3.0
 # is Python >= 3.11 only, so pinning higher silently drops 3.10 support.
-numpy==2.5.4
+numpy==2.5.5
 
 PyYAML==6.0.3
-pydantic==2.14.3          # validated provider configurations; already pinned transitively in the image lock
+pydantic==2.14.4          # validated provider configurations; already pinned transitively in the image lock

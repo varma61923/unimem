@@ -47,8 +47,34 @@ if [[ "${IN_PLACE}" == "true" ]]; then
   DEST="${SCRIPT_DIR}"
 fi
 
-DEST_CANONICAL=$(mkdir -p "${DEST}" 2>/dev/null && cd "${DEST}" 2>/dev/null && pwd -P || echo "${DEST}")
-if [[ "${DEST_CANONICAL}" == "/" || "${DEST_CANONICAL}" == "/etc" || "${DEST_CANONICAL}" == "/bin" || "${DEST_CANONICAL}" == "/sbin" || "${DEST_CANONICAL}" == "/usr" || "${DEST_CANONICAL}" == "/var" || "${DEST_CANONICAL}" == "/home" || -z "${DEST}" ]]; then
+if [[ -z "${DEST}" ]]; then
+  echo "[ERROR] Install destination cannot be empty." >&2
+  exit 1
+fi
+
+if [[ -L "${DEST}" ]]; then
+  echo "[ERROR] Refusing to install into a symlink destination: ${DEST}" >&2
+  exit 1
+fi
+
+case "${DEST}" in
+  /|/etc|/etc/*|/bin|/bin/*|/sbin|/sbin/*|/usr|/usr/*|/var|/var/*|/home)
+    echo "[ERROR] Refusing to install into system root or protected directory: ${DEST}" >&2
+    exit 1
+    ;;
+esac
+
+if [[ -d "${DEST}" ]]; then
+  DEST_CANONICAL=$(cd "${DEST}" && pwd -P)
+else
+  PARENT_DIR=$(dirname "${DEST}")
+  PARENT_CANONICAL=$(mkdir -p "${PARENT_DIR}" && cd "${PARENT_DIR}" && pwd -P)
+  DEST_TRIMMED="${DEST%/}"
+  DEST_TRIMMED="${DEST_TRIMMED:-/}"
+  DEST_CANONICAL="${PARENT_CANONICAL%/}/${DEST_TRIMMED##*/}"
+fi
+
+if [[ "${DEST_CANONICAL}" == "/" || "${DEST_CANONICAL}" == "/etc" || "${DEST_CANONICAL}" == "/bin" || "${DEST_CANONICAL}" == "/sbin" || "${DEST_CANONICAL}" == "/usr" || "${DEST_CANONICAL}" == "/var" || "${DEST_CANONICAL}" == "/home" ]]; then
   echo "[ERROR] Refusing to install into system root or protected directory: ${DEST}" >&2
   exit 1
 fi
@@ -106,6 +132,7 @@ else
       --exclude='memory/benchmark_reports/' \
       --exclude='.venv' \
       --exclude='venv' \
+      --exclude='.license*' \
       --include='.env.example' \
       --include='*/.env.example' \
       --exclude='.env' \
@@ -114,10 +141,10 @@ else
   else
     # Exclude build outputs before copying; generated SDK caches may contain
     # unreadable compiler locks and are never part of an installed skill.
-    tar -C "${SCRIPT_DIR}" --exclude='.git' --exclude='__pycache__' --exclude='*.pyc' \
-      --exclude='node_modules' --exclude='.venv' --exclude='.pytest_cache' --exclude='.ruff_cache' \
+    tar -C "${SCRIPT_DIR}" --exclude='.git' --exclude='__pycache__' --exclude='*.pyc' --exclude='*.pyo' \
+      --exclude='node_modules' --exclude='.venv' --exclude='venv' --exclude='.pytest_cache' --exclude='.ruff_cache' \
       --exclude='./sdk/rust/target' --exclude='./sdk/jvm/target' --exclude='./sdk/generated' \
-      --exclude='build' --exclude='dist' --exclude='target' --exclude='.env' --exclude='.env.*' \
+      --exclude='build' --exclude='dist' --exclude='target' --exclude='.license*' --exclude='.env' --exclude='.env.*' \
       --exclude='.terraform' --exclude='.gradle' --exclude='.intellijPlatform' --exclude='.mypy_cache' \
       --exclude='*.tfstate' --exclude='*.tfstate.*' --exclude='*.tfplan' --exclude='*.tfvars' \
       --exclude='./memory/attention/index.npz' --exclude='./memory/benchmark_reports' -cf - . | tar -C "${DEST}" -xf -
@@ -136,14 +163,16 @@ if [[ "${INSTALL_DEPS}" == "true" ]]; then
   else
     "${PYTHON}" -m pip install --quiet -r "${REQS}" \
       && echo "      Done." \
-      || { echo "      [WARN] pip install failed. You may need to install manually:"; \
-           echo "             ${PYTHON} -m pip install -r ${REQS}"; }
+      || { echo "      [ERROR] pip install failed. Install manually with:" >&2; \
+           echo "              ${PYTHON} -m pip install -r ${REQS}" >&2; \
+           exit 1; }
   fi
   echo "      Installing the unimem package (registers the 'unimem' command) ..."
   "${PYTHON}" -m pip install --quiet -e "${DEST}" \
     && echo "      Done." \
-    || { echo "      [WARN] pip install -e failed. You may need to install manually:"; \
-         echo "             ${PYTHON} -m pip install -e ${DEST}"; }
+    || { echo "      [ERROR] pip install -e failed. Install manually with:" >&2; \
+         echo "              ${PYTHON} -m pip install -e ${DEST}" >&2; \
+         exit 1; }
 else
   echo "[2/4] Skipping dependency install (--no-deps)."
 fi

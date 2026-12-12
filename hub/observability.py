@@ -45,8 +45,9 @@ class JsonLogFormatter(logging.Formatter):
         request_id = current_request_id.get()
         if request_id:
             payload["request_id"] = request_id
+        exc_text: str | None = None
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            exc_text = self.formatException(record.exc_info)
         for key, value in record.__dict__.items():
             if key not in _STANDARD_LOGRECORD_ATTRS and not key.startswith("_"):
                 try:
@@ -54,9 +55,19 @@ class JsonLogFormatter(logging.Formatter):
                     payload[key] = value
                 except (TypeError, ValueError):
                     payload[key] = repr(value)
+        from unimem import memory_guard
         from unimem.telemetry import _safe_fields
 
-        return json.dumps(_safe_fields(payload), default=str)
+        safe_payload = _safe_fields(payload)
+        if exc_text is not None:
+            if len(exc_text) > 8192:
+                exc_text = "...\n" + exc_text[-8188:]
+            clean_exc, _ = memory_guard.sanitize_metadata(
+                exc_text,
+                pii=memory_guard.privacy_redaction_enabled(),
+            )
+            safe_payload["exception"] = clean_exc
+        return json.dumps(safe_payload, default=str)
 
 
 def configure_logging(level: str = "INFO") -> None:
@@ -81,6 +92,9 @@ def _resolve_request_id(client_supplied: str | None) -> str:
     return str(uuid.uuid4())
 
 
+_NO_STORE_PREFIXES = ("/app", "/admin", "/api/", "/mcp", "/scim/", "/v1/")
+
+
 class RequestContextMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, logger_name: str = "unimem.hub.request"):
         super().__init__(app)
@@ -99,6 +113,9 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             response.headers.setdefault("X-Frame-Options", "DENY")
             response.headers.setdefault("Referrer-Policy", "no-referrer")
             response.headers.setdefault("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+            if request.url.path == "/app" or request.url.path.startswith(_NO_STORE_PREFIXES):
+                response.headers.setdefault("Cache-Control", "no-store")
+                response.headers.setdefault("Pragma", "no-cache")
             return response
         finally:
             duration_ms = round((time.perf_counter() - started) * 1000, 2)

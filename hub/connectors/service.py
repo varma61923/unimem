@@ -10,6 +10,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -218,7 +219,13 @@ async def _handle(session, module, snapshot, headers, payload, delivery, now) ->
     claimed = (
         await session.execute(
             pg_insert(ConnectorDelivery)
-            .values(org_id=snapshot["org_id"], connector_id=snapshot["id"], delivery_id=delivery, dry_run=dry)
+            .values(
+                org_id=snapshot["org_id"],
+                connector_id=snapshot["id"],
+                delivery_id=delivery,
+                dry_run=dry,
+                received_at=now,
+            )
             .on_conflict_do_nothing(constraint="uq_connector_delivery")
             .returning(ConnectorDelivery.id)
         )
@@ -266,9 +273,11 @@ async def _handle(session, module, snapshot, headers, payload, delivery, now) ->
 
 async def _finish(session, snapshot, delivery_row_id, outcome: str, now) -> None:
     row = await session.get(ConnectorDelivery, delivery_row_id)
-    row.outcome = outcome[:500]
+    if row is not None:
+        row.outcome = outcome[:500]
     connector = await session.get(Connector, snapshot["id"])
-    connector.last_event_at = now
+    if connector is not None:
+        connector.last_event_at = now
 
 
 async def _record(session, org_id: str, occasion_id: str, succeeded: bool, actor: str) -> int:
@@ -280,7 +289,7 @@ async def _apply(session, snapshot, sig: base.Signal, now: datetime, dry: bool) 
     org_id, cid = snapshot["org_id"], snapshot["id"]
     actor = f"connector:{snapshot['provider']}:{cid[:8]}"
     window = float(snapshot["config"].get("window_days", 0))
-    info: dict[str, str | int] = {"kind": sig.kind, "occasion_id": sig.occasion_id, "event": sig.event_id}
+    info: dict[str, Any] = {"kind": sig.kind, "occasion_id": sig.occasion_id, "event": sig.event_id}
 
     if sig.kind == base.CANDIDATE:
         if window <= 0:
@@ -318,18 +327,25 @@ async def _apply(session, snapshot, sig: base.Signal, now: datetime, dry: bool) 
     else:
         info["action"] = "reversal ignored: names neither an occasion nor a reference"
         return info
-    pending = (await session.execute(query.with_for_update())).scalars().first()
-    if pending is None:
+    pending_rows = list((await session.execute(query.with_for_update())).scalars().all())
+    if not pending_rows:
         info["action"] = (
             f"reversal ignored: nothing pending ({sig.occasion_id or sig.ref[:12]}); already final or never seen"
         )
         return info
-    info["occasion_id"] = pending.occasion_id
-    info["action"] = f"failure {pending.occasion_id} (reversed inside its window)"
+    occasions = [p.occasion_id for p in pending_rows]
+    info["occasion_id"] = occasions[0]
+    if len(occasions) > 1:
+        info["occasion_ids"] = occasions
+        info["action"] = f"failure {', '.join(occasions)} (reversed inside window)"
+    else:
+        info["action"] = f"failure {occasions[0]} (reversed inside its window)"
     if not dry:
-        occasion = pending.occasion_id
-        await session.delete(pending)
-        info["resolved"] = await _record(session, org_id, occasion, False, actor)
+        resolved = 0
+        for pending in pending_rows:
+            await session.delete(pending)
+            resolved += await _record(session, org_id, pending.occasion_id, False, actor)
+        info["resolved"] = resolved
     return info
 
 
@@ -337,8 +353,14 @@ async def finalize_matured(session_factory, *, now: datetime | None = None, limi
     """Record success for every candidate whose window has passed with no reversal."""
     now = now or datetime.now(timezone.utc)
     async with session_scope(session_factory, operator=True) as session:
+        # Only providers with signed timestamp freshness windows can safely trim old ledger entries;
+        # github/greenhouse lack signed request timestamps so their replay ledger is kept intact.
+        timestamped = select(Connector.id).where(Connector.provider.in_(("zendesk", "intercom")))
         await session.execute(
-            delete(ConnectorDelivery).where(ConnectorDelivery.received_at < now - timedelta(days=LEDGER_RETENTION_DAYS))
+            delete(ConnectorDelivery).where(
+                ConnectorDelivery.received_at < now - timedelta(days=LEDGER_RETENTION_DAYS),
+                ConnectorDelivery.connector_id.in_(timestamped),
+            )
         )
         due = (
             await session.execute(

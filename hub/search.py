@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Sequence
 
 from sqlalchemy import Float, cast, func, literal, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.sql import ColumnElement
 
@@ -61,6 +65,54 @@ def term_frequency_stmt(org_id: str, query: str, budget: int | None = None, *, p
     )
     df = select(func.count()).select_from(capped).correlate(lex).scalar_subquery()
     return select(lex.c.lexeme.label("lexeme"), df.label("df")).select_from(lex)
+
+
+_DF_CACHE_TTL_SECONDS = 15.0
+_DF_CACHE_MAX_ENTRIES = 512
+_df_cache: OrderedDict[tuple[str, str, int, str], tuple[float, tuple[tuple[str, int], ...]]] = OrderedDict()
+_df_cache_lock = threading.Lock()
+
+
+async def cached_term_frequencies(
+    session,
+    org_id: str,
+    query: str,
+    budget: int | None = None,
+    *,
+    predicate=None,
+) -> list[tuple[str, int]]:
+    resolved_budget = RANK_BUDGET if budget is None else budget
+    pred_key: str | None = "none"
+    if predicate is not None:
+        try:
+            pred_key = str(predicate.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+        except Exception:
+            pred_key = None
+
+    cache_key: tuple[str, str, int, str] | None = None
+    if resolved_budget >= 100 and pred_key is not None:
+        cache_key = (org_id, query.strip().lower(), resolved_budget, pred_key)
+        now = time.monotonic()
+        with _df_cache_lock:
+            entry = _df_cache.get(cache_key)
+            if entry is not None:
+                cached_at, pairs = entry
+                if now - cached_at <= _DF_CACHE_TTL_SECONDS:
+                    _df_cache.move_to_end(cache_key)
+                    return list(pairs)
+                del _df_cache[cache_key]
+
+    rows = (
+        await session.execute(term_frequency_stmt(org_id, query, budget=resolved_budget, predicate=predicate))
+    ).all()
+    pairs = tuple((row.lexeme, int(row.df)) for row in rows)
+    if cache_key is not None:
+        with _df_cache_lock:
+            _df_cache[cache_key] = (time.monotonic(), pairs)
+            _df_cache.move_to_end(cache_key)
+            while len(_df_cache) > _DF_CACHE_MAX_ENTRIES:
+                _df_cache.popitem(last=False)
+    return list(pairs)
 
 
 def _sql_escape(lexeme: ColumnElement) -> ColumnElement:

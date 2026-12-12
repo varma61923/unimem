@@ -9,4 +9,5 @@ spec:
   selector:
     matchLabels:
       app: {{ include "hub.name" . }}
+      component: server
 {{- end }}

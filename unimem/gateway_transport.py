@@ -125,10 +125,16 @@ def make_http_server(
         def parse_request(self) -> bool:
             if not super().parse_request():
                 return False
-            for name in ("Host", "Authorization", "Origin"):
+            for name in ("Host", "Authorization", "Origin", "X-Container-Tag", "Container-Tag"):
                 if len(self.headers.get_all(name, [])) > 1:
                     self._fail(400, "ambiguous_header", f"send at most one {name} header")
                     return False
+            container_tags = {
+                v for name in ("X-Container-Tag", "Container-Tag") for v in self.headers.get_all(name, []) if v
+            }
+            if len(container_tags) > 1:
+                self._fail(400, "ambiguous_header", "conflicting container tag headers")
+                return False
             # A persistent stream must have one unambiguous framing rule.
             # Reject unsupported encodings even when they omit 'chunked'.
             if self.headers.get_all("Transfer-Encoding"):
@@ -185,10 +191,21 @@ def make_http_server(
             self._send(_json(status, {"error": {"code": code, "message": message}}))
             self.close_connection = True
 
+        def _require_host(self) -> bool:
+            host = (self.headers.get("Host") or "").strip()
+            if not host:
+                self._fail(400, "bad_host", "Host header is required")
+                return False
+            return True
+
         def do_GET(self):  # noqa: N802
+            if not self._require_host():
+                return
             self._send(gateway.handle("GET", self.path, dict(self.headers.items())))
 
         def do_POST(self):  # noqa: N802
+            if not self._require_host():
+                return
             if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
                 return self._fail(411, "length_required", "send a Content-Length, not chunked encoding")
             try:
@@ -342,9 +359,22 @@ def serve_stdio(gateway: Gateway, stdin: TextIO, stdout: TextIO) -> int:
             if response.stream is None:
                 response_body = json.loads(response.body)
             else:
+                from unimem.gateway import MAX_BODY_BYTES
+
+                chunks = bytearray()
+                stream = response.stream
+                try:
+                    for chunk in stream:
+                        chunks.extend(chunk)
+                        if len(chunks) > MAX_BODY_BYTES:
+                            raise ValueError("streaming response exceeded maximum buffer size")
+                finally:
+                    close_fn = getattr(stream, "close", None)
+                    if callable(close_fn):
+                        close_fn()
                 response_body = {
                     "content_type": response.content_type,
-                    "data": b"".join(response.stream).decode("utf-8"),
+                    "data": bytes(chunks).decode("utf-8"),
                     "headers": response.headers,
                 }
             reply = {"id": request_id, "status": response.status, "body": response_body}

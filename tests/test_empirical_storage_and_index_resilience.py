@@ -204,7 +204,8 @@ class TestAtomicWritingAndCleanup:
         target_file = tmp_path / "protected_file.md"
         target_file.write_text("ORIGINAL_SAFE_CONTENT", encoding="utf-8")
 
-        with patch("yaml.safe_dump", side_effect=IOError("Simulated write interruption")):
+        # frontmatter.write serializes with yaml.dump(Dumper=_NoAliasDumper).
+        with patch("yaml.dump", side_effect=IOError("Simulated write interruption")):
             with pytest.raises(IOError, match="Simulated write interruption"):
                 frontmatter.write(
                     str(target_file),

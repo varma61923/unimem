@@ -583,6 +583,24 @@ class TestHardening:
         await service.finalize_matured(session_factory, now=late)
         assert await _count(session_factory, ConnectorDelivery) == 0
 
+    async def test_one_revert_reverses_every_pending_occasion_on_that_commit(self, session_factory):
+        org = await _org(session_factory)
+        cid = await _connector(session_factory, org, "github", GH_SECRET, config={"window_days": 14})
+        for occ in ("101", "102"):
+            await _occasion(session_factory, org, occ)
+            pr = _fixture("github_pull_request_closed.json")
+            pr["number"] = int(occ)
+            pr["pull_request"]["number"] = int(occ)
+            pr["pull_request"]["merged"] = True
+            pr["pull_request"]["merge_commit_sha"] = "a" * 40
+            await _post(session_factory, cid, *_gh(pr, "pull_request", f"pr-{occ}"))
+        push = _fixture("github_push_master.json")
+        push["commits"] = [{"message": f"This reverts commit {'a' * 40}."}]
+        res = await _post(session_factory, cid, *_gh(push, "push", "rev-all"))
+        assert res.status == 200
+        assert await _outcome(session_factory, org, "101") is False
+        assert await _outcome(session_factory, org, "102") is False
+
 
 class TestGreenhouseRecruitingFlow:
     SECRET = "greenhouse-secret-key"
@@ -685,3 +703,13 @@ class TestIntercomSupportFlow:
         result = await _post(session_factory, cid, *self._signed("conversation.admin.closed", age_seconds=5 * 3600))
         assert result.status == 401
         assert await _outcome(session_factory, org, "1295") is None
+
+    async def test_missing_or_non_numeric_created_at_fails_closed(self, session_factory):
+        org, cid = await self._setup(session_factory, window_days=0)
+        payload = _fixture("intercom_notification_company_created.json")
+        payload.update(topic="conversation.admin.closed", id="notif-no-ts")
+        payload.pop("created_at", None)
+        body = json.dumps(payload).encode()
+        headers = {"X-Hub-Signature": "sha1=" + hmac.new(self.SECRET.encode(), body, hashlib.sha1).hexdigest()}
+        result = await _post(session_factory, cid, headers, body)
+        assert result.status == 401

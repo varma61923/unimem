@@ -247,7 +247,7 @@ def _memory_id(item_id: str) -> str:
 
 
 def _lessons(root: str, question: str, as_of: str | None, k: int, scope: str = "") -> list[Item]:
-    from unimem import frontmatter, lesson_admission, lesson_cache, retrieval, retrieval_io
+    from unimem import frontmatter, injection_guard, lesson_admission, lesson_cache, retrieval, retrieval_io
 
     active, term_cache = lesson_cache.load_active_with_terms(root, None)
     active = lesson_cache.filter_eligible(active, as_of=as_of, scope=scope)
@@ -266,6 +266,8 @@ def _lessons(root: str, question: str, as_of: str | None, k: int, scope: str = "
         except Exception:  # noqa: BLE001 - an unreadable lesson is skipped, not fatal
             continue
         if not lesson_cache.fresh_eligible(r.path, fm, r.slug, as_of=as_of, root=root, body=body, scope=scope):
+            continue
+        if injection_guard.injection_labels({"slug": str(r.slug), "name": str(fm.get("name", ""))}):
             continue
         text = f"{r.slug}: {fm.get('description', '')}".strip(": ")
         rule = _rule(body)
@@ -389,10 +391,11 @@ def _dense_facts(root: str, question: str, as_of: str | None, k: int, scope: str
 
                 with fact_store.transaction(root) as current:
                     resolver = EvidenceResolver(root, current)
-                    lineage_blocked = memory_authority.lineage_checker(root)
+                    admitted = memory_authority.fact_read_checker(root)
+                    hydrated = current.get_many(list(candidate_scores)) if len(candidate_scores) > 1 else None
                     ranked = []
                     for identity, cosine in candidate_scores.items():
-                        fact = current.get(identity)
+                        fact = current.get(identity) if hydrated is None else hydrated.get(identity)
                         if (
                             fact is None
                             or fact.forgotten
@@ -402,7 +405,7 @@ def _dense_facts(root: str, question: str, as_of: str | None, k: int, scope: str
                             and scope not in fact.scopes
                             or not hierarchical._valid_at(fact, moment)
                             or hierarchical._is_expired(fact, moment)
-                            or lineage_blocked(fact.id)
+                            or not admitted(fact)
                         ):
                             continue
                         if fact.evidence_bound and not resolver.assess(fact.id).eligible:
@@ -471,7 +474,7 @@ def _facts(
     scope: str = "",
     fact_scorer: str = "overlap-v1",
 ) -> list[Item]:
-    from unimem import fact_index, hierarchical
+    from unimem import fact_index, hierarchical, memory_authority
     from unimem.fact_evidence import EvidenceResolver
 
     ranked = hierarchical.search_facts(root, question, as_of=as_of, limit=k, scope=scope, scorer=fact_scorer)
@@ -479,6 +482,7 @@ def _facts(
     ranked = _hybrid(ranked, dense, k)
     current_facts = fact_index.snapshot_facts(root)
     resolver = EvidenceResolver(root, current_facts, as_of=as_of)
+    admitted = memory_authority.fact_read_checker(root)
     output = []
     remaining = evidence_budget
     for fact, score in ranked:
@@ -489,6 +493,7 @@ def _facts(
             current is None
             or current.to_dict() != fact.to_dict()
             or not resolver._fact_live(current)
+            or not admitted(current)
             or scope
             and current.scopes
             and scope not in current.scopes

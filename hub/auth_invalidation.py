@@ -47,6 +47,7 @@ async def listen(database_url: str, stop_event: asyncio.Event, *, connect=None) 
             finally:
                 stop_wait.cancel()
                 lost_wait.cancel()
+                await asyncio.gather(stop_wait, lost_wait, return_exceptions=True)
             if lost.is_set() and not stop_event.is_set():
                 logger.warning("auth invalidation listener lost its connection; caching is off until it returns")
         except asyncio.CancelledError:

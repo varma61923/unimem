@@ -49,16 +49,17 @@ async def test_console_cookie_cannot_outlive_delegate_enrollment(session_factory
 
     from hub import console
     from hub.models import ApiKey
+    from hub.tests.test_console import _client as _console_client
 
     org, raw_key = await _org_with_key(session_factory)
     directory = str(tmp_path / "delegation")
     configured = replace(config, capability_directory=directory)
     app = Starlette()
     console.add_console_routes(app, session_factory, console_secret="test-secret", config=configured)
-    async with client(app) as browser:
+    async with _console_client(app, secret="test-secret") as browser:
         response = await browser.post("/app/signin", data={"api_key": raw_key})
         assert response.status_code == 303
-        assert (await browser.get("/app/signout")).status_code == 200
+        assert (await browser.get("/app")).status_code == 200
         async with session_scope(session_factory) as session:
             principal = await auth.verify_api_key(session, raw_key)
         keyfile = tmp_path / "delegate.key"
@@ -74,7 +75,7 @@ async def test_console_cookie_cannot_outlive_delegate_enrollment(session_factory
         # Both read access and credential issuance must be refused using the
         # very same cookie that worked before enrollment.
         for response in (
-            await browser.get("/app/signout"),
+            await browser.get("/app"),
             await browser.post("/app/keys/issue", data={"scopes": "read"}),
         ):
             assert response.status_code == 303

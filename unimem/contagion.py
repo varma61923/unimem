@@ -195,7 +195,8 @@ def reretrieve(
         if not isinstance(proposed, list) or len(proposed) > 512:
             raise ValueError("UniMem independent-source retriever exceeded its bound")
         fresh = store.admit(root, [fp.text(r["id"]) for r in proposed], context=context)
-        ids = sorted(set(ids) | set(fresh))
+        extra = sorted(set(fresh) - set(ids))[: max(0, 512 - len(ids))]
+        ids = sorted(set(ids) | set(extra))
     result = independence(root, ids, context=context, downweight=True)
     return {**result, "triggered": triggered, "threshold": minimum, "threshold_met": result["n_eff"] >= minimum}
 

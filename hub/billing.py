@@ -7,9 +7,10 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
@@ -24,6 +25,7 @@ logger = logging.getLogger("unimem.hub.billing")
 STRIPE_API_BASE = "https://api.stripe.com/v1"
 
 WEBHOOK_TOLERANCE_SECONDS = 300
+WEBHOOK_LEDGER_RETENTION_DAYS = 90
 
 
 class StripeError(Exception):
@@ -50,7 +52,7 @@ class StripeSettings:
 
 
 async def _post(path: str, secret_key: str, data: dict[str, str]) -> dict:
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
         response = await client.post(f"{STRIPE_API_BASE}/{path}", data=data, auth=(secret_key, ""))
     if response.status_code >= 400:
         raise StripeError(f"Stripe {path} returned {response.status_code}: {response.text[:500]}")
@@ -58,7 +60,7 @@ async def _post(path: str, secret_key: str, data: dict[str, str]) -> dict:
 
 
 async def _delete(path: str, secret_key: str) -> dict:
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
         response = await client.delete(f"{STRIPE_API_BASE}/{path}", auth=(secret_key, ""))
     if response.status_code >= 400:
         raise StripeError(f"Stripe DELETE {path} returned {response.status_code}: {response.text[:500]}")
@@ -171,7 +173,10 @@ async def _apply_webhook_event_once(session: AsyncSession, settings: StripeSetti
     if not isinstance(obj.get("metadata") or {}, dict) or not isinstance(obj.get("items") or {}, dict):
         return f"ignored {event_type}: malformed event object"
 
-    if event_type == "checkout.session.completed":
+    if event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+        raw_payment_status = obj.get("payment_status")
+        if raw_payment_status is not None and str(raw_payment_status).lower() not in ("paid", "no_payment_required"):
+            return f"ignored {event_type}: payment_status={raw_payment_status!r} not settled"
         org_id = obj.get("client_reference_id") or (obj.get("metadata") or {}).get("org_id")
         plan = (obj.get("metadata") or {}).get("plan")
         customer_id = obj.get("customer")
@@ -188,7 +193,10 @@ async def _apply_webhook_event_once(session: AsyncSession, settings: StripeSetti
         org.plan = plan
         org.stripe_customer_id = customer_id
         org.stripe_subscription_id = subscription_id
-        return f"org {org_id}: plan -> {plan} (checkout.session.completed)"
+        return f"org {org_id}: plan -> {plan} ({event_type})"
+
+    if event_type == "checkout.session.async_payment_failed":
+        return f"ignored {event_type}: async checkout payment failed"
 
     if event_type in ("customer.subscription.updated", "customer.subscription.deleted"):
         customer_id = obj.get("customer")
@@ -235,6 +243,14 @@ async def _apply_webhook_event_once(session: AsyncSession, settings: StripeSetti
         return f"ignored {event_type}: status={status!r} price={price_id!r} -- nothing to apply"
 
     return f"ignored unhandled event type {event_type!r}"
+
+
+async def prune_processed_webhook_events(session_factory, *, now: datetime | None = None) -> int:
+    """Remove aged Stripe webhook idempotency ledger rows past retention."""
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=WEBHOOK_LEDGER_RETENTION_DAYS)
+    async with session_scope(session_factory, operator=True) as session:
+        result = await session.execute(delete(ProcessedWebhookEvent).where(ProcessedWebhookEvent.processed_at < cutoff))
+        return int(getattr(result, "rowcount", 0) or 0)
 
 
 def add_billing_webhook_route(app, session_factory, *, stripe: StripeSettings) -> None:

@@ -1835,13 +1835,6 @@ def _operations() -> dict[tuple[str, str], dict]:
                 "403": _response_ref("CrossOriginRefused"),
             },
         ),
-        ("GET", "/app/signout"): _op(
-            "consoleSignoutPage",
-            "Console",
-            "Sign-out confirmation",
-            security=CONSOLE,
-            responses={"200": _html("A confirmation form."), "303": _response_ref("SignInRedirect")},
-        ),
         ("POST", "/app/signout"): _op(
             "consoleSignout",
             "Console",
@@ -2602,7 +2595,7 @@ def document(app=None) -> dict:
                 "413. When HUB_IP_ALLOWLIST is set, sources outside it get 403 everywhere except /healthz, "
                 "/readyz and /disclosure."
             ),
-            "license": {"name": "GNU AGPLv3", "identifier": "AGPL-3.0-only"},
+            "license": {"name": "UniMem Commercial License", "identifier": "LicenseRef-UniMem-Commercial"},
         },
         "tags": [{"name": name, "description": text} for name, text in _TAGS],
         "paths": paths,

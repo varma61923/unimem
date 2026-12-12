@@ -9,6 +9,8 @@ import json
 import os
 import re
 import sys
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -532,9 +534,8 @@ def near_duplicate(a: str, b: str, threshold: float = NEAR_DUPLICATE_JACCARD) ->
 
 def _scopes_compatible(requested: frozenset, existing: list[str]) -> bool:
     # Scope is an authorization boundary, not a relevance hint. A scoped
-    # write must never reinforce or re-scope a global fact (or another
-    # tenant's fact); scoped facts may reinforce when their scope sets
-    # overlap, preserving the existing multi-project fact semantics.
+    # read or match must never cross global/scoped boundaries; reinforcement
+    # additionally checks exact equality so scopes never silently expand.
     if not requested and existing:
         return False
     if requested and not existing:
@@ -861,6 +862,11 @@ def _add_locked(
         existing = index.near(statement, scopes)
         if existing is None and dedupe == "semantic":
             existing = _semantic_duplicate(root, facts, statement, scopes, decision)
+    if existing is not None and not (
+        (not scopes and not existing.scopes)
+        or (bool(scopes) and bool(existing.scopes) and frozenset(scopes).issubset(frozenset(existing.scopes)))
+    ):
+        existing = None
     if existing is not None:
         if conflicts is not None:
             conflicts.extend(team_io.resolved_conflicts(preflight, existing.id))
@@ -890,10 +896,15 @@ def _add_locked(
         existing.confidence = min(1.0, round(existing.confidence + 0.05, 3))
         if source_trace_id and source_trace_id not in existing.source_traces:
             existing.source_traces.append(source_trace_id)
-        existing.scopes = _clean_scopes([*existing.scopes, *scopes])
         if stability in STABILITY_TIERS:
             existing.stability = stability
         _stamp(existing)
+        if root is not None and existing.origin:
+            from unimem import memory_authority
+
+            existing.origin = memory_authority.bind(
+                root, memory_authority.fact_record(existing), sources=existing.source_traces
+            )
         return existing, "NOOP"
 
     now_iso = _now()
@@ -938,11 +949,16 @@ def _add_locked(
 
 
 def prepare_fact(statement: str, category: str, valid_from, valid_until, expires_at):
+    from unimem import memory_guard
+
     statement = (statement or "").strip()
     if not statement:
         raise ValueError("Fact statement cannot be empty")
     if len(statement) > MAX_STATEMENT_CHARS:
         raise ValueError(f"Fact statement exceeds {MAX_STATEMENT_CHARS} characters ({len(statement)})")
+    statement = memory_guard.sanitize_metadata({"statement": statement}, pii=memory_guard.privacy_redaction_enabled())[
+        0
+    ]["statement"]
     if category not in CATEGORIES:
         category = DEFAULT_CATEGORY
     valid_from = _moment(valid_from, "valid_from")
@@ -1262,19 +1278,24 @@ def update_fact(
     tenant's memory into another's view. To change scope, supersede the fact
     with explicit new scopes instead — the old scope stays on record.
     """
-    from unimem import safety
+    from unimem import memory_authority, memory_guard, safety
 
     safety.assert_mutable(root, [fact_id])
     new_until = _moment(valid_until, "valid_until") if valid_until is not None else None
     new_expiry = _normalize_expires_at(expires_at) if expires_at is not _UNSET else None
     if statement is not None and len(statement.strip()) > MAX_STATEMENT_CHARS:
         raise ValueError(f"Fact statement exceeds {MAX_STATEMENT_CHARS} characters")
+    clean_statement: str | None = None
+    if statement is not None and statement.strip():
+        clean_statement = memory_guard.sanitize_metadata(
+            {"statement": statement.strip()}, pii=memory_guard.privacy_redaction_enabled()
+        )[0]["statement"]
     with mutate_facts(root) as facts:
         if fact_id not in facts:
             raise KeyError(f"Fact '{fact_id}' not found")
         fact = facts[fact_id]
-        if statement is not None and statement.strip():
-            fact.statement = statement.strip()
+        if clean_statement is not None:
+            fact.statement = clean_statement
         if category is not None and category in CATEGORIES:
             fact.category = category
         if scopes is not None and _clean_scopes(scopes) != list(fact.scopes):
@@ -1295,6 +1316,8 @@ def update_fact(
                 raise ValueError(f"unknown stability tier {stability!r} (expected 'stable' or 'dynamic')")
             fact.stability = stability
         _stamp(fact)
+        if fact.origin:
+            fact.origin = memory_authority.bind(root, memory_authority.fact_record(fact), sources=fact.source_traces)
         return fact
 
 
@@ -1494,18 +1517,16 @@ def resolve_contradiction(
 
 def forget_fact(root: str, fact_id: str, undo: bool = False) -> AtomicFact:
     """Hide a fact from default listings, or restore it with ``undo=True``."""
+    from unimem import memory_authority, safety
+
+    safety.assert_mutable(root, [fact_id])
     with mutate_facts(root) as facts:
         if fact_id not in facts:
             raise KeyError(f"Fact '{fact_id}' not found")
         fact = facts[fact_id]
-        from unimem import memory_authority
-
-        if not undo:
-            memory_authority.record_forgetting(root, fact_id, forgotten=True)
+        memory_authority.record_forgetting(root, fact_id, forgotten=not undo)
         fact.forgotten = not undo
         _stamp(fact)
-    if undo:
-        memory_authority.record_forgetting(root, fact_id, forgotten=False)
     if undo:
         _link_entities_best_effort(root, [(fact.id, fact.statement)])
     else:
@@ -1538,6 +1559,10 @@ def invalidate_fact(root: str, fact_id: str, at: str | None = None) -> AtomicFac
             fact.status = "invalidated"
             fact.retracted_at = _now()
         _stamp(fact)
+        if fact.origin:
+            from unimem import memory_authority
+
+            fact.origin = memory_authority.bind(root, memory_authority.fact_record(fact), sources=fact.source_traces)
     if ended:
         _unlink_entities_best_effort(root, fact_id)
     _audit_git(root, "invalidate", fact_id)
@@ -1694,13 +1719,9 @@ def list_facts(
     from unimem import memory_authority
 
     # One ledger load for the whole listing, not one per fact (see lineage_checker).
-    lineage_blocked = memory_authority.lineage_checker(root)
+    admitted = memory_authority.fact_read_checker(root, include_forgotten=include_forgotten)
     for fact in facts.values():
-        from unimem import capabilities
-
-        if capabilities.CURRENT.get() is not None and not memory_authority.permits(root, fact):
-            continue
-        if not include_forgotten and lineage_blocked(fact.id):
+        if not admitted(fact):
             continue
         if fact.forgotten and not include_forgotten:
             continue
@@ -1726,7 +1747,19 @@ def list_facts(
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
-_FACT_TOKENS: dict[tuple[str, str, str], frozenset] = {}
+_FACT_TOKENS_MAX = 4096
+_FACT_TOKENS: OrderedDict[tuple[str, str, str], frozenset] = OrderedDict()
+_FACT_TOKENS_LOCK = threading.Lock()
+
+
+def _reset_fact_tokens() -> None:
+    global _FACT_TOKENS_LOCK
+    _FACT_TOKENS_LOCK = threading.Lock()
+    _FACT_TOKENS.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_fact_tokens)
 
 
 def _fact_tokens(fact: AtomicFact) -> frozenset:
@@ -1736,14 +1769,20 @@ def _fact_tokens(fact: AtomicFact) -> frozenset:
     `text_lemmatized` at write time; same idea, lazy). Imported ids/revisions
     can collide across stores or be stale. Actual text
     identity prevents one store's token set from changing another's rankings.
-    The memo is capped to bound memory.
+    The memo is bounded via LRU eviction.
     """
     key = (fact.id, fact.revision, fact.statement)
-    toks = _FACT_TOKENS.get(key)
-    if toks is None:
-        toks = frozenset(_TOKEN_RE.findall(fact.statement.lower()))
-        if len(_FACT_TOKENS) < 4096:
-            _FACT_TOKENS[key] = toks
+    with _FACT_TOKENS_LOCK:
+        toks = _FACT_TOKENS.get(key)
+        if toks is not None:
+            _FACT_TOKENS.move_to_end(key)
+            return toks
+    toks = frozenset(_TOKEN_RE.findall(fact.statement.lower()))
+    with _FACT_TOKENS_LOCK:
+        _FACT_TOKENS[key] = toks
+        _FACT_TOKENS.move_to_end(key)
+        while len(_FACT_TOKENS) > _FACT_TOKENS_MAX:
+            _FACT_TOKENS.popitem(last=False)
     return toks
 
 

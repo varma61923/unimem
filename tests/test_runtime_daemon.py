@@ -252,3 +252,41 @@ def test_daemon_cli_parsers_exist(tmp_path, monkeypatch, capsys):
     assert callable(args.func)
     assert daemon_cmd.run(args) == 0
     assert "daemon" in capsys.readouterr().out.lower()
+
+
+def test_non_fcntl_lock_recovers_stale_pid_and_sqlite_pool_rolls_back(tmp_path, monkeypatch):
+    from unimem import sqlite_pool
+
+    monkeypatch.setattr(daemon_mod, "fcntl", None)
+    lpath = daemon_mod.lock_path(str(tmp_path))
+    os.makedirs(os.path.dirname(lpath), exist_ok=True)
+    # 99999999 is not an active PID; acquire_lock must clear the stale lock and succeed.
+    with open(lpath, "w", encoding="utf-8") as fh:
+        fh.write("99999999")
+    lock = daemon_mod.acquire_lock(str(tmp_path))
+    assert lock is not None
+    try:
+        assert daemon_mod.acquire_lock(str(tmp_path)) is None
+    finally:
+        lock.release()
+    assert not os.path.exists(lpath)
+
+    db_file = str(tmp_path / "pooled.sqlite3")
+    pool = sqlite_pool.ConnectionPool(
+        lambda p: sqlite_pool.Connection(p, isolation_level="DEFERRED", check_same_thread=False),
+        limit=2,
+    )
+    try:
+        key, conn, gen = pool.borrow(db_file)
+        conn.execute("CREATE TABLE t (x INTEGER)")
+        conn.commit()
+        conn.execute("INSERT INTO t VALUES (42)")
+        assert conn.in_transaction
+        pool.release(key, conn, gen)
+
+        key2, conn2, gen2 = pool.borrow(db_file)
+        assert not conn2.in_transaction
+        assert conn2.execute("SELECT * FROM t").fetchall() == []
+        pool.release(key2, conn2, gen2)
+    finally:
+        pool.close()

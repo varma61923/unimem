@@ -20,18 +20,38 @@ export function learningReply(value: unknown): LearningReply {
   return value as LearningReply;
 }
 export class LearningClient {
-  constructor(private readonly transport: (operation: LearningOperation, body: Record<string, unknown>) => Promise<unknown>) {}
+  private cachedCapabilities?: { expiresAt: number; value: LearningCapabilities };
+  constructor(
+    private readonly transport: (operation: LearningOperation, body: Record<string, unknown>) => Promise<unknown>,
+    private readonly capabilitiesTtlMs = 0,
+  ) {}
+  invalidateCapabilities(): void { this.cachedCapabilities = undefined; }
   async capabilities(): Promise<LearningCapabilities> {
+    if (this.capabilitiesTtlMs > 0 && this.cachedCapabilities && Date.now() < this.cachedCapabilities.expiresAt) {
+      return this.cachedCapabilities.value;
+    }
     const value = learningReply(await this.transport("capabilities", {}));
     if (!Array.isArray(value.operations)) throw new Error("Invalid learning capabilities");
-    return value as LearningCapabilities;
+    const caps = value as LearningCapabilities;
+    if (this.capabilitiesTtlMs > 0) {
+      this.cachedCapabilities = { expiresAt: Date.now() + this.capabilitiesTtlMs, value: caps };
+    }
+    return caps;
   }
   async call(operation: LearningOperation, body: Record<string, unknown> = {}): Promise<LearningReply> {
     if (!learningOperations.includes(operation)) throw new Error("Unknown learning operation");
-    if (operation === "capabilities") return this.capabilities();
+    if (operation === "capabilities") {
+      this.invalidateCapabilities();
+      return this.capabilities();
+    }
     const request = structuredClone(body);
     if (!(await this.capabilities()).operations.includes(operation)) throw new Error(`Unsupported learning operation: ${operation}`);
-    return learningReply(await this.transport(operation, request));
+    try {
+      return learningReply(await this.transport(operation, request));
+    } catch (err) {
+      this.invalidateCapabilities();
+      throw err;
+    }
   }
   configure(mode: "off" | "observe" | "adaptive", options: Record<string, unknown> = {}) { return this.call("configure", {...options, mode}); }
   assign(occasion_id: string, memory_ids: string[], options: {experiment_id?: string; task_context?: string} = {}) {

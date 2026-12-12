@@ -753,13 +753,13 @@ def analyze(
     # helpfulness hypotheses; legacy BH remains a descriptive reading. A harm
     # verdict keeps the marginal anytime interval: withdrawing a memory is the
     # conservative action, and weakening its trigger would weaken harm control.
-    from unimem import eprocess
-
-    e_values = eprocess.report(observations, strict=False)
     occasions: dict[str, set[str]] = {}
     for observation in observations:
         occasions.setdefault(observation.occasion_id, set()).add(observation.lesson_slug)
     shared = any(len(slugs) > 1 for slugs in occasions.values())
+    from unimem import eprocess
+
+    e_values = eprocess.report(observations, strict=False)
     # Downward censoring (non-candidates get e = 0) preserves e-validity while
     # retaining interval/sample-size admission as an additional conservative gate.
     family = [

@@ -11,8 +11,9 @@ spec:
     metadata:
       labels:
         app: unimem-hub
-        job: migrate
+        component: migrate
     spec:
+      automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
@@ -31,9 +32,12 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-          envFrom:
-            - secretRef:
-                name: unimem-hub-secrets
+          env:
+            - name: HUB_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: unimem-hub-migrate-secret
+                  key: HUB_DATABASE_URL
           resources:
             requests:
               cpu: "100m"
@@ -43,4 +47,5 @@ spec:
               memory: "256Mi"
       volumes:
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 128Mi

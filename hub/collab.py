@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from hub import audit
 from hub.abuse import reject_unstorable_text
 from hub.models import Assignment, Comment, Notification, Trace, User
+from unimem import memory_guard
 
 TARGET_TRACE = "trace"
 
@@ -59,6 +60,8 @@ async def add_comment(
         reject_unstorable_text(body, "comment body")
     except ValueError as exc:
         raise CollabError(str(exc)) from None
+    if memory_guard.privacy_redaction_enabled():
+        body, _ = memory_guard.redact_pii(body)
 
     await _get_trace_or_raise(session, org_id, trace_id)
 

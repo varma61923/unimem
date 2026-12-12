@@ -24,6 +24,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import glob
+import hashlib
 import os
 import random
 import re
@@ -33,6 +34,7 @@ from typing import Any
 from unimem import entity_store, frontmatter, hierarchical, lesson_io, paths
 
 MAX_SWEEPS = 100
+MAX_EDGE_PAIRS = 2_000_000
 SEED = 0
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -54,6 +56,13 @@ def _communities_dir(root: str) -> str:
 
 def _slugify(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-") or "community"
+
+
+def _filename(name: str, taken: set[str]) -> str:
+    filename = _slugify(name) + ".md"
+    if filename in taken:
+        filename = _slugify(name) + "-" + hashlib.sha256(name.encode()).hexdigest()[:12] + ".md"
+    return filename
 
 
 def _load_nodes(root: str) -> dict[str, dict[str, Any]]:
@@ -106,33 +115,32 @@ def _build_adjacency(root: str, nodes: dict[str, dict[str, Any]]) -> dict[str, l
             by_trace[trace_id].append(nid)
         for tag in node["tags"]:
             by_tag[tag].append(nid)
-    adj: dict[str, set[str]] = {nid: set() for nid in nodes}
-    seen_groups: set[tuple[str, ...]] = set()
-
-    def _link(members: list[str]) -> None:
-        # Signals only establish an unweighted edge. Identical membership
-        # groups establish exactly the same clique regardless of their label.
-        # Keep every distinct group; never truncate a high-degree community.
-        unique = tuple(sorted(set(members)))
-        if len(unique) < 2 or unique in seen_groups:
-            return
-        seen_groups.add(unique)
-        for i, source in enumerate(unique):
-            for target in unique[i + 1 :]:
-                adj[source].add(target)
-                adj[target].add(source)
-
-    for members in by_trace.values():
-        _link(members)
-    for members in by_tag.values():
-        _link(members)
     try:
         entities = entity_store.load_entities(root)
     except OSError:
         entities = {}
-    for entry in entities.values():
-        members = sorted({str(m) for m in entry.get("memory_ids", []) if str(m) in nodes})
-        _link(members)
+    # Signals only establish an unweighted edge, so identical membership groups
+    # are one clique. Cliques are quadratic: link the most specific (smallest)
+    # groups first and stop once the pair budget is spent, so a few store-wide
+    # tags cannot blow up the build.
+    groups = {
+        tuple(sorted(set(members)))
+        for members in [
+            *by_trace.values(),
+            *by_tag.values(),
+            *({str(m) for m in entry.get("memory_ids", []) if str(m) in nodes} for entry in entities.values()),
+        ]
+    }
+    adj: dict[str, set[str]] = {nid: set() for nid in nodes}
+    budget = MAX_EDGE_PAIRS
+    for unique in sorted((g for g in groups if len(g) >= 2), key=lambda g: (len(g), g)):
+        budget -= len(unique) * (len(unique) - 1) // 2
+        if budget < 0:
+            break
+        for i, source in enumerate(unique):
+            for target in unique[i + 1 :]:
+                adj[source].add(target)
+                adj[target].add(source)
     return {nid: sorted(neighbours) for nid, neighbours in adj.items()}
 
 
@@ -203,7 +211,7 @@ def build_communities(root: str) -> dict[str, list[str]]:
             "summary": summary["summary"],
             "updated_at": _now(),
         }
-        filename = _slugify(name) + ".md"
+        filename = _filename(name, keep)
         keep.add(filename)
         body = (
             "## Community\n\n"
@@ -238,23 +246,13 @@ def update_community_for_lesson(root: str, slug: str) -> str | None:
 
 
 def get_community(root: str, name: str) -> dict[str, Any] | None:
-    """One stored community's frontmatter by name (exact, then sanitized match)."""
-    directory = _communities_dir(root)
-    candidate = os.path.join(directory, _slugify(name) + ".md")
-    candidates = [candidate]
-    for path in sorted(glob.glob(os.path.join(directory, "*.md"))):
-        if path not in candidates:
-            candidates.append(path)
-    for path in candidates:
-        if not os.path.isfile(path):
-            continue
-        try:
-            fm, _body = frontmatter.read(path)
-        except Exception:  # noqa: BLE001 - skip unreadable files
-            continue
-        if path == candidate or str(fm.get("name", "")) == str(name):
-            return fm
-    return None
+    """One stored community's frontmatter by name (exact, then unambiguous sanitized match)."""
+    stored = list_communities(root)
+    exact = [fm for fm in stored if str(fm.get("name", "")) == str(name)]
+    if exact:
+        return exact[0]
+    sanitized = [fm for fm in stored if _slugify(str(fm.get("name", ""))) == _slugify(name)]
+    return sanitized[0] if len(sanitized) == 1 else None
 
 
 def list_communities(root: str) -> list[dict[str, Any]]:

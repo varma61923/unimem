@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -63,12 +64,16 @@ class PriceSchedule:
                 raise PricingError(f"{key} must not be a boolean")
             if not isinstance(value, types):
                 raise PricingError(f"{key} has the wrong type")
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isfinite(value):
+                raise PricingError(f"{key} must be a finite number")
         if not 0 <= data["value_share"] <= 1:
             raise PricingError("value_share is a fraction between 0 and 1")
         if data["platform_fee_per_agent_month"] < 0 or data["minimum_invoice"] < 0:
             raise PricingError("fees cannot be negative")
         if data["cap_per_invoice"] is not None and data["cap_per_invoice"] < 0:
             raise PricingError("cap_per_invoice cannot be negative")
+        if data["cap_per_invoice"] is not None and data["cap_per_invoice"] < data["minimum_invoice"]:
+            raise PricingError("cap_per_invoice cannot be less than minimum_invoice")
         if data["value_basis"] not in VALUE_BASES:
             raise PricingError(f"value_basis must be one of {', '.join(VALUE_BASES)}")
         if not data["currency"].strip():
@@ -115,7 +120,24 @@ class Invoice:
 
 
 def _blank_book() -> dict:
-    return {"schema": "unimem.billing-book.v1", "experiments": {}, "invoices": []}
+    return {"schema": "unimem.billing-book.v1", "experiments": {}, "credits": {}, "invoices": []}
+
+
+def _experiment_key(org: str, experiment: str) -> str:
+    return f"{org}\x1f{experiment}"
+
+
+def _carried_credit(book: dict, org: str) -> float:
+    credits = book.get("credits") or {}
+    legacy = float(book.get("credit") or 0.0)
+    if legacy and org not in credits:
+        if any(i["org"] != org for i in book["invoices"]):
+            raise PricingError(
+                "the billing book carries a credit from before credits were kept per org; "
+                "assign it to its org under book['credits'] first"
+            )
+        return legacy
+    return float(credits.get(org, 0.0))
 
 
 def read_book(directory: str) -> dict:
@@ -133,12 +155,23 @@ def read_book(directory: str) -> dict:
 
 
 def write_book(directory: str, book: dict) -> None:
+    import tempfile
+
+    from unimem import _jsonl
+
     os.makedirs(directory, exist_ok=True)
-    tmp = os.path.join(directory, BOOK_NAME + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(book, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.replace(tmp, os.path.join(directory, BOOK_NAME))
+    target = os.path.join(directory, BOOK_NAME)
+    with _jsonl.locked(target):
+        fd, tmp = tempfile.mkstemp(prefix=".billing-book-", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(book, fh, indent=2, sort_keys=True)
+                fh.write("\n")
+            os.replace(tmp, target)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
 
 
 @dataclass
@@ -152,6 +185,9 @@ class Assessment:
 
 def assess(directory: str, schedule: PriceSchedule, key: bytes | None = None) -> Assessment:
     """What this package supports billing, or why nothing."""
+    from unimem import entitlements
+
+    entitlements.require("value-billing")
     try:
         checks = proof.verify(directory, key=key)
         with open(os.path.join(directory, proof.RECORD_NAME), encoding="utf-8") as fh:
@@ -194,6 +230,8 @@ def assess(directory: str, schedule: PriceSchedule, key: bytes | None = None) ->
         return Assessment(False, "the proof carries no agreed worth per occasion", evidence=evidence)
     low, high = value["ci_95"]
     basis = value["money"] if schedule.value_basis == "point_estimate" else low * rate
+    if not math.isfinite(basis):
+        return Assessment(False, "the value basis is not a finite number", evidence=evidence)
     experiment = str((record.get("preregistration") or {}).get("salt") or record.get("preregistration_fingerprint"))
     return Assessment(
         True,
@@ -224,8 +262,11 @@ def invoice(
     key: bytes | None = None,
     commit: bool = True,
 ) -> Invoice:
-    if agent_months < 0:
-        raise PricingError("agent_months cannot be negative")
+    from unimem import entitlements
+
+    entitlements.require("value-billing")
+    if not (math.isfinite(agent_months) and agent_months >= 0):
+        raise PricingError("agent_months must be a finite, non-negative number")
     if any(i["org"] == org and i["period"] == period for i in book["invoices"]):
         raise PricingError(f"{org} already has an invoice for {period}; a period is billed once")
     inv = Invoice(SCHEMA, org, period, schedule.currency)
@@ -244,13 +285,14 @@ def invoice(
 
     new_state: dict[str, dict] = {}
     value_total = 0.0
-    credit_pool = float(book.get("credit", 0.0))
+    credit_pool = _carried_credit(book, org)
     for directory in packages:
         a = assess(directory, schedule, key)
         if not a.ok:
             inv.refused.append({"package": directory, "reason": a.reason, "evidence": a.evidence})
             continue
-        state = book["experiments"].get(a.experiment, {"billed_basis": 0.0, "ledger_roots": []})
+        scoped = _experiment_key(org, a.experiment)
+        state = new_state.get(scoped) or book["experiments"].get(scoped) or {"billed_basis": 0.0, "ledger_roots": []}
         if a.evidence["ledger_root"] in state["ledger_roots"]:
             inv.refused.append(
                 {"package": directory, "reason": "this package was already billed", "evidence": a.evidence}
@@ -277,7 +319,7 @@ def invoice(
                 )
             )
             credit_pool += -amount
-        new_state[a.experiment] = {
+        new_state[scoped] = {
             "billed_basis": a.basis,
             "ledger_roots": [*state["ledger_roots"], a.evidence["ledger_root"]],
         }
@@ -313,7 +355,8 @@ def invoice(
     inv.carried_credit = _round(credit_pool)
     if commit:
         book["experiments"].update(new_state)
-        book["credit"] = credit_pool
+        book.pop("credit", None)
+        book.setdefault("credits", {})[org] = credit_pool
         book["invoices"].append(
             {
                 "org": org,

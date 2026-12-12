@@ -301,7 +301,8 @@ def run_validate(args: argparse.Namespace) -> int:
     if args.path:
         safe_path = paths.enforce_boundary(root, args.path)
         if not os.path.isfile(safe_path):
-            frontmatter.read(safe_path)
+            print(f"[unimem] error: no lesson file at {safe_path}.", file=sys.stderr)
+            return 1
     n_checked = 0
     n_failed = 0
     for path in _iter_lesson_paths(root, args.path):
@@ -344,6 +345,16 @@ def run_validate(args: argparse.Namespace) -> int:
 
 _resolve_lesson_path = lesson_io.lesson_path
 _SLUG_RE = lesson_io.SLUG_RE
+
+
+def _draft_path(root: str, slug: str, suffix: str) -> str | None:
+    """The draft file for `slug`, or None when its name is not a safe slug."""
+    draft_slug = f"{lesson_io.canonical_slug(slug)}-{suffix}"
+    if not _SLUG_RE.match(draft_slug):
+        print(f"[unimem] lesson name {slug!r} is not a valid slug; refusing to draft.", file=sys.stderr)
+        return None
+    ldir = paths.lessons_dir(root)
+    return paths.enforce_boundary(ldir, os.path.join(ldir, f"lesson_{draft_slug}.md"))
 
 
 def _append_body_note(body: str, heading: str, text: str) -> str:
@@ -648,6 +659,9 @@ def run_suggest_revision(args: argparse.Namespace) -> int:
         return 1
     fm, body = parsed
     slug = str(fm.get("name", "")) or lesson_io.canonical_slug(args.slug)
+    out_path = _draft_path(root, slug, "revision")
+    if out_path is None:
+        return 1
 
     evidence = evidence_io.load_evidence(root)
     scores = {s.slug: s for s in reliability.score_lessons(evidence)}
@@ -701,7 +715,6 @@ def run_suggest_revision(args: argparse.Namespace) -> int:
         )
 
     draft_slug = f"{lesson_io.canonical_slug(slug)}-revision"
-    out_path = os.path.join(paths.lessons_dir(root), f"lesson_{draft_slug}.md")
 
     with frontmatter.locked(out_path):
         if os.path.exists(out_path):
@@ -774,6 +787,9 @@ def run_suggest_rewrite(args: argparse.Namespace) -> int:
         return 1
     fm, body = parsed
     slug = str(fm.get("name", "")) or lesson_io.canonical_slug(args.slug)
+    out_path = _draft_path(root, slug, "rewrite")
+    if out_path is None:
+        return 1
 
     evidence = evidence_io.load_evidence(root)
     scores = {s.slug: s for s in reliability.score_lessons(evidence)}
@@ -814,7 +830,6 @@ def run_suggest_rewrite(args: argparse.Namespace) -> int:
     )
 
     draft_slug = f"{lesson_io.canonical_slug(slug)}-rewrite"
-    out_path = os.path.join(paths.lessons_dir(root), f"lesson_{draft_slug}.md")
 
     with frontmatter.locked(out_path):
         if os.path.exists(out_path):
@@ -1021,18 +1036,30 @@ def run_edit(args: argparse.Namespace) -> int:
     if path is None:
         print(f"[unimem] No lesson named {args.slug!r}.", file=sys.stderr)
         return 1
-    before_fm, before_body = frontmatter.read(path)
-    with open(path, encoding="utf-8") as fh:
-        original = fh.read()
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            original = fh.read()
+        before_fm, before_body = frontmatter.parse_content(original, source=path)
+    except (frontmatter.FrontmatterError, OSError, UnicodeDecodeError) as exc:
+        print(f"[unimem] Could not read {args.slug!r}: {exc}", file=sys.stderr)
+        return 1
     editor = args.editor or os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    try:
+        command = shlex.split(editor)
+    except ValueError as exc:
+        print(f"[unimem] Could not start the editor: {exc}", file=sys.stderr)
+        return 1
+    if not command:
+        print("[unimem] The editor command is empty; pass --editor or set VISUAL/EDITOR.", file=sys.stderr)
+        return 1
     # A private (0600) file outside the store, so no store scanner ever sees the draft.
     fd, draft = tempfile.mkstemp(prefix="unimem-lesson-edit-", suffix=".md")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(original)
         try:
-            completed = subprocess.run([*shlex.split(editor), draft], check=False)
-        except (OSError, ValueError) as exc:
+            completed = subprocess.run([*command, draft], check=False)
+        except OSError as exc:
             print(f"[unimem] Could not start the editor: {exc}", file=sys.stderr)
             return 1
         if completed.returncode != 0:
@@ -1071,7 +1098,19 @@ def run_edit(args: argparse.Namespace) -> int:
         demoted = before_fm.get("status") == "active"
         if demoted:
             fm = {**fm, "status": "review"}
-        lesson_io.write_lesson(path, fm, body, root=root, actor=_actor(), reason=args.reason)
+        with frontmatter.locked(path):
+            try:
+                with open(path, encoding="utf-8-sig") as fh:
+                    current = fh.read()
+            except (OSError, UnicodeDecodeError):
+                current = None
+            if current != original:
+                print(
+                    f"[unimem] Refused: {args.slug} changed while you were editing; re-run the edit.",
+                    file=sys.stderr,
+                )
+                return 1
+            lesson_io.write_lesson(path, fm, body, root=root, actor=_actor(), reason=args.reason)
         if demoted:
             print(
                 f"[unimem] Saved. {args.slug} was active and its text changed, so it is back in "

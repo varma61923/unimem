@@ -5,6 +5,8 @@
 !LICENSE
 !unimem/
 !protocol/
+!scripts/compile_extensions.py
+!scripts/license_admin.py
 !deploy/docker/local-entrypoint.sh
 **/__pycache__
 **/*.pyc

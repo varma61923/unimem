@@ -197,7 +197,7 @@ async def test_requires_capability_is_false_without_a_capability_directory():
     ],
 )
 @pytest.mark.parametrize(
-    "method,path", [("GET", "/app/signout"), ("POST", "/app/keys/00000000-0000-0000-0000-000000000001/revoke")]
+    "method,path", [("GET", "/app/keys"), ("POST", "/app/keys/00000000-0000-0000-0000-000000000001/revoke")]
 )
 async def test_console_session_rechecks_delegate_enrollment(monkeypatch, failure, method, path):
     """A cookie issued before enrollment must not bypass later narrowing."""
@@ -209,7 +209,10 @@ async def test_console_session_rechecks_delegate_enrollment(monkeypatch, failure
             return None
 
         async def execute(self, statement):
-            return SimpleNamespace(all=lambda: [(key.key_id, list(key.scopes), "Test", "free", None, None)])
+            return SimpleNamespace(
+                all=lambda: [(key.key_id, list(key.scopes), "Test", "free", None, None)],
+                scalars=lambda: SimpleNamespace(all=lambda: []),
+            )
 
     @asynccontextmanager
     async def session_scope(*args, **kwargs):
@@ -221,12 +224,14 @@ async def test_console_session_rechecks_delegate_enrollment(monkeypatch, failure
             raise failure
         return failure
 
+    from hub.tests.test_console import _client as _console_client
+
     monkeypatch.setattr(console, "session_scope", session_scope)
     monkeypatch.setattr(delegation, "requires_capability", requires_capability)
     app = Starlette()
     console.add_console_routes(app, object(), console_secret="test-secret", config=_CONFIG)
     cookie = console.issue_session("test-secret", key.org_id, key.key_prefix, key.key_id)
-    async with _client(app) as client:
+    async with _console_client(app, secret="test-secret") as client:
         client.cookies.set(console.SESSION_COOKIE, cookie)
         response = await client.request(method, path)
     if failure is False:

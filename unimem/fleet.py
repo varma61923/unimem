@@ -84,6 +84,9 @@ def _assignment_key(row: dict) -> tuple:
 
 def check(sources: list[str]) -> CheckReport:
     """Whether `sources` can be merged, and everything that stops them."""
+    from unimem import entitlements
+
+    entitlements.require("fleet-learning")
     if len(sources) < 2:
         raise FleetError("name at least two stores to merge")
     report = CheckReport(stores=[summarise(s) for s in sources])
@@ -150,6 +153,9 @@ def check(sources: list[str]) -> CheckReport:
 
 
 def adopt(source: str, dest: str) -> dict:
+    from unimem import entitlements
+
+    entitlements.require("fleet-learning")
     config = holdout_io.load_config(source)
     if not config.started_at:
         raise FleetError(
@@ -175,6 +181,9 @@ def _time_key(row: dict) -> str:
 
 def merge(sources: list[str], dest: str, *, report: CheckReport | None = None) -> dict:
     """Write one store holding every source's records. Sources are not modified."""
+    from unimem import entitlements
+
+    entitlements.require("fleet-learning")
     report = report or check(sources)
     if not report.mergeable:
         raise FleetError("cannot merge: " + "; ".join([*report.problems, *report.conflicts][:5]))

@@ -38,7 +38,19 @@
 --         TO unimem_app;
 --     GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO unimem_app;
 
-\set app_password `echo "${POSTGRES_APP_PASSWORD:-change-me-not-for-production}"`
+\set ON_ERROR_STOP on
+\getenv app_password POSTGRES_APP_PASSWORD
+\if :{?app_password}
+\else
+  \warn 'POSTGRES_APP_PASSWORD must be set (cannot default or initialize an empty password)'
+  DO $$ BEGIN RAISE EXCEPTION 'POSTGRES_APP_PASSWORD environment variable is required'; END $$;
+\endif
+
+SELECT NULLIF(:'app_password', '') IS NOT NULL AS password_present \gset
+\if :password_present
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'POSTGRES_APP_PASSWORD must not be empty'; END $$;
+\endif
 
 DO $$
 BEGIN
@@ -89,4 +101,6 @@ CREATE TABLE IF NOT EXISTS hub_rate_limit_buckets (
     last_refill timestamptz NOT NULL,
     PRIMARY KEY (limiter_name, bucket_key)
 );
+CREATE INDEX IF NOT EXISTS ix_hub_rate_limit_buckets_limiter_refill
+    ON hub_rate_limit_buckets (limiter_name, last_refill);
 GRANT SELECT, INSERT, UPDATE, DELETE ON hub_rate_limit_buckets TO unimem_app;

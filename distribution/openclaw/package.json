@@ -1,0 +1,48 @@
+{
+  "name": "@unimem/openclaw-memory",
+  "version": "1.0.0",
+  "description": "UniMem self-learning memory plugin for OpenClaw.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "openclaw.plugin.json",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.test.json && node --test \"dist-test/test/*.test.js\""
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "runtimeExtensions": [
+      "./dist/index.js"
+    ],
+    "install": {
+      "npmSpec": "@unimem/openclaw-memory",
+      "defaultChoice": "npm"
+    },
+    "compat": {
+      "pluginApi": ">=2026.11.12"
+    }
+  },
+  "peerDependencies": {
+    "openclaw": ">=2026.11.12"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "peerDependenciesMeta": {
+    "openclaw": {
+      "optional": true
+    }
+  }
+}

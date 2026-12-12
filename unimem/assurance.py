@@ -32,6 +32,9 @@ def _signed_append(root: str, name: str, record: dict, *, sources=None) -> dict:
 
 
 def record_recall(root: str, occasion: str, evidence: list[dict], context: str, scopes: list[str]) -> dict:
+    from unimem import entitlements
+
+    entitlements.require("assurance")
     sources = {
         r["record"].get("id"): r
         for r in _jsonl.read_rows(_journal(root, "origins"))
@@ -70,6 +73,9 @@ def recall(root: str, occasion: str) -> dict:
 
 
 def usage(root: str, occasion: str, response, *, seconds: float, provider: str, prices: dict | None = None) -> dict:
+    from unimem import entitlements
+
+    entitlements.require("assurance")
     value = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
 
     def field(*names):
@@ -80,8 +86,12 @@ def usage(root: str, occasion: str, response, *, seconds: float, provider: str, 
         return None
 
     inputs, outputs = field("input_tokens", "prompt_tokens"), field("output_tokens", "completion_tokens")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("seconds must be a finite nonnegative duration")
     prices = prices or {}
-    if any(not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in prices.values()):
+    if any(
+        isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in prices.values()
+    ):
         raise ValueError("prices must be finite nonnegative operator-supplied per-token amounts")
     cost = None
     if inputs is not None and outputs is not None and {"input", "output"} <= prices.keys():

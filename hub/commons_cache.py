@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import weakref
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,6 +42,16 @@ class Snapshot:
 
 
 _snapshot: Snapshot | None = None
+_BUILD_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
+
+
+def _lock_for_loop() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _BUILD_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _BUILD_LOCKS[loop] = lock
+    return lock
 
 
 def invalidate() -> None:
@@ -54,6 +66,14 @@ async def _current_key(session: AsyncSession) -> tuple:
     return (row[0], row[1])
 
 
+def _valid_signature(value: Any, width: int) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) == width
+        and all(type(item) is int and 0 <= item < 1 << 64 for item in value)
+    )
+
+
 async def _build(session: AsyncSession, key: tuple, visible: list) -> Snapshot:
     rows = (
         await session.execute(
@@ -63,7 +83,7 @@ async def _build(session: AsyncSession, key: tuple, visible: list) -> Snapshot:
         )
     ).all()
     width = commons.COMMONS_NUM_PERM
-    kept = [r for r in rows if isinstance(r[3], list) and len(r[3]) == width]
+    kept = [r for r in rows if _valid_signature(r[3], width)]
     if len(kept) != len(rows):
         logger.warning(
             "commons_cache: skipped %d Knowledge Base row(s) with a malformed signature",
@@ -88,9 +108,16 @@ async def snapshot(session: AsyncSession, visible: list) -> Snapshot:
     current = _snapshot
     if current is not None and current.key == key:
         return current
-    built = await _build(session, key, visible)
-    _snapshot = built
-    return built
+    async with _lock_for_loop():
+        # Re-read the version inside the single-flight lock so concurrent misses
+        # reuse the freshly built snapshot and stale builds cannot clobber newer keys.
+        key = await _current_key(session)
+        current = _snapshot
+        if current is not None and current.key == key:
+            return current
+        built = await _build(session, key, visible)
+        _snapshot = built
+        return built
 
 
 def select_for(snap: Snapshot, org_id: str, agent_type: str, cap: int) -> tuple[int, list[str], Any]:
