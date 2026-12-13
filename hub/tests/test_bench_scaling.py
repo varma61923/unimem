@@ -96,3 +96,21 @@ class TestCli:
     def test_non_integer_sizes_are_refused(self, capsys):
         assert bench_scaling.main(["--sizes", "a,b,c"]) == 2
         assert "must be integers" in capsys.readouterr().err
+
+
+async def test_the_seed_statement_populates_every_required_trace_column(session_factory):
+    """The raw INSERT must keep up with the Trace model; a missing NOT NULL column breaks the whole benchmark."""
+    from sqlalchemy import func, select, text
+
+    from hub.db import operator_session_scope
+    from hub.models import Organization, Trace
+
+    async with operator_session_scope(session_factory) as session:
+        await session.execute(text('CREATE EXTENSION IF NOT EXISTS "pgcrypto"'))
+        org = Organization(name="seed-check", holdout_rate=0.1, holdout_salt="seed-check-salt")
+        session.add(org)
+        await session.flush()
+        org_id = org.id
+        await bench_scaling._seed(session, org_id, 12, 1)
+        count = await session.scalar(select(func.count()).select_from(Trace).where(Trace.org_id == org_id))
+    assert count == 12
