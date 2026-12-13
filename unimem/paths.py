@@ -151,9 +151,7 @@ def is_within_directory(base_dir: str, candidate_path: str) -> bool:
     return candidate_real == base_real or candidate_real.startswith(base_prefix)
 
 
-BOUNDARY_MEMO: ContextVar[dict[tuple[str, str, bool], str] | None] = ContextVar(
-    "unimem_boundary_memo", default=None
-)
+BOUNDARY_MEMO: ContextVar[dict[tuple[str, str, bool], str] | None] = ContextVar("unimem_boundary_memo", default=None)
 
 
 def enforce_boundary(base_dir: str, candidate_path: str, allow_within: bool = True) -> str:
