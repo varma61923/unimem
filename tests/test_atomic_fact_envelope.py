@@ -261,3 +261,26 @@ def test_protocol_vectors():
         )
         with pytest.raises(ValueError, match="AtomicFact|record is not"):
             atomic_fact_from_record(record)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        {},
+        {"author": "user"},
+        {"record": {"id": "r", "scopes": ["a", "b"]}, "signature": {"alg": "hmac", "keys": [{"k": 1}, None]}},
+        {"tuple": (1, 2)},
+        {"nested": {"set": {1, 2}}},
+    ],
+)
+def test_to_dict_matches_dataclass_asdict_and_never_aliases_the_origin(origin):
+    from dataclasses import asdict
+
+    fact = full_fact(evidence=[], origin=origin)
+    result = fact.to_dict()
+    assert result == asdict(fact)
+    assert result["origin"] == asdict(fact)["origin"]
+    assert result["origin"] is not fact.origin
+    for key, value in fact.origin.items():
+        if isinstance(value, dict):
+            assert result["origin"][key] is not value

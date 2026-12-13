@@ -80,9 +80,6 @@ class AtomicFact:
             or type(self.evidence) is not list
             or self.evidence
             or type(self.origin) is not dict
-            or any(
-                type(key) not in _FACT_SCALARS or type(value) not in _FACT_SCALARS for key, value in self.origin.items()
-            )
         ):
             return asdict(self)
         result = {}
@@ -96,6 +93,10 @@ class AtomicFact:
                 type(key) in _FACT_SCALARS and type(item) in _FACT_SCALARS for key, item in value.items()
             ):
                 result[name] = value.copy()
+            elif type(value) is dict and (copied := _try_copy_plain(value)) is not _NOT_PLAIN:
+                # Signed origin receipts nest dicts; for plain JSON-like trees this equals
+                # asdict's result without its per-node recursion.
+                result[name] = copied
             else:
                 # Preserve recursive dataclass conversion and custom deepcopy
                 # behavior for evidence, nested origins and scalar subclasses.
@@ -104,6 +105,30 @@ class AtomicFact:
 
 
 _FACT_SCALARS = (str, int, float, bool, type(None))
+
+
+def _copy_plain(value: Any) -> Any:
+    """Copy a tree of exact dict/list nodes with exact scalar leaves; raise TypeError for anything else."""
+    kind = type(value)
+    if kind in _FACT_SCALARS:
+        return value
+    if kind is dict:
+        return {_copy_plain(key): _copy_plain(item) for key, item in value.items()}
+    if kind is list:
+        return [_copy_plain(item) for item in value]
+    raise TypeError("not a plain JSON-like tree")
+
+
+_NOT_PLAIN = object()
+
+
+def _try_copy_plain(value: Any) -> Any:
+    try:
+        return _copy_plain(value)
+    except TypeError:
+        return _NOT_PLAIN
+
+
 _FACT_FIELDS = frozenset(AtomicFact.__dataclass_fields__)
 
 
