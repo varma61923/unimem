@@ -180,12 +180,11 @@ def profile(
     now = datetime.now(timezone.utc).isoformat()
     from unimem import memory_authority
 
+    admitted = memory_authority.fact_read_checker(root, action_class=action_class)
     facts = [
         f
         for f in hierarchical.list_facts(root, as_of=now)
-        if f.status == "active"
-        and matches(f.scopes, context or [])
-        and memory_authority.permits(root, f, action_class=action_class)
+        if f.status == "active" and matches(f.scopes, context or []) and admitted(f)
     ]
     q = set(terms(query))
     # Cache only ranking IDs. Canonical expiry, revocation and scope admission
@@ -330,12 +329,11 @@ def reflect(
                 }
             )
     now = datetime.now(timezone.utc).isoformat()
+    admitted = memory_authority.fact_read_checker(root, action_class=action_class)
     current_facts = {
         f.id: f
         for f in hierarchical.list_facts(root, as_of=now)
-        if f.status == "active"
-        and matches(f.scopes, context)
-        and memory_authority.permits(root, f, action_class=action_class)
+        if f.status == "active" and matches(f.scopes, context) and admitted(f)
     }
     consolidated = [
         {"id": o.id, "text": o.statement, "proof_count": o.proof_count, "sources": o.source_fact_ids}

@@ -56,12 +56,11 @@ def register(root: str, slug: str, question: str, sources: list[str], *, context
 
 def source_state(root: str, row: dict) -> tuple[str, list]:
     now = datetime.now(timezone.utc).isoformat()
+    admitted = memory_authority.fact_read_checker(root)
     facts = {
         f.id: f
         for f in hierarchical.list_facts(root, as_of=now)
-        if f.status == "active"
-        and memory_control.matches(f.scopes, row["scopes"])
-        and memory_authority.permits(root, f)
+        if f.status == "active" and memory_control.matches(f.scopes, row["scopes"]) and admitted(f)
     }
     if any(source not in facts for source in row["data"]["sources"]):
         raise PermissionError("wiki source expired, revoked, unavailable or outside its owner scope")

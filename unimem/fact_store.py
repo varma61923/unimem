@@ -1107,6 +1107,7 @@ def fts_candidates(
         parameters.append(max(1000, min(10000, limit * 10)))
         rows = facts.connection.execute(statement, parameters)
         resolver = EvidenceResolver(root, facts, as_of=as_of)
+        admitted = memory_authority.fact_read_checker(root)
         result = []
         for identity, score in rows:
             fact = facts[identity]
@@ -1119,7 +1120,7 @@ def fts_candidates(
                 or not h._valid_at(fact, moment)
                 or h._is_expired(fact, moment)
                 or not memory_control.matches(fact.scopes, context or [])
-                or not memory_authority.permits(root, fact)
+                or not admitted(fact)
                 or fact.evidence_bound
                 and not resolver.assess(identity).eligible
             ):

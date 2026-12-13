@@ -244,3 +244,27 @@ def test_a_symlinked_journal_is_still_rejected_inside_a_checker_scope(tmp_path):
             frontier_protocol.filename(root, "consent-state.json")
     finally:
         frontier_protocol.FILENAME_MEMO.reset(token)
+
+
+def test_search_admits_facts_through_one_batch_checker_not_per_fact_permits(tmp_path, monkeypatch):
+    from unimem import fact_store
+    from unimem.client import MemoryClient
+    from unimem.search_recipes import REGISTRY
+
+    memory = MemoryClient(str(tmp_path), agent_id="a")
+    for index in range(12):
+        memory.add(f"Service {index} runbook says restart the pod then page oncall {index}.")
+    fact_store.migrate(str(tmp_path))
+    checkers = []
+    original = memory_authority.fact_read_checker
+    monkeypatch.setattr(
+        memory_authority, "fact_read_checker", lambda *args, **kwargs: checkers.append(1) or original(*args, **kwargs)
+    )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("search must not rebuild an admission checker per fact")
+
+    monkeypatch.setattr(memory_authority, "permits", forbidden)
+    rows = REGISTRY.retrieve("hybrid", str(tmp_path), "runbook oncall", context=["agent:a"], limit=10)
+    assert rows
+    assert len(checkers) < len(rows) * 2
