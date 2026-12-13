@@ -341,3 +341,17 @@ def test_frontmatter_new_file_permissions_follow_changed_umask(tmp_path):
         assert list(tmp_path.glob(".unimem-umask-probe-*")) == []
     finally:
         os.umask(original_umask)
+
+
+def test_serve_http_does_not_advertise_the_uvicorn_server_header(tmp_path, monkeypatch):
+    uvicorn = pytest.importorskip("uvicorn")
+    from unimem import mcp_transport
+
+    seen = {}
+    monkeypatch.setattr(mcp_transport, "build_http_app", lambda *args, **kwargs: object())
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: seen.update(kwargs))
+    parser = argparse.ArgumentParser()
+    serve_cmd.add_parser(parser.add_subparsers())
+    args = parser.parse_args(["serve", "--transport", "streamable-http", "--dest", str(tmp_path), "--port", "0"])
+    assert serve_cmd.run(args) == 0
+    assert seen["server_header"] is False

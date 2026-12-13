@@ -92,7 +92,13 @@ def run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         uvicorn.run(
-            app, host=args.host, port=args.port, ssl_certfile=args.tls_cert, ssl_keyfile=args.tls_key, access_log=False
+            app,
+            host=args.host,
+            port=args.port,
+            ssl_certfile=args.tls_cert,
+            ssl_keyfile=args.tls_key,
+            access_log=False,
+            server_header=False,
         )
         return 0
     except (mcp_server.LocalStoreError, ValueError, OSError, ImportError) as exc:
