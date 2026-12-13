@@ -249,3 +249,14 @@ def test_conflicting_and_duplicate_container_tag_headers_rejected_before_dispatc
             client.sendall(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" + extra + b"\r\n")
             assert b" 400 " in client.recv(4096).split(b"\r\n")[0]
         assert_health_available(server)
+
+
+def test_responses_do_not_disclose_the_server_software_or_python_version(server):
+    with connect(server) as client:
+        client.sendall(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        raw = b""
+        while chunk := client.recv(4096):
+            raw += chunk
+    head = raw.split(b"\r\n\r\n", 1)[0].decode("latin-1")
+    server_line = next(line for line in head.splitlines() if line.lower().startswith("server:"))
+    assert "Python" not in server_line and "BaseHTTP" not in server_line

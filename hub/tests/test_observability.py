@@ -374,6 +374,19 @@ class TestNoSecretsInRequestLogs:
         main.main()
         assert seen["access_log"] is False
 
+    def test_uvicorn_does_not_advertise_its_server_header(self, monkeypatch):
+        import uvicorn
+
+        from hub import main
+        from hub.config import HubConfig
+
+        seen = {}
+        config = HubConfig(database_url="postgresql+asyncpg://x/y")
+        monkeypatch.setattr(main, "build_server_app", lambda: (config, object()))
+        monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(kw))
+        main.main()
+        assert seen["server_header"] is False
+
     @pytest.mark.asyncio
     async def test_request_context_enforces_no_store_on_authenticated_surfaces(self):
         import httpx

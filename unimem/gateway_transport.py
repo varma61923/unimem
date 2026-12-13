@@ -94,6 +94,9 @@ def make_http_server(
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # Do not advertise the interpreter version to unauthenticated peers.
+        server_version = "UniMem"
+        sys_version = ""
         timeout = request_timeout
         # Headers and small JSON bodies are separate writes. On persistent
         # connections Nagle can hold the body for the peer's delayed ACK.
