@@ -194,3 +194,53 @@ def test_listing_receipted_facts_does_not_rescan_the_origin_ledger_per_fact(tmp_
     )
     assert len(list_facts(str(tmp_path))) == 25
     assert scans == []
+
+
+def test_journal_filename_validation_is_memoized_only_inside_a_checker_scope(tmp_path, monkeypatch):
+    from unimem import frontier_protocol, paths
+
+    root = str(tmp_path)
+    os.makedirs(paths.memory_dir(root))
+    calls = []
+    original = paths.enforce_boundary
+    monkeypatch.setattr(
+        paths, "enforce_boundary", lambda *args, **kwargs: calls.append(args) or original(*args, **kwargs)
+    )
+
+    for _ in range(3):
+        frontier_protocol.filename(root, "consent-state.json")
+    assert len(calls) == 3  # no scope: every call validates
+
+    calls.clear()
+    token = frontier_protocol.FILENAME_MEMO.set({})
+    try:
+        for _ in range(3):
+            frontier_protocol.filename(root, "consent-state.json")
+        assert len(calls) == 1
+        with pytest.raises(ValueError, match="invalid journal name"):
+            frontier_protocol.filename(root, "../escape")
+        with pytest.raises(ValueError, match="invalid journal name"):
+            frontier_protocol.filename(root, "../escape")  # failures are never memoized
+    finally:
+        frontier_protocol.FILENAME_MEMO.reset(token)
+    assert frontier_protocol.FILENAME_MEMO.get() is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs privileges on Windows")
+def test_a_symlinked_journal_is_still_rejected_inside_a_checker_scope(tmp_path):
+    from unimem import frontier_protocol, paths
+
+    root = str(tmp_path)
+    memory = paths.memory_dir(root)
+    os.makedirs(memory)
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}")
+    os.symlink(outside, os.path.join(memory, "consent-state.json"))
+    token = frontier_protocol.FILENAME_MEMO.set({})
+    try:
+        with pytest.raises(Exception):
+            frontier_protocol.filename(root, "consent-state.json")
+        with pytest.raises(Exception):
+            frontier_protocol.filename(root, "consent-state.json")
+    finally:
+        frontier_protocol.FILENAME_MEMO.reset(token)

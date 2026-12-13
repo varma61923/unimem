@@ -14,6 +14,7 @@ import math
 import os
 import threading
 from collections import OrderedDict
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, NoReturn
@@ -240,13 +241,21 @@ def moment(value: str) -> str:
     return parsed.astimezone(timezone.utc).isoformat()
 
 
+FILENAME_MEMO: ContextVar[dict[tuple[str, str], str] | None] = ContextVar("unimem_journal_filename_memo", default=None)
+
+
 def filename(root: str, name: str) -> str:
+    memo = FILENAME_MEMO.get()
+    if memo is not None and (known := memo.get((root, name))) is not None:
+        return known
     if os.path.basename(name) != name or name.startswith("."):
         raise ValueError("invalid journal name")
     path = os.path.join(paths.memory_dir(root), name)
     paths.enforce_boundary(root, path)
     if os.path.islink(path):
         raise ValueError("journal must not be a symlink")
+    if memo is not None:
+        memo[(root, name)] = path
     return path
 
 
