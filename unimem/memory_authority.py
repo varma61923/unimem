@@ -470,8 +470,7 @@ def _permits_record_with(
         return False
     if not include_forgotten and lineage_blocked(record_id):
         return False
-    unbound = bound_ids is None and previously_bound(root, record_id)
-    if not receipt and ((bound_ids is not None and record_id in bound_ids) or unbound):
+    if not receipt and (record_id in bound_ids if bound_ids is not None else previously_bound(root, record_id)):
         return False  # Removing a receipt is not a migration back to unsigned legacy data.
     if receipt and not verify(root, receipt, record):
         return False

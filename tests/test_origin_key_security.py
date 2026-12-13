@@ -176,3 +176,21 @@ def test_concurrent_first_signers_wait_for_key_initialization(tmp_path, monkeypa
         finally:
             finish.set()
         assert creator.result(timeout=5) == follower.result(timeout=5)
+
+
+def test_listing_receipted_facts_does_not_rescan_the_origin_ledger_per_fact(tmp_path, monkeypatch):
+    from unimem.client import MemoryClient
+    from unimem.hierarchical import list_facts
+
+    memory = MemoryClient(str(tmp_path), agent_id="a")
+    for index in range(25):
+        memory.add(f"Service {index} is owned by team {index % 5}.")
+    scans = []
+    original = memory_authority.previously_bound
+    monkeypatch.setattr(
+        memory_authority,
+        "previously_bound",
+        lambda root, record_id: scans.append(record_id) or original(root, record_id),
+    )
+    assert len(list_facts(str(tmp_path))) == 25
+    assert scans == []
