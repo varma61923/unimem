@@ -1315,6 +1315,12 @@ def test_command_timeout_preserves_arguments_and_reports_uncertain_completion(pa
     pw.expect(page.locator("#command-stderr")).to_contain_text("It may have completed")
     pw.expect(args).to_have_value("A draft retained after timeout")
     pw.expect(page.get_by_role("button", name="Run command", exact=True)).to_be_enabled()
+    # The route records the request only after the real command responds, which can be later than the
+    # shortened 100 ms UI timeout on a loaded runner.
+    for _ in range(300):
+        if held:
+            break
+        page.wait_for_timeout(100)
     assert len(held) == 1
     held[0][0].abort()
 
