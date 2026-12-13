@@ -67,7 +67,8 @@ jobs:
           PATH="/tmp/wheel-env/bin:$PATH" /tmp/wheel-env/bin/python "$GITHUB_WORKSPACE/scripts/first_recall_smoke.py" --timeout 60
           python -m venv /tmp/sdk-env
           /tmp/sdk-env/bin/pip install "$GITHUB_WORKSPACE"/dist/unimem_client-*.whl
-          /tmp/sdk-env/bin/python -c "import unimem_client; assert unimem_client.__version__ == '1.0.0'"
+          expected=$(python -c "import os, tomllib; print(tomllib.load(open(os.environ['GITHUB_WORKSPACE'] + '/sdk/python/pyproject.toml','rb'))['project']['version'])")
+          /tmp/sdk-env/bin/python -c "import sys, unimem_client; assert unimem_client.__version__ == sys.argv[1], (unimem_client.__version__, sys.argv[1])" "$expected"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-dist
