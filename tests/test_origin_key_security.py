@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from unimem import memory_authority
+from unimem import memory_authority, paths
 
 
 def test_missing_bound_capability_cannot_change_forgetting_authority(tmp_path, monkeypatch):
@@ -268,3 +268,31 @@ def test_search_admits_facts_through_one_batch_checker_not_per_fact_permits(tmp_
     rows = REGISTRY.retrieve("hybrid", str(tmp_path), "runbook oncall", context=["agent:a"], limit=10)
     assert rows
     assert len(checkers) < len(rows) * 2
+
+
+def test_boundary_memo_skips_repeat_resolution_only_inside_a_scope_and_never_caches_failures(tmp_path, monkeypatch):
+    base = tmp_path / "store"
+    base.mkdir()
+    (base / "inside.json").write_text("{}")
+    resolutions = []
+    original = paths._resolve_boundary
+    monkeypatch.setattr(paths, "_resolve_boundary", lambda *args: resolutions.append(args) or original(*args))
+
+    for _ in range(3):
+        paths.enforce_boundary(str(base), str(base / "inside.json"))
+    assert len(resolutions) == 3  # no scope: every call resolves
+
+    resolutions.clear()
+    token = paths.BOUNDARY_MEMO.set({})
+    try:
+        for _ in range(3):
+            paths.enforce_boundary(str(base), str(base / "inside.json"))
+        assert len(resolutions) == 1
+        resolutions.clear()
+        for _ in range(2):
+            with pytest.raises(paths.PathTraversalError):
+                paths.enforce_boundary(str(base), str(tmp_path / "outside.json"))
+        assert len(resolutions) == 2  # failures are re-evaluated every time
+    finally:
+        paths.BOUNDARY_MEMO.reset(token)
+    assert paths.BOUNDARY_MEMO.get() is None

@@ -514,15 +514,18 @@ def fact_read_checker(root: str, *, include_forgotten: bool = False, action_clas
     policy_cache: list[Any] = [...]
 
     journal_names: dict[tuple[str, str], str] = {}
+    boundaries: dict[tuple[str, str, bool], str] = {}
 
     def admitted(fact) -> bool:
         # Journal path validation is stable within one batch, like the ledger snapshots above.
         from unimem import frontier_protocol
 
         token = frontier_protocol.FILENAME_MEMO.set(journal_names)
+        boundary_token = paths.BOUNDARY_MEMO.set(boundaries)
         try:
             return _admitted(fact)
         finally:
+            paths.BOUNDARY_MEMO.reset(boundary_token)
             frontier_protocol.FILENAME_MEMO.reset(token)
 
     def _admitted(fact) -> bool:
