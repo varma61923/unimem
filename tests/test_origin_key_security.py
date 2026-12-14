@@ -98,6 +98,7 @@ def test_key_open_cannot_follow_a_symlink_swapped_after_validation(tmp_path, mon
     assert swapped
 
 
+@pytest.mark.requires_symlink
 def test_cached_key_is_dropped_when_the_file_is_swapped_replaced_or_loosened(tmp_path):
     root = str(tmp_path)
     key = memory_authority._key(root, create=True)
