@@ -6,7 +6,6 @@ import math
 import os
 import statistics
 import threading
-import time
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from typing import Any, Protocol, cast
@@ -357,20 +356,3 @@ def forecast(
     result = _FORECASTERS[adapter].predict(history, covariates, levels)
     fp.wire(result)
     return result
-
-
-def evaluate_latency(samples: Sequence[dict[str, Any]], *, budget_ms: float = 20) -> dict[str, Any]:
-    """Measure bounded edge-side sample normalization cost without network I/O."""
-    fp.count(len(samples), 1, 1000)
-    budget_ms = fp.number(budget_ms, 0.1, 1000)
-    started = time.perf_counter()
-    for sample in samples:
-        _channels([sample])
-    elapsed_ms = (time.perf_counter() - started) * 1000
-    return {
-        "samples": len(samples),
-        "elapsed_ms": elapsed_ms,
-        "budget_ms": budget_ms,
-        "within_budget": elapsed_ms <= budget_ms,
-        "kind": "local normalization measurement; host-specific latency estimate",
-    }

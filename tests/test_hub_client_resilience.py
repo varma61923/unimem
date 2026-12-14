@@ -377,16 +377,19 @@ def test_one_shot_call_tool_disables_redirects_and_forwards_retry_transport(monk
     import asyncio
     from unittest.mock import patch
 
-    httpx = pytest.importorskip("httpx")
+    pytest.importorskip("httpx2")
     pytest.importorskip("mcp.client.streamable_http")
 
     seen_retry_flags: list[bool] = []
 
-    _, _, http_client, _ = hub_client._open_session("https://hub.example/mcp", "key", 5.0)
-    try:
-        assert http_client.follow_redirects is False
-    finally:
-        asyncio.run(http_client.aclose())
+    async def open_and_close():
+        _, _, http_client, _ = await hub_client._open_session("https://hub.example/mcp", "key", 5.0)
+        try:
+            return http_client.follow_redirects
+        finally:
+            await http_client.aclose()
+
+    assert asyncio.run(open_and_close()) is False
 
     class FakeSession:
         def __init__(self, *args, **kwargs):

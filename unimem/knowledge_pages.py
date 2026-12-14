@@ -61,10 +61,6 @@ class KnowledgePageError(RuntimeError):
     """Base error for knowledge page operations."""
 
 
-class PageNotFoundError(KnowledgePageError):
-    """Raised when a requested knowledge page does not exist."""
-
-
 class VersionConflictError(KnowledgePageError):
     """Raised when expected_version does not match the current page version."""
 

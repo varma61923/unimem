@@ -9,7 +9,7 @@ from typing import Callable, Iterable, Sequence
 
 from unimem._lexical import STOPWORDS as _STOPWORDS
 from unimem._lexical import WORD_RE as _WORD_RE
-from unimem.overlap import DEFAULT_NUM_PERM, estimate_jaccard, minhash
+from unimem.overlap import DEFAULT_NUM_PERM, minhash
 
 DEFAULT_THRESHOLD = 0.30
 
@@ -187,8 +187,3 @@ def closest(
         if score >= threshold and (best is None or score > best.similarity):
             best = Pair(a=str(label), b="", similarity=score)
     return best
-
-
-def estimated_similarity(sig_a: list[int], sig_b: list[int]) -> float:
-    """MinHash estimate, for callers that already hold signatures."""
-    return estimate_jaccard(sig_a, sig_b)

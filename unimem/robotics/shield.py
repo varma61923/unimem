@@ -292,7 +292,3 @@ def check(
         operation="robot-shield-verdict",
     )
     return result
-
-
-def list_specs(root: str) -> list[dict[str, Any]]:
-    return [row for row in fp.journal(root, JOURNAL) if row.get("type") == "spec"]

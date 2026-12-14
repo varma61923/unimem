@@ -85,27 +85,6 @@ async def record(
     return entry
 
 
-async def list_audit_entries(
-    session: AsyncSession,
-    *,
-    org_id: str | None = None,
-    action: str | None = None,
-    limit: int = 100,
-    offset: int = 0,
-) -> list[AuditLogEntry]:
-    """Retrieve audit log entries filtered by org or action with pagination."""
-    from sqlalchemy import select
-
-    query = select(AuditLogEntry)
-    if org_id:
-        query = query.where(AuditLogEntry.org_id == org_id)
-    if action:
-        query = query.where(AuditLogEntry.action == action)
-    query = query.order_by(AuditLogEntry.created_at.desc()).offset(offset).limit(limit)
-    rows = await session.execute(query)
-    return list(rows.scalars())
-
-
 class audit_context:
     """Async context manager that records an audit entry on completion with timing."""
 
