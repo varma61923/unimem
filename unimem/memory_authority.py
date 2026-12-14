@@ -558,7 +558,7 @@ def fact_read_checker(root: str, *, include_forgotten: bool = False, action_clas
 
         memo = ADMISSION_MEMO.get()
         key = _admission_key(root, action_class, include_forgotten, fact) if memo is not None else None
-        if key is not None and key in memo:
+        if memo is not None and key is not None and key in memo:
             return memo[key]
         token = frontier_protocol.FILENAME_MEMO.set(journal_names)
         boundary_token = paths.BOUNDARY_MEMO.set(boundaries)
@@ -567,7 +567,7 @@ def fact_read_checker(root: str, *, include_forgotten: bool = False, action_clas
         finally:
             paths.BOUNDARY_MEMO.reset(boundary_token)
             frontier_protocol.FILENAME_MEMO.reset(token)
-        if key is not None:
+        if memo is not None and key is not None:
             memo[key] = result
         return result
 
