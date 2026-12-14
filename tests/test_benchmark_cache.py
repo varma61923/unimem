@@ -179,3 +179,42 @@ def test_cost_guard_recording():
     assert guard.call_count == 2
     assert guard.cached_count == 1
     assert guard.total_cost_usd == 0.005
+
+
+def test_every_cache_operation_closes_the_connection_it_opened(tmp_path, monkeypatch):
+    import sqlite3
+
+    opened = []
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda *args, **kwargs: opened.append(real_connect(*args, **kwargs)) or opened[-1]
+    )
+
+    cache = BenchmarkCache(str(tmp_path))
+    cache.put("model-a", "prompt", "response", {"input_tokens": 1}, 0.0)
+    assert cache.get("model-a", "prompt")[0] == "response"
+    assert cache.get("model-a", "absent") is None
+    assert cache.stats()["entries"] == 1
+
+    assert len(opened) >= 5
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError):
+            connection.execute("SELECT 1")
+
+
+def test_a_failed_cache_operation_still_closes_and_rolls_back(tmp_path, monkeypatch):
+    import sqlite3
+
+    opened = []
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda *args, **kwargs: opened.append(real_connect(*args, **kwargs)) or opened[-1]
+    )
+    cache = BenchmarkCache(str(tmp_path))
+    with pytest.raises(sqlite3.IntegrityError):
+        with cache._get_conn() as conn:
+            conn.execute("INSERT INTO completions_v2 VALUES ('b','m','h','p','r','{}',0,0)")
+            conn.execute("INSERT INTO completions_v2 VALUES ('b','m','h','p','r','{}',0,0)")
+    with pytest.raises(sqlite3.ProgrammingError):
+        opened[-1].execute("SELECT 1")
+    assert cache.stats()["entries"] == 0  # the failed transaction rolled back
