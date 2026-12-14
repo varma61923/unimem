@@ -296,3 +296,37 @@ def test_boundary_memo_skips_repeat_resolution_only_inside_a_scope_and_never_cac
     finally:
         paths.BOUNDARY_MEMO.reset(token)
     assert paths.BOUNDARY_MEMO.get() is None
+
+
+def test_admission_scope_reuses_decisions_but_keys_on_every_input(tmp_path, monkeypatch):
+    import dataclasses
+
+    from unimem.client import MemoryClient
+    from unimem.hierarchical import list_facts
+
+    memory = MemoryClient(str(tmp_path), agent_id="a")
+    for index in range(6):
+        memory.add(f"Service {index} is owned by team {index % 3}.")
+    facts = list_facts(str(tmp_path))
+    assert len(facts) == 6
+    verifications = []
+    original = memory_authority.verify
+    monkeypatch.setattr(
+        memory_authority, "verify", lambda *args, **kwargs: verifications.append(1) or original(*args, **kwargs)
+    )
+
+    first = memory_authority.fact_read_checker(str(tmp_path))
+    second = memory_authority.fact_read_checker(str(tmp_path))
+    with memory_authority.admission_scope():
+        assert [first(fact) for fact in facts] == [True] * 6
+        spent = len(verifications)
+        assert [second(fact) for fact in facts] == [True] * 6
+        assert len(verifications) == spent  # a second checker reuses this operation's decisions
+        forged = dataclasses.replace(facts[0], statement="Service 0 is owned by nobody.")
+        assert first(forged) is False  # changed content is a different key, never a stale yes
+        assert memory_authority.fact_read_checker(str(tmp_path), action_class="deploy")(facts[1]) in (True, False)
+
+    before = len(verifications)
+    assert first(facts[0]) is True
+    assert len(verifications) > before  # nothing is cached outside the scope
+    assert memory_authority.ADMISSION_MEMO.get() is None

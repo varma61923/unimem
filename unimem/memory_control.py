@@ -241,7 +241,15 @@ def profile(
     }
 
 
-def reflect(
+def reflect(root: str, query: str, **options) -> dict:
+    """Curated → consolidated → raw retrieval; see ``_reflect`` for the parameters."""
+    from unimem import memory_authority
+
+    with memory_authority.admission_scope():
+        return _reflect(root, query, **options)
+
+
+def _reflect(
     root: str,
     query: str,
     *,
@@ -585,6 +593,10 @@ def reflect(
     if decision is not None:
         out["budget_decision"] = decision
     return out
+
+
+reflect.__doc__ = _reflect.__doc__
+reflect.__wrapped__ = _reflect  # type: ignore[attr-defined]  # inspect.signature reports the real parameters
 
 
 def refresh_model(root: str, model_id: str) -> dict:

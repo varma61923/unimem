@@ -497,6 +497,42 @@ def _permits_record_with(
     return TRUST.get(receipt.get("authority", "external"), 0) >= TRUST[minimum]
 
 
+ADMISSION_MEMO: ContextVar[dict[tuple, bool] | None] = ContextVar("unimem_admission_memo", default=None)
+
+
+@contextmanager
+def admission_scope():
+    """Reuse fact read-admission decisions within one operation (a recall or reflection pass).
+
+    Several retrieval stages re-admit the same facts through separate checkers. Inside this scope an
+    identical fact is verified once; every input to the decision is part of the key, errors are never
+    cached, and nothing is shared outside the scope. Like the ledger snapshots, it is one operation's view.
+    """
+    if ADMISSION_MEMO.get() is not None:
+        yield
+        return
+    token = ADMISSION_MEMO.set({})
+    try:
+        yield
+    finally:
+        ADMISSION_MEMO.reset(token)
+
+
+def _admission_key(root: str, action_class: str, include_forgotten: bool, fact) -> tuple | None:
+    try:
+        return (
+            root,
+            action_class,
+            include_forgotten,
+            id(capabilities.CURRENT.get()),
+            bool(getattr(fact, "forgotten", False)),
+            json.dumps(fact_record(fact), sort_keys=True, default=str),
+            json.dumps(fact.origin, sort_keys=True, default=str),
+        )
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 def fact_read_checker(root: str, *, include_forgotten: bool = False, action_class: str = "") -> Callable[[Any], bool]:
     """Return a batch-amortized read-admission predicate for AtomicFact records."""
     origins_path = os.path.join(paths.memory_dir(root), "origins.jsonl")
@@ -520,13 +556,20 @@ def fact_read_checker(root: str, *, include_forgotten: bool = False, action_clas
         # Journal path validation is stable within one batch, like the ledger snapshots above.
         from unimem import frontier_protocol
 
+        memo = ADMISSION_MEMO.get()
+        key = _admission_key(root, action_class, include_forgotten, fact) if memo is not None else None
+        if key is not None and key in memo:
+            return memo[key]
         token = frontier_protocol.FILENAME_MEMO.set(journal_names)
         boundary_token = paths.BOUNDARY_MEMO.set(boundaries)
         try:
-            return _admitted(fact)
+            result = _admitted(fact)
         finally:
             paths.BOUNDARY_MEMO.reset(boundary_token)
             frontier_protocol.FILENAME_MEMO.reset(token)
+        if key is not None:
+            memo[key] = result
+        return result
 
     def _admitted(fact) -> bool:
         if getattr(fact, "forgotten", False) and not include_forgotten:
