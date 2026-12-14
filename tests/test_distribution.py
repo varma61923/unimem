@@ -87,8 +87,7 @@ def test_marketplace_metadata_uses_the_repository_license():
 
 
 def test_crdt_extra_only_pins_the_automerge_release_on_interpreters_that_have_wheels():
-    import tomllib
-
+    tomllib = pytest.importorskip("tomllib")  # Python 3.11+; the version check needs no coverage on 3.10
     packaging_markers = pytest.importorskip("packaging.markers")
     with open(os.path.join(os.path.dirname(ROOT), "pyproject.toml"), "rb") as stream:
         requirements = tomllib.load(stream)["project"]["optional-dependencies"]["crdt"]
