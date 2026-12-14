@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import weakref
 from collections import Counter, OrderedDict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -198,6 +199,11 @@ def connect(path: str, setup: str = "", *, read_only: bool = False) -> sqlite3.C
         with contextlib.suppress(sqlite3.Error):
             db.close()
         raise
+
+
+def _close_quietly(db: sqlite3.Connection) -> None:
+    with contextlib.suppress(sqlite3.Error):
+        db.close()
 
 
 @contextlib.contextmanager
@@ -417,6 +423,9 @@ class Store:
             with contextlib.suppress(sqlite3.Error):
                 self.db.close()
             raise
+        # Safety net for callers that drop a Store without close(): release the handle at collection
+        # instead of leaving it to the interpreter (which reports an unclosed database).
+        self._finalizer = weakref.finalize(self, _close_quietly, self.db)
 
     def _inspect_schema(self) -> None:
         self._schema_version = self.db.execute("PRAGMA schema_version").fetchone()[0]
@@ -647,6 +656,8 @@ class Store:
     def close(self) -> None:
         from unimem.conversation import embed, search
 
+        if (finalizer := getattr(self, "_finalizer", None)) is not None:
+            finalizer.detach()
         with self._lock, contextlib.ExitStack() as cleanup:
             # One provider's close failure must not leak the other providers or
             # the SQLite handle. ExitStack still propagates cleanup failures.

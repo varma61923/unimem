@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import copy
 import os
 import sqlite3
@@ -178,7 +179,7 @@ def test_bound_approval_is_isolated_by_root_and_subject(lesson, tmp_path):
 
 def test_tampered_ledger_is_rejected_without_interpreting_instructions(lesson):
     root, path, fm, body = bind(lesson)
-    with sqlite3.connect(Path(root, "memory", "lesson_admissions.db")) as db:
+    with contextlib.closing(sqlite3.connect(Path(root, "memory", "lesson_admissions.db"))) as db, db:
         db.execute("UPDATE admissions SET signature=?", ("0" * 64,))
     assert not admission.eligible(root, path, fm, body)
 
@@ -214,7 +215,7 @@ def test_initial_approvals_share_a_complete_private_key_under_concurrency(lesson
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(approve, range(16)))
-    with sqlite3.connect(Path(root, "memory", "lesson_admissions.db")) as db:
+    with contextlib.closing(sqlite3.connect(Path(root, "memory", "lesson_admissions.db"))) as db, db:
         assert db.execute("SELECT count(*) FROM admission_events").fetchone()[0] == 16
 
 
@@ -290,7 +291,7 @@ def test_storage_commit_error_is_sanitized_and_preserves_prior_approval(lesson, 
 
 def test_actual_sqlite_event_abort_rolls_back_current_admission(lesson):
     root, path, fm, body = bind(lesson)
-    with sqlite3.connect(Path(root, "memory", "lesson_admissions.db")) as db:
+    with contextlib.closing(sqlite3.connect(Path(root, "memory", "lesson_admissions.db"))) as db, db:
         db.execute(
             "CREATE TRIGGER deny_event BEFORE INSERT ON admission_events "
             "BEGIN SELECT RAISE(ABORT,'sensitive storage diagnostic'); END"
@@ -299,7 +300,7 @@ def test_actual_sqlite_event_abort_rolls_back_current_admission(lesson):
         admission.revoke(root, path, actor="reviewer")
     assert "sensitive" not in str(error.value)
     assert admission.eligible(root, path, fm, body)
-    with sqlite3.connect(Path(root, "memory", "lesson_admissions.db")) as db:
+    with contextlib.closing(sqlite3.connect(Path(root, "memory", "lesson_admissions.db"))) as db, db:
         assert db.execute("SELECT count(*) FROM admission_events").fetchone()[0] == 1
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import sqlite3
 
 import pytest
@@ -156,7 +157,7 @@ def test_external_updates_and_dirty_frozen_snapshots_use_current_source(tmp_path
     with Store(str(tmp_path), "global") as store:
         store.add("source", [{"text": "北辰缓存容量信息"}], extract_profile=False)
         assert store.lexical("北辰缓存", 10)
-        with sqlite3.connect(store.path) as external:
+        with contextlib.closing(sqlite3.connect(store.path)) as external, external:
             external.execute("UPDATE units SET body='新月索引容量信息',hash='external' WHERE id=1")
         with Store(str(tmp_path), "global", read_only=True) as frozen:
             changes = frozen.db.total_changes
@@ -164,11 +165,11 @@ def test_external_updates_and_dirty_frozen_snapshots_use_current_source(tmp_path
             fallback = frozen.lexical("新月索引", 10)
             assert fallback and frozen.db.total_changes == changes
         assert store.lexical("新月索引", 10) == fallback
-        with sqlite3.connect(store.path) as external:
+        with contextlib.closing(sqlite3.connect(store.path)) as external, external:
             # Moving a unit identity must erase all postings for the old id.
             external.execute("UPDATE units SET id=77 WHERE id=1")
         assert [uid for uid, _ in store.lexical("新月索引", 10)] == [77]
-        with sqlite3.connect(store.path) as external:
+        with contextlib.closing(sqlite3.connect(store.path)) as external, external:
             external.execute("UPDATE units SET body='English only' WHERE id=77")
         assert store.lexical("新月索引", 10) == []
         assert store.db.execute("SELECT COUNT(*) FROM unicode_postings").fetchone()[0] == 0

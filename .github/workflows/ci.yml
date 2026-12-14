@@ -52,13 +52,14 @@ jobs:
         run: python -m pytest tests/test_onnx_text.py tests/test_embeddings.py tests/test_default_local_retrieval.py -q
 
   test-core:
-    # Core install on the oldest supported interpreter; the dev job covers the newest.
+    # Core install on the oldest and the newest supported interpreters; the dev job covers the middle.
+    # 3.14 reports unclosed sockets, responses and SQLite handles as warnings, which -W error enforces.
     name: test (core install, py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10"]
+        python-version: ["3.10", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

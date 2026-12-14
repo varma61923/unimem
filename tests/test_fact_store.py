@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -622,7 +623,10 @@ def test_finished_transaction_closes_partial_cursors_and_releases_checkpoint(tmp
         cursor = facts.connection.cursor() if explicit_cursor else facts.connection
         cursor = cursor.execute("SELECT id FROM facts")
         assert cursor.fetchone() is not None
-    with sqlite3.connect(fact_store.database_path(root), isolation_level=None, timeout=0.1) as other:
+    with (
+        contextlib.closing(sqlite3.connect(fact_store.database_path(root), isolation_level=None, timeout=0.1)) as other,
+        other,
+    ):
         other.execute("INSERT INTO meta VALUES('checkpoint-probe','committed')")
         assert other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
@@ -640,7 +644,10 @@ def test_aborted_transaction_releases_cursor_checkpoint_lock(tmp_path, explicit_
             cursor = cursor.execute("SELECT id FROM facts")
             assert cursor.fetchone() is not None
             raise RuntimeError("abort read")
-    with sqlite3.connect(fact_store.database_path(root), isolation_level=None, timeout=0.1) as other:
+    with (
+        contextlib.closing(sqlite3.connect(fact_store.database_path(root), isolation_level=None, timeout=0.1)) as other,
+        other,
+    ):
         other.execute("INSERT INTO meta VALUES('abort-checkpoint-probe','committed')")
         assert other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
@@ -863,7 +870,7 @@ def test_legacy_postings_upgrade_is_atomic_for_concurrent_readers(tmp_path):
 def _restore_blocked_near_projection(root):
     """Build the pre-global derived layout without changing ledger/payload bytes."""
     fact_store.close_connections(root)
-    with sqlite3.connect(fact_store.database_path(root)) as connection:
+    with contextlib.closing(sqlite3.connect(fact_store.database_path(root))) as connection, connection:
         connection.execute(
             "INSERT INTO lexicon(kind,term,documents) "
             "SELECT 'near:'||f.block,l.term,COUNT(*) FROM postings p "
@@ -894,7 +901,7 @@ def test_global_near_upgrade_preserves_authoritative_bytes(tmp_path, monkeypatch
     monkeypatch.setenv("UNIMEM_FACT_CONFLICTS", "off")
     h.add_facts(root, [{"statement": f"Component {n} requires a durable replicated journal"} for n in range(30)])
     _restore_blocked_near_projection(root)
-    with sqlite3.connect(fact_store.database_path(root)) as connection:
+    with contextlib.closing(sqlite3.connect(fact_store.database_path(root))) as connection, connection:
         before = _authoritative_fact_bytes(connection)
         blocked = connection.execute("SELECT COUNT(*) FROM lexicon WHERE kind>='near:' AND kind<'near;'").fetchone()[0]
     with fact_store.transaction(root) as facts:
@@ -917,7 +924,7 @@ def test_global_near_upgrade_rolls_back_and_retries(tmp_path, monkeypatch):
     activate(root)
     h.add_fact(root, "Component 7 requires a durable replicated journal")
     _restore_blocked_near_projection(root)
-    with sqlite3.connect(fact_store.database_path(root)) as connection:
+    with contextlib.closing(sqlite3.connect(fact_store.database_path(root))) as connection, connection:
         before = _authoritative_fact_bytes(connection)
         terms = connection.execute("SELECT kind,term,fact_id,count FROM terms ORDER BY kind,term,fact_id").fetchall()
 
@@ -931,7 +938,7 @@ def test_global_near_upgrade_rolls_back_and_retries(tmp_path, monkeypatch):
         patch.setattr(fact_store, "_Connection", FailingMarker)
         with pytest.raises(sqlite3.OperationalError, match="projection marker fault"):
             h.load_facts(root)
-    with sqlite3.connect(fact_store.database_path(root)) as connection:
+    with contextlib.closing(sqlite3.connect(fact_store.database_path(root))) as connection, connection:
         assert _authoritative_fact_bytes(connection) == before
         assert (
             connection.execute("SELECT kind,term,fact_id,count FROM terms ORDER BY kind,term,fact_id").fetchall()

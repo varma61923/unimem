@@ -1,5 +1,7 @@
 """Unit tests for benchmark disk cache and cost guard."""
 
+import contextlib
+
 import pytest
 
 from benchmarks.cache import BenchmarkCache, CostGuard, compute_cost_usd, get_price, prompt_hash
@@ -42,7 +44,7 @@ def test_unbound_v1_database_cannot_satisfy_new_lookup(tmp_path):
     import sqlite3
 
     path = tmp_path / "llm_cache.sqlite3"
-    with sqlite3.connect(path) as db:
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE completions (model TEXT, prompt_hash TEXT, response TEXT)")
         db.execute("INSERT INTO completions VALUES (?, ?, ?)", ("model", prompt_hash("prompt"), "stale"))
     assert BenchmarkCache(str(tmp_path)).get("model", "prompt") is None

@@ -20,6 +20,24 @@ def close_idle_fact_connections():
     memory_journal.close_connections()
 
 
+@pytest.fixture(autouse=True)
+def close_http_errors_created_by_the_test(monkeypatch):
+    """Python 3.14 reports an HTTPError dropped without close(); a test's stubs and caught errors own no body."""
+    import urllib.error
+
+    created = []
+    original = urllib.error.HTTPError.__init__
+
+    def tracking(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(urllib.error.HTTPError, "__init__", tracking)
+    yield
+    for error in created:
+        error.close()
+
+
 def pytest_collection_modifyitems(items):
     """Classify existing contracts without moving files or changing their execution."""
     integration = {

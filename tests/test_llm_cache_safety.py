@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -54,7 +55,7 @@ def test_provider_endpoint_account_region_and_project_partition_completions(tmp_
         assert first[1]["_unimem_cache_hit"] is False
         assert second[1]["_unimem_cache_hit"] is True
     assert len(calls) == len(configs)
-    with sqlite3.connect(tmp_path / "c.db") as db:
+    with contextlib.closing(sqlite3.connect(tmp_path / "c.db")) as db, db:
         keys = str(db.execute("SELECT key FROM cache").fetchall())
     assert "account-one" not in keys and "account-two" not in keys
 
@@ -187,7 +188,7 @@ def test_connections_are_closed_immediately(tmp_path):
 
 def test_old_unscoped_database_entries_are_not_served(tmp_path):
     path = tmp_path / "c.db"
-    with sqlite3.connect(path) as db:
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE cache (key TEXT PRIMARY KEY, value TEXT)")
         db.execute("INSERT INTO cache VALUES (?, ?)", ("legacy", json.dumps({"text": "unscoped"})))
     cache = llm_cache.LLMCache(str(path))
@@ -200,7 +201,7 @@ def test_older_metadata_schema_migrates_without_losing_valid_entries(tmp_path):
     import time
 
     path = tmp_path / "c.db"
-    with sqlite3.connect(path) as db:
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE cache (key TEXT PRIMARY KEY, value TEXT)")
         db.execute("CREATE TABLE cache_meta (key TEXT PRIMARY KEY, created_at REAL NOT NULL)")
         db.execute("INSERT INTO cache VALUES (?, ?)", ("k", json.dumps({"text": "valid"})))

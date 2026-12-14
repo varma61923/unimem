@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import random
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -81,7 +82,7 @@ def test_injection_cache_is_equivalent_to_uncached_scans_under_concurrent_pressu
 @pytest.fixture
 def sqlite_items(tmp_path):
     path = str(tmp_path / "items.db")
-    with sqlite3.connect(path) as conn:
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, note TEXT)")
         conn.executemany("INSERT INTO items VALUES (?, ?)", [(i, f"note-{i}") for i in range(50)])
     return path
@@ -93,10 +94,10 @@ def test_sql_limit_preserves_prefix_of_real_query_with_comments_and_nested_limit
         "SELECT /* limit 0; DELETE ignored comment */ id, note FROM (SELECT * FROM items LIMIT 40) ORDER BY id "
         + suffix
     )
-    with sqlite3.connect(sqlite_items) as conn:
+    with contextlib.closing(sqlite3.connect(sqlite_items)) as conn, conn:
         oracle = [dict(zip(("id", "note"), row)) for row in conn.execute(query).fetchmany(7)]
     assert execute_guarded_sql(sqlite_items, query, max_rows=7)["rows"] == oracle
-    with sqlite3.connect(sqlite_items) as conn:
+    with contextlib.closing(sqlite3.connect(sqlite_items)) as conn, conn:
         assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 50
 
 

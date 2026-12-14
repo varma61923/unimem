@@ -1,3 +1,4 @@
+import contextlib
 import json
 import sqlite3
 
@@ -38,7 +39,7 @@ def test_journal_partial_cursor_releases_checkpoint_on_return(tmp_path, abort):
             read()
     else:
         read()
-    with sqlite3.connect(journal.path, isolation_level=None, timeout=0.1) as writer:
+    with contextlib.closing(sqlite3.connect(journal.path, isolation_level=None, timeout=0.1)) as writer, writer:
         writer.execute("INSERT INTO cursors VALUES('checkpoint-probe',1)")
         assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
