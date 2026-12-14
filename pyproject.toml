@@ -77,7 +77,7 @@ memory-foundry = ["httpx>=0.29.0,<1.0"]
 memory-anthropic = ["httpx>=0.29.0,<1.0"]
 kv-cache = []  # Provider plugins implement compression.KVReuse; no eager inference dependency.
 kv = []  # LMCache, Dynamo KVBM and Mooncake adapters register at runtime.
-crdt = ["cryptography>=51.0.1,<52", "automerge==1.0.0rc1; python_version >= '3.12'"]
+crdt = ["cryptography>=51.0.1,<52", "automerge==1.0.0rc1; python_version == '3.12'"]
 vector-lance = ["lancedb>=0.41.0,<1.0"]
 vector-postgres = [
     "asyncpg>=0.31,<1.0",

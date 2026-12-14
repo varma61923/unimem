@@ -141,7 +141,9 @@ class _HttpOnlyRedirects(urllib.request.HTTPRedirectHandler):
 
         try:
             if not _is_http_url(newurl):
-                raise urllib.error.HTTPError(newurl, code, "redirect to a non-http(s) URL refused", headers, fp)
+                refusal = urllib.error.HTTPError(newurl, code, "redirect to a non-http(s) URL refused", headers, fp)
+                refusal.close()  # the body is released below; never leave an open response wrapper behind
+                raise refusal
             offline.check_url(newurl, "web crawling redirect")
             source = urllib.parse.urlsplit(req.full_url)
             target = urllib.parse.urlsplit(newurl)
