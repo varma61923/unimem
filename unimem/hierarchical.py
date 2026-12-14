@@ -809,9 +809,15 @@ def _detect_conflicts(
             pool = [f for f, _k in found.values()]
             if root:
                 from unimem import fact_embeddings
+                from unimem.embeddings import EmbeddingError
 
                 candidates = _semantic_pool(root, facts, fact.statement, fact.scopes, exclude=later | {fact.id})
-                near = fact_embeddings.similar(fact.statement, candidates, root=root, threshold=0.6) or []
+                try:
+                    near = fact_embeddings.similar(fact.statement, candidates, root=root, threshold=0.6) or []
+                except EmbeddingError:
+                    # Semantic candidates only widen the judge's pool; an uncached or unavailable model
+                    # (for example an air-gapped host) must not turn a write into a failure.
+                    near = []
                 pool += [f for f, _cos in near[:15] if f not in pool]
             judged = fact_conflicts.judge(fact.statement, pool[:15])
         else:

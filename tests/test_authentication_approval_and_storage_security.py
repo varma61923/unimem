@@ -288,9 +288,9 @@ class TestTypeScriptSdkHardening:
     def check_node(self):
         if not shutil.which("node"):
             pytest.skip("Node.js runtime not installed in this environment")
-        dist_client_js = REPO_ROOT / "sdk" / "typescript" / "dist" / "src" / "client.js"
         node_modules = REPO_ROOT / "sdk" / "typescript" / "node_modules"
-        if not dist_client_js.exists() and not node_modules.exists():
+        if not node_modules.exists():
+            # A stale dist/ alone is not enough: the built client imports its runtime dependencies.
             pytest.skip("TypeScript SDK dependencies (node_modules) not installed in this environment")
 
     def test_typescript_sdk_clamp_retry_after_and_error_handling(self):
