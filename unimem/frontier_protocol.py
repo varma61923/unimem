@@ -323,7 +323,11 @@ def append(root: str, name: str, record: dict[str, Any], *, durable: bool = True
     path = filename(root, name)
     with _jsonl.locked(path), _GUARD:
         state = _state(root, name)
-        count(len(state.signed), 0, MAX_ROWS - 1)
+        if len(state.signed) >= MAX_ROWS:
+            raise ValueError(
+                f"signed journal {name} is full ({MAX_ROWS:,} rows); rotate it or start a fresh store "
+                "(`unimem doctor` reports journal capacity before this happens)"
+            )
         body = {**record, "sequence": len(state.signed), "previous": state.tip, "recorded_at": now()}
         signed = sign(root, body, durable=durable)
         wire(signed)
