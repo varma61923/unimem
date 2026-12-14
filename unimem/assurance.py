@@ -35,11 +35,9 @@ def record_recall(root: str, occasion: str, evidence: list[dict], context: str, 
     from unimem import entitlements
 
     entitlements.require("assurance")
-    sources = {
-        r["record"].get("id"): r
-        for r in _jsonl.read_rows(_journal(root, "origins"))
-        if memory_authority.verify(root, r)
-    }
+    sources = memory_authority.ledger_rows(
+        _journal(root, "origins"), {row["id"] for row in evidence}, lambda r: memory_authority.verify(root, r)
+    )
     evidence = [
         {**row, "origin_record_sha256": policy.digest(sources[row["id"]]["record"]) if row["id"] in sources else None}
         for row in evidence
@@ -53,9 +51,9 @@ def record_recall(root: str, occasion: str, evidence: list[dict], context: str, 
         "source_traces": [r["id"] for r in evidence],
     }
     with _jsonl.locked(_journal(root, "recall-receipts")):
-        existing = next(
-            (r for r in _jsonl.read_rows(_journal(root, "recall-receipts")) if r.get("id") == occasion), None
-        )
+        existing = memory_authority.ledger_rows(
+            _journal(root, "recall-receipts"), {occasion}, lambda r: True, key_path=("id",), first=True
+        ).get(occasion)
         if existing:
             if not memory_authority.verify(root, existing.get("origin", {}), record):
                 raise ValueError("occasion recall context is immutable")

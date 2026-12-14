@@ -11,6 +11,8 @@ import json
 import os
 import secrets
 import stat
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -345,6 +347,130 @@ def verify(root: str, receipt: dict, record: dict | None = None) -> bool:
     return matches
 
 
+class _LedgerIndex:
+    """Where each record id's rows sit in an append-only origin ledger, extended from the unread tail.
+
+    ``bind`` needs only the prior rows of the record and its sources, but scanned the whole ledger on every
+    write, and ``reflect`` appends several rows per call, so every later write got slower. The index is
+    rebuilt if the file is replaced, shrinks, or its last indexed bytes change; otherwise only appended rows
+    are parsed. Reads happen under the ledger's lock, so the file is stable while it is used.
+    """
+
+    __slots__ = ("device", "inode", "offset", "guard", "rows")  # rows: id -> [(start, end), ...] in file order
+
+    def __init__(self) -> None:
+        self.device = self.inode = self.offset = 0
+        self.guard = b""
+        self.rows: dict[Any, list[tuple[int, int]]] = {}
+
+
+_LEDGER_INDEXES: OrderedDict[tuple[str, tuple[str, ...]], _LedgerIndex] = OrderedDict()
+_LEDGER_INDEX_LOCK = threading.Lock()
+_LEDGER_INDEX_MAX = 8
+_GUARD_BYTES = 64
+
+
+def _row_key(row: dict | None, key_path: tuple[str, ...]) -> tuple[bool, Any]:
+    """The identity a row is filed under: ``row[a].get(b)...``, defaulting missing parents to empty objects."""
+    value: Any = row
+    for name in key_path[:-1]:
+        if not isinstance(value, dict):
+            return False, None
+        value = value.get(name, {})
+    if not isinstance(value, dict):
+        return False, None
+    identity = value.get(key_path[-1])
+    return _hashable(identity), identity
+
+
+def ledger_rows(
+    ledger: str,
+    wanted: set,
+    accept: Callable[[dict], bool],
+    *,
+    key_path: tuple[str, ...] = ("record", "id"),
+    first: bool = False,
+) -> dict[Any, dict]:
+    """One approved row per wanted identity, equal to scanning the whole append-only ledger.
+
+    The last approved row wins by default (``first=True`` keeps the earliest). Rows are located through an
+    index that is extended only from newly appended bytes, so the cost does not grow with ledger history.
+    """
+    try:
+        handle = open(ledger, "rb")
+    except FileNotFoundError:
+        return {}
+    with handle, _LEDGER_INDEX_LOCK:
+        info = os.fstat(handle.fileno())
+        key = (os.path.abspath(ledger), key_path)
+        index = _LEDGER_INDEXES.get(key)
+        if index is not None:
+            intact = (index.device, index.inode) == (info.st_dev, info.st_ino) and info.st_size >= index.offset
+            if intact and index.offset:
+                handle.seek(max(0, index.offset - len(index.guard)))
+                intact = handle.read(len(index.guard)) == index.guard
+            if not intact:
+                index = None
+        if index is None:
+            index = _LedgerIndex()
+            index.device, index.inode = info.st_dev, info.st_ino
+        handle.seek(index.offset)
+        fresh = handle.read()
+        committed = fresh[: fresh.rfind(b"\n") + 1]
+        added: dict[Any, list[tuple[int, int]]] = {}
+        position = index.offset
+        for line in committed.splitlines(keepends=True):
+            start, position = position, position + len(line)
+            keyed, identity = _row_key(_parse_ledger_line(line), key_path)
+            if keyed:
+                added.setdefault(identity, []).append((start, position))
+        for identity, spans in added.items():
+            index.rows.setdefault(identity, []).extend(spans)
+        index.offset += len(committed)
+        index.guard = committed[-_GUARD_BYTES:] if committed else index.guard
+        _LEDGER_INDEXES[key] = index
+        _LEDGER_INDEXES.move_to_end(key)
+        while len(_LEDGER_INDEXES) > _LEDGER_INDEX_MAX:
+            _LEDGER_INDEXES.popitem(last=False)
+        spans_by_id = {identity: list(index.rows.get(identity, ())) for identity in wanted}
+        trailing = fresh[len(committed) :]
+        found: dict[Any, dict] = {}
+        for identity, spans in spans_by_id.items():
+            for start, end in spans if first else reversed(spans):
+                handle.seek(start)
+                row = _parse_ledger_line(handle.read(end - start))
+                if row is not None and accept(row):
+                    found[identity] = row
+                    break
+        if trailing.strip():
+            # An unterminated final row is not committed to the index, but a full scan would still see it.
+            row = _parse_ledger_line(trailing)
+            keyed, identity = _row_key(row, key_path)
+            if keyed and identity in wanted and row is not None and accept(row):
+                if not (first and identity in found):
+                    found[identity] = row
+        return found
+
+
+def _hashable(value: Any) -> bool:
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
+
+
+def _parse_ledger_line(line: bytes) -> dict | None:
+    text = line.decode("utf-8").strip()
+    if not text:
+        return None
+    try:
+        row = json.loads(text)
+    except ValueError:
+        return None
+    return row if isinstance(row, dict) else None
+
+
 def bind(root: str, record: dict, *, sources: list[str] | None = None, _redact_history: bool = False) -> dict:
     from unimem import safety
 
@@ -375,11 +501,7 @@ def bind(root: str, record: dict, *, sources: list[str] | None = None, _redact_h
     ledger = os.path.join(paths.memory_dir(root), "origins.jsonl")
     with _jsonl.locked(ledger):
         wanted = set(sources or []) | {record.get("id")}
-        prior = {
-            r["record"].get("id"): r
-            for r in _jsonl.read_rows(ledger)
-            if r.get("record", {}).get("id") in wanted and verify(root, r)
-        }
+        prior = ledger_rows(ledger, wanted, lambda row: verify(root, row))
         before = prior.get(record.get("id"))
         if before and record_class(before["record"]) != record_class(record):
             raise ValueError("origin record id is already bound to a different record kind")

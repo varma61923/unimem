@@ -330,3 +330,94 @@ def test_admission_scope_reuses_decisions_but_keys_on_every_input(tmp_path, monk
     assert first(facts[0]) is True
     assert len(verifications) > before  # nothing is cached outside the scope
     assert memory_authority.ADMISSION_MEMO.get() is None
+
+
+def _full_scan(ledger, wanted, accept):
+    from unimem import _jsonl
+
+    return {
+        row["record"].get("id"): row
+        for row in _jsonl.read_rows(ledger)
+        if row.get("record", {}).get("id") in wanted and accept(row)
+    }
+
+
+def test_incremental_ledger_index_matches_a_full_scan_through_every_ledger_change(tmp_path):
+    import json
+
+    ledger = str(tmp_path / "origins.jsonl")
+    accept = lambda row: row.get("ok", True)  # noqa: E731 - stands in for signature verification
+
+    def write(lines, mode="w"):
+        with open(ledger, mode, encoding="utf-8", newline="\n") as handle:
+            handle.write("".join(lines))
+
+    def row(identity, **extra):
+        return json.dumps({"record": {"id": identity}, **extra}) + "\n"
+
+    def check(*wanted_sets):
+        for wanted in wanted_sets:
+            assert memory_authority.ledger_rows(ledger, set(wanted), accept) == _full_scan(ledger, set(wanted), accept)
+
+    assert memory_authority.ledger_rows(ledger, {"a"}, accept) == {}  # no ledger yet
+    write(
+        [
+            row("a", n=1),
+            row("b", n=1),
+            "not json\n",
+            "[1, 2]\n",
+            row("a", n=2),
+            "\n",
+            json.dumps({"record": {"note": 1}}) + "\n",
+        ]
+    )
+    check({"a"}, {"b"}, {"a", "b", "c"}, {None})
+    write([row("a", n=3, ok=False)], "a")  # the newest row fails verification: the earlier valid one must win
+    check({"a"}, {"a", "b"})
+    write([row("c", n=1)], "a")
+    check({"c"}, {"a", "b", "c"})
+    with open(ledger, "a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({"record": {"id": "d"}, "n": 1}))  # unterminated final row, still seen by a scan
+    check({"d"}, {"a", "d"})
+    with open(ledger, "a", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n")  # now terminated
+    check({"d"}, {"a", "d"})
+    replacement = [row("a", n=9), row("z", n=1)]  # atomic replacement with a new inode
+    os.replace(_write_temp(tmp_path, replacement), ledger)
+    check({"a"}, {"b", "z"}, {"c", "d"})
+    write([row("q", n=1)])  # in-place truncation to something shorter
+    check({"q"}, {"a", "z"})
+    write([row("a", n=1), row("r", n=1)])  # rewritten in place to a different, longer ledger
+    check({"a"}, {"q", "r"})
+
+
+def _write_temp(directory, lines):
+    path = directory / "replacement.tmp"
+    path.write_text("".join(lines), encoding="utf-8", newline="\n")
+    return str(path)
+
+
+def test_incremental_ledger_index_supports_top_level_ids_and_first_row_wins(tmp_path):
+    import json
+
+    journal = str(tmp_path / "recall-receipts.jsonl")
+
+    def full_scan_first(occasion):
+        from unimem import _jsonl
+
+        return next((row for row in _jsonl.read_rows(journal) if row.get("id") == occasion), None)
+
+    def lookup(occasion):
+        return memory_authority.ledger_rows(journal, {occasion}, lambda row: True, key_path=("id",), first=True).get(
+            occasion
+        )
+
+    assert lookup("o1") is None
+    with open(journal, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({"id": "o1", "n": 1}) + "\n" + json.dumps({"id": "o2", "n": 1}) + "\n")
+    assert lookup("o1") == full_scan_first("o1") == {"id": "o1", "n": 1}
+    with open(journal, "a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({"id": "o1", "n": 2}) + "\n" + json.dumps({"id": "o3", "n": 1}) + "\n")
+    assert lookup("o1") == full_scan_first("o1") == {"id": "o1", "n": 1}  # the earliest row is kept
+    assert lookup("o3") == full_scan_first("o3")
+    assert lookup("missing") is None and full_scan_first("missing") is None
