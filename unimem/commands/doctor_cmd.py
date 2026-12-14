@@ -131,6 +131,12 @@ TROUBLESHOOTING: dict[str, tuple[str, str]] = {
         "The gateway's bearer token lets whoever holds it read and write this store.",
         "`chmod 600 memory/gateway.token`; rotate it by deleting the file and restarting the gateway.",
     ),
+    "signed journal capacity": (
+        "Every signed journal (lineage, transparency leaves, recall receipts and similar) accepts at most "
+        "100,000 rows or 64 MiB; once one is full, writes that append to it are refused while reads keep working.",
+        "Plan a rotation or a fresh store before the journal fills (docs/transparency-log.md); "
+        "the named journal and its fill level are shown above.",
+    ),
     "experiment outcomes reported": (
         "A held-out memory without outcomes cannot be measured; a run that never reports them is not an experiment.",
         "Report each occasion's result under the same occasion id (`POST /v1/outcome` "
@@ -295,6 +301,53 @@ def _report_memory_lifecycle(root: str) -> None:
             f"{counts['total_facts']} stored, {counts['forgotten_facts']} forgotten, "
             f"{counts['expired_facts']} past `expires_at`",
         )
+
+
+JOURNAL_WARN_FRACTION = 0.8
+
+
+def _journal_fill(path: str) -> tuple[int, int] | None:
+    """(rows, bytes) of a hash-chained signed journal, or None for any other file."""
+    try:
+        with open(path, "rb") as handle:
+            first = handle.readline()
+        if b'"sequence"' not in first or b'"previous"' not in first:
+            return None
+        rows = 0
+        with open(path, "rb") as handle:
+            while chunk := handle.read(1 << 20):
+                rows += chunk.count(b"\n")
+        return rows, os.path.getsize(path)
+    except OSError:
+        return None
+
+
+def _check_journal_capacity(root: str) -> None:
+    from unimem import frontier_protocol as fp
+
+    row_cap, byte_cap = fp.MAX_ROWS, 64 * fp.MAX_BYTES
+    memory = paths.memory_dir(root)
+    try:
+        names = sorted(name for name in os.listdir(memory) if name.endswith(".jsonl"))
+    except OSError:
+        return
+    worst: tuple[float, str, int, int] | None = None
+    for name in names:
+        fill = _journal_fill(os.path.join(memory, name))
+        if fill is None:
+            continue
+        rows, size = fill
+        fraction = max(rows / row_cap, size / byte_cap)
+        if worst is None or fraction > worst[0]:
+            worst = (fraction, name, rows, size)
+    if worst is None:
+        return
+    fraction, name, rows, size = worst
+    _check(
+        "signed journal capacity",
+        fraction < JOURNAL_WARN_FRACTION,
+        f"{name} is {fraction:.0%} full ({rows:,} of {row_cap:,} rows, {size / (1 << 20):.1f} of {byte_cap >> 20} MiB)",
+    )
 
 
 def _check_measurement(root: str) -> None:
@@ -552,6 +605,7 @@ def run(args: argparse.Namespace) -> int:
 
     if has_mem:
         _check_measurement(root)
+        _check_journal_capacity(root)
 
     if _FAILURES:
         print(f"\nDone. {len(_FAILURES)} critical check(s) failed: " + ", ".join(_FAILURES))
