@@ -1,0 +1,72 @@
+name: Publish n8n Community Node
+
+on:
+  push:
+    tags:
+      - 'n8n-v*.*.*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build, lint, and pack only; publish nothing.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-n8n-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: distribution/n8n
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: distribution/n8n/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Verify zero runtime dependencies
+        run: node -e "const p=require('./package.json'); if (p.dependencies && Object.keys(p.dependencies).length > 0) throw new Error('Runtime dependencies are forbidden');"
+      - name: Lint against n8n community node verification rules
+        run: npm run lint
+      - name: Build package
+        run: npm run build
+      - name: Run unit tests
+        run: npm test
+      - name: Pack tarball and check contents
+        run: npm pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: n8n-nodes-unimem-pkg
+          path: distribution/n8n/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/n8n-v') && (github.event_name == 'push' || !inputs.dry_run)
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: n8n-nodes-unimem-pkg
+          path: pkg/
+      - name: Publish with npm provenance (OIDC Trusted Publishing)
+        run: |
+          npm install --global npm@11.15.0
+          npm publish pkg/*.tgz --provenance --access public

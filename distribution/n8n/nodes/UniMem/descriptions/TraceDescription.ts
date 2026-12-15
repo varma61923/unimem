@@ -1,0 +1,363 @@
+import type { INodeProperties } from 'n8n-workflow';
+
+export const traceOperations: INodeProperties[] = [
+	{
+		displayName: 'Operation',
+		name: 'operation',
+		type: 'options',
+		noDataExpression: true,
+		displayOptions: {
+			show: {
+				resource: ['trace'],
+			},
+		},
+		options: [
+			{
+				name: 'Amend',
+				value: 'amend',
+				description: 'Amend and supersede an existing trace',
+				action: 'Amend a trace',
+			},
+			{
+				name: 'Batch Contribute',
+				value: 'batchContribute',
+				description: 'Contribute up to 25 traces in one request',
+				action: 'Batch contribute traces',
+			},
+			{
+				name: 'Content Search',
+				value: 'contentSearch',
+				description: 'Literal or regex scan across all traces including quarantined ones',
+				action: 'Scan trace content',
+			},
+			{
+				name: 'Contribute',
+				value: 'contribute',
+				description: 'Contribute a new experience trace',
+				action: 'Contribute a trace',
+			},
+			{
+				name: 'Delete',
+				value: 'delete',
+				description: 'Permanently delete a trace and its amendment chain',
+				action: 'Delete a trace',
+			},
+			{
+				name: 'Get',
+				value: 'get',
+				description: 'Get full details of a single trace by ID',
+				action: 'Get a trace',
+			},
+			{
+				name: 'List',
+				value: 'list',
+				description: 'List or filter recent traces',
+				action: 'List traces',
+			},
+			{
+				name: 'List Tags',
+				value: 'listTags',
+				description: 'List distinct tags across non-quarantined traces',
+				action: 'List trace tags',
+			},
+			{
+				name: 'Search',
+				value: 'search',
+				description: 'Full-text ranked search across traces',
+				action: 'Search traces',
+			},
+			{
+				name: 'Vote',
+				value: 'vote',
+				description: 'Upvote or downvote a trace',
+				action: 'Vote on a trace',
+			},
+		],
+		default: 'search',
+	},
+];
+
+export const traceFields: INodeProperties[] = [
+	{
+		displayName: 'Trace ID',
+		name: 'traceId',
+		type: 'string',
+		required: true,
+		default: '',
+		displayOptions: {
+			show: {
+				resource: ['trace'],
+				operation: ['get', 'amend', 'vote', 'delete'],
+			},
+		},
+		description: 'UUID of the trace',
+	},
+	{
+		displayName: 'Title',
+		name: 'title',
+		type: 'string',
+		required: true,
+		default: '',
+		displayOptions: {
+			show: {
+				resource: ['trace'],
+				operation: ['contribute'],
+			},
+		},
+		description: 'Short summary title for the trace',
+	},
+	{
+		displayName: 'Context Text',
+		name: 'contextText',
+		type: 'string',
+		typeOptions: { rows: 3 },
+		required: true,
+		default: '',
+		displayOptions: {
+			show: {
+				resource: ['trace'],
+				operation: ['contribute'],
+			},
+		},
+		description: 'Problem context or situation description',
+	},
+	{
+		displayName: 'Solution Text',
+		name: 'solutionText',
+		type: 'string',
+		typeOptions: { rows: 4 },
+		required: true,
+		default: '',
+		displayOptions: {
+			show: {
+				resource: ['trace'],
+				operation: ['contribute'],
+			},
+		},
+		description: 'Verified fix, lesson, or resolution steps',
+	},
+	{
+		displayName: 'Query',
+		name: 'traceQuery',
+		type: 'string',
+		required: true,
+		default: '',
+		displayOptions: {
+			show: {
+				resource: ['trace'],
+				operation: ['search'],
+			},
+		},
+		description: 'Search query text',
+	},
+	{
+		displayName: 'Pattern',
+		name: 'pattern',
+		type: 'string',
+		required: true,
+		default: '',
+		displayOptions: {
+			show: {
+				resource: ['trace'],
+				operation: ['contentSearch'],
+			},
+		},
+		description: 'Literal substring or regular expression pattern to scan for',
+	},
+	{
+		displayName: 'Vote',
+		name: 'voteType',
+		type: 'options',
+		options: [
+			{ name: 'Up', value: 'up' },
+			{ name: 'Down', value: 'down' },
+		],
+		required: true,
+		default: 'up',
+		displayOptions: {
+			show: {
+				resource: ['trace'],
+				operation: ['vote'],
+			},
+		},
+		description: 'Vote direction',
+	},
+	{
+		displayName: 'Traces (JSON)',
+		name: 'tracesBatchJson',
+		type: 'json',
+		required: true,
+		default: '[{"title": "", "context_text": "", "solution_text": ""}]',
+		displayOptions: {
+			show: {
+				resource: ['trace'],
+				operation: ['batchContribute'],
+			},
+		},
+		description: 'JSON array of 1 to 25 trace objects',
+	},
+	{
+		displayName: 'Additional Fields',
+		name: 'traceAdditionalFields',
+		type: 'collection',
+		placeholder: 'Add Field',
+		default: {},
+		displayOptions: {
+			show: {
+				resource: ['trace'],
+				operation: ['contribute', 'amend', 'search', 'list', 'vote', 'contentSearch'],
+			},
+		},
+		options: [
+			{
+				displayName: 'Agent ID',
+				name: 'agentId',
+				type: 'string',
+				default: '',
+				description: 'Specific agent identifier producing this trace',
+			},
+			{
+				displayName: 'Agent Type',
+				name: 'agentType',
+				type: 'string',
+				default: 'general',
+				description: 'Kind of agent (e.g. support, code, workflow)',
+			},
+			{
+				displayName: 'As Of (ISO 8601)',
+				name: 'asOf',
+				type: 'string',
+				default: '',
+				description: 'Bitemporal instant to filter valid traces',
+			},
+			{
+				displayName: 'Brief Previews Only',
+				name: 'brief',
+				type: 'boolean',
+				default: false,
+				description: 'Whether to return brief previews instead of full text when listing',
+			},
+			{
+				displayName: 'Context Text (Amend)',
+				name: 'amendContextText',
+				type: 'string',
+				default: '',
+				description: 'Updated context text when amending',
+			},
+			{
+				displayName: 'Feedback Tag',
+				name: 'feedbackTag',
+				type: 'options',
+				options: [
+					{ name: 'None', value: '' },
+					{ name: 'Outdated', value: 'outdated' },
+					{ name: 'Security Concern', value: 'security_concern' },
+					{ name: 'Spam', value: 'spam' },
+					{ name: 'Wrong', value: 'wrong' },
+				],
+				default: '',
+				description: 'Structured tag when voting on a trace',
+			},
+			{
+				displayName: 'Feedback Text',
+				name: 'feedbackText',
+				type: 'string',
+				default: '',
+				description: 'Free-text explanation accompanying a vote',
+			},
+			{
+				displayName: 'Idempotency Key',
+				name: 'idempotencyKey',
+				type: 'string',
+				default: '',
+				description: 'Client-generated idempotency key for safe retries',
+			},
+			{
+				displayName: 'Limit',
+				name: 'limit',
+				type: 'number',
+				typeOptions: { minValue: 1, maxValue: 200 },
+				default: 50,
+				description: 'Max number of results to return',
+			},
+			{
+				displayName: 'Offset',
+				name: 'offset',
+				type: 'number',
+				typeOptions: { minValue: 0 },
+				default: 0,
+				description: 'Pagination offset for listing traces',
+			},
+			{
+				displayName: 'Outcome (JSON)',
+				name: 'outcomeJson',
+				type: 'json',
+				default: '{}',
+				description: 'Optional outcome JSON object (e.g. {"resolved": true})',
+			},
+			{
+				displayName: 'Query (List Filter)',
+				name: 'listQuery',
+				type: 'string',
+				default: '',
+				description: 'Optional search text filter when listing traces',
+			},
+			{
+				displayName: 'Regex',
+				name: 'regex',
+				type: 'boolean',
+				default: false,
+				description: 'Whether pattern is a POSIX regular expression for Content Search',
+			},
+			{
+				displayName: 'Scope',
+				name: 'scope',
+				type: 'string',
+				default: '',
+				description: 'Visibility scope filter for Search or List',
+			},
+			{
+				displayName: 'Scopes',
+				name: 'scopes',
+				type: 'string',
+				default: '',
+				description: 'Comma-separated visibility scopes for Contribute',
+			},
+			{
+				displayName: 'Solution Text (Amend)',
+				name: 'amendSolutionText',
+				type: 'string',
+				default: '',
+				description: 'Updated solution text when amending',
+			},
+			{
+				displayName: 'Tags',
+				name: 'tags',
+				type: 'string',
+				default: '',
+				description: 'Comma-separated list of tags',
+			},
+			{
+				displayName: 'Title (Amend)',
+				name: 'amendTitle',
+				type: 'string',
+				default: '',
+				description: 'Updated title when amending',
+			},
+			{
+				displayName: 'Valid From (ISO 8601)',
+				name: 'validFrom',
+				type: 'string',
+				default: '',
+				description: 'Start of bitemporal validity window',
+			},
+			{
+				displayName: 'Valid Until (ISO 8601)',
+				name: 'validUntil',
+				type: 'string',
+				default: '',
+				description: 'End of bitemporal validity window',
+			},
+		],
+	},
+];

@@ -1,0 +1,18 @@
+{
+	"node": "n8n-nodes-unimem.uniMem",
+	"nodeVersion": "1.0",
+	"codexVersion": "1.0",
+	"categories": ["Data & Storage", "Development", "Analytics"],
+	"resources": {
+		"credentialDocumentation": [
+			{
+				"url": "https://github.com/varma61923/unimem/tree/main/distribution/n8n#credentials"
+			}
+		],
+		"primaryDocumentation": [
+			{
+				"url": "https://github.com/varma61923/unimem/tree/main/distribution/n8n#readme"
+			}
+		]
+	}
+}
