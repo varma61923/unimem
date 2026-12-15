@@ -1,0 +1,21 @@
+{
+	"node": "n8n-nodes-unimem.uniMemMemory",
+	"nodeVersion": "1.0",
+	"codexVersion": "1.0",
+	"categories": ["AI"],
+	"subcategories": {
+		"AI": ["Memory"]
+	},
+	"resources": {
+		"credentialDocumentation": [
+			{
+				"url": "https://github.com/varma61923/unimem/tree/main/distribution/n8n#credentials"
+			}
+		],
+		"primaryDocumentation": [
+			{
+				"url": "https://github.com/varma61923/unimem/tree/main/distribution/n8n#memory-node"
+			}
+		]
+	}
+}

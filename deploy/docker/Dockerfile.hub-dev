@@ -1,0 +1,29 @@
+FROM python:3.12-slim
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app
+
+WORKDIR /app
+
+COPY hub/requirements.txt hub/requirements-lock.txt ./hub/
+RUN pip install -r hub/requirements.txt -c hub/requirements-lock.txt
+
+COPY pyproject.toml README.md LICENSE ./
+COPY protocol/ ./protocol/
+COPY unimem/ ./unimem/
+COPY hub/ ./hub/
+RUN pip install --no-deps -e . \
+    && useradd --create-home --uid 10001 hub \
+    && chown -R hub:hub /app
+
+USER hub
+EXPOSE 8420
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=5 \
+    CMD python -c "import urllib.request,os,sys; \
+sys.exit(0) if urllib.request.urlopen(f\"http://127.0.0.1:{os.environ.get('HUB_PORT','8420')}/healthz\", timeout=2).status == 200 else sys.exit(1)"
+
+CMD ["python", "-m", "hub.main"]

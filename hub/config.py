@@ -213,6 +213,9 @@ class HubConfig:
     webhook_scheduler_enabled: bool = False
     webhook_scheduler_interval_seconds: int = 30
     webhook_scheduler_batch_size: int = 100
+    webhook_allowlist_hosts: tuple[str, ...] = ()
+    webhook_allowlist_cidrs: tuple[str, ...] = ()
+    webhook_allow_insecure_http: bool = False
 
     log_level: str = "INFO"
 
@@ -259,6 +262,16 @@ class HubConfig:
         if not self.commons_signing_key_id or len(self.commons_signing_key_id) > 128:
             raise ValueError("HUB_COMMONS_SIGNING_KEY_ID must be 1 to 128 characters")
         self.cipher()
+
+    def webhook_allowlist(self):
+        if not self.webhook_allowlist_hosts and not self.webhook_allowlist_cidrs:
+            return None
+        from hub import events
+
+        return events.Allowlist(
+            hostnames=frozenset(host.lower() for host in self.webhook_allowlist_hosts),
+            networks=tuple(ipaddress.ip_network(cidr, strict=False) for cidr in self.webhook_allowlist_cidrs),
+        )
 
     def cipher(self):
         from hub.encryption import EnvelopeCipher
@@ -400,6 +413,13 @@ class HubConfig:
                 "HUB_WEBHOOK_SCHEDULER_INTERVAL_SECONDS", 30, 5, 86_400
             ),
             webhook_scheduler_batch_size=_env_int_in_range("HUB_WEBHOOK_SCHEDULER_BATCH_SIZE", 100, 1, 10_000),
+            webhook_allowlist_hosts=tuple(
+                item.strip().lower()
+                for item in _configuration_getenv("HUB_WEBHOOK_ALLOWLIST_HOSTS", "").split(",")
+                if item.strip()
+            ),
+            webhook_allowlist_cidrs=_env_cidr_list("HUB_WEBHOOK_ALLOWLIST_CIDRS"),
+            webhook_allow_insecure_http=_env_bool("HUB_WEBHOOK_ALLOW_INSECURE_HTTP", False),
             log_level=_configuration_getenv("HUB_LOG_LEVEL", "INFO"),
             compliance_profile=compliance_profile,
             redact_pii=_env_bool("HUB_REDACT_PII", default_redact_pii),

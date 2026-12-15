@@ -35,7 +35,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
-from hub import audit, commons, commons_cache, delegation, licensing, outcomes, plans
+from hub import audit, commons, commons_cache, delegation, events, licensing, outcomes, plans
 from hub import search as hub_search
 from hub.abuse import (
     RateLimited,
@@ -1041,6 +1041,27 @@ async def contribute_trace(
             f"agent_type={agent_type or '?'} title_len={len(title)} n_tags={len(tags)} quarantined={trace.quarantined}"
         ),
     )
+    await events.emit(
+        session,
+        org_id,
+        "trace.created",
+        {
+            "trace_id": trace.id,
+            "agent_type": (agent_type or "")[:200],
+            "agent_id": (agent_id or "")[:200],
+            "n_tags": len(tags),
+        },
+    )
+    if trace.quarantined:
+        await events.emit(
+            session,
+            org_id,
+            "trace.quarantined",
+            {
+                "trace_id": trace.id,
+                "reason": (trace.quarantine_reason or "quarantined")[:200],
+            },
+        )
     possible_duplicates = await _possible_duplicates(
         session,
         org_id,
@@ -1726,6 +1747,7 @@ async def delete_trace(session: AsyncSession, org_id: str, trace_id: str, actor:
         target_id=trace_id,
         summary=f"irreversible n_amendment_chain={len(chain_ids)}",
     )
+    await events.emit(session, org_id, "trace.deleted", {"trace_id": trace_id})
     return True
 
 

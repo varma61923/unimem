@@ -4302,6 +4302,496 @@
         ]
       }
     },
+    "/api/v1/commons/export": {
+      "get": {
+        "operationId": "commonsExport",
+        "parameters": [
+          {
+            "description": "Maximum entries to export.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Exported commons entries.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Curated corpus."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The plan's entitlement is exhausted."
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Export the curated Knowledge Base corpus",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/commons/overlap": {
+      "post": {
+        "operationId": "commonsOverlap",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "description": "failures, threshold, include_matches, agent_type.",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Commons overlap report.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Coverage report."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The plan's entitlement is exhausted."
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Measure failure coverage against the curated Knowledge Base",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/commons/search": {
+      "post": {
+        "operationId": "commonsSearch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "description": "query_signature, limit, agent_type.",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Commons search results.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Ranked Knowledge Base candidates."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The plan's entitlement is exhausted."
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Query the curated Knowledge Base with a local MinHash signature",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/holdout/assign": {
+      "post": {
+        "operationId": "holdoutAssign",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "occasion_id": {
+                    "type": "string"
+                  },
+                  "pinned": {
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "trace_ids": {
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "trace_ids",
+                  "occasion_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Holdout assignment result.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Randomized assignment."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Assign eligible traces to randomized inject/withhold arms for an occasion",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/kb/submissions": {
+      "get": {
+        "operationId": "listKbSubmissions",
+        "parameters": [
+          {
+            "description": "Maximum entries.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "KB submission list.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Submissions."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "List your organization's Knowledge Base submissions",
+        "tags": [
+          "REST"
+        ]
+      },
+      "post": {
+        "operationId": "submitKbEntry",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "description": "title, context_text, solution_text, tags, agent_type, rationale, idempotency_key.",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "KB submission status.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Submitted."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The plan's entitlement is exhausted."
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict."
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Propose a new entry for the curated Knowledge Base",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
     "/api/v1/keys": {
       "post": {
         "description": "Unauthenticated; limited to about one signup per minute per address. Registered only when both the REST API and signup are enabled.",
@@ -4938,6 +5428,150 @@
         ]
       }
     },
+    "/api/v1/notifications": {
+      "get": {
+        "operationId": "listNotifications",
+        "parameters": [
+          {
+            "description": "Filter to unread notifications.",
+            "in": "query",
+            "name": "unread_only",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Notifications list.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Notifications."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "List user notifications (requires signed-in OIDC user)",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/notifications/{notification_id}/read": {
+      "post": {
+        "operationId": "markNotificationRead",
+        "parameters": [
+          {
+            "description": "Notification id (UUID).",
+            "in": "path",
+            "name": "notification_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "read": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "read"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Marked read."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Mark a notification read (requires signed-in OIDC user)",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
     "/api/v1/oblivious/pir": {
       "post": {
         "description": "The authenticated key determines its label ceiling. Each independently operated replica must receive one random query share; replicas must not collude. See oblivious recall docs.",
@@ -5115,6 +5749,430 @@
         ]
       }
     },
+    "/api/v1/outcomes": {
+      "post": {
+        "operationId": "recordOccasionOutcome",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "occasion_id": {
+                    "type": "string"
+                  },
+                  "succeeded": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "occasion_id",
+                  "succeeded"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Outcome resolution summary.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Outcome recorded."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Record whether an occasion succeeded",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/outcomes/fleet": {
+      "get": {
+        "operationId": "fleetOutcomes",
+        "parameters": [
+          {
+            "description": "Optional agent type filter.",
+            "in": "query",
+            "name": "agent_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Observed and causal fleet outcomes.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Fleet outcome report."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Read observed fleet outcomes and causal integrity report",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/subjects/{subject_id}": {
+      "delete": {
+        "operationId": "purgeSubjectTraces",
+        "parameters": [
+          {
+            "description": "Data subject identifier.",
+            "in": "path",
+            "name": "subject_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Purge count.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Purge summary."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Permanently delete all traces tagged with a data subject ID",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/subjects/{subject_id}/export": {
+      "get": {
+        "operationId": "exportSubjectData",
+        "parameters": [
+          {
+            "description": "Data subject identifier.",
+            "in": "path",
+            "name": "subject_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Data subject export.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Subject export."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Export all data for a tagged data subject",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/subjects/{subject_id}/traces": {
+      "get": {
+        "operationId": "findSubjectTraces",
+        "parameters": [
+          {
+            "description": "Data subject identifier.",
+            "in": "path",
+            "name": "subject_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Subject trace summaries.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Matching traces."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Find traces tagged with a data subject ID",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/tags": {
+      "get": {
+        "operationId": "listTags",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "tags": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "tags"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Distinct tags."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "List distinct tags across non-quarantined traces",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
     "/api/v1/telemetry/install": {
       "post": {
         "description": "Any valid API key; the body is not read.",
@@ -5239,6 +6297,169 @@
       }
     },
     "/api/v1/traces": {
+      "get": {
+        "description": "Needs `read`. Supports optional query, tags, pagination, scope and bitemporal `as_of`.",
+        "operationId": "listTraces",
+        "parameters": [
+          {
+            "description": "Optional search query.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated tags (or repeat the parameter).",
+            "in": "query",
+            "name": "tags",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page offset.",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 100000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Return brief previews instead of full text.",
+            "in": "query",
+            "name": "brief",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Scope filter.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Bitemporal validity instant. ISO 8601 date or date-time (a trailing Z is accepted).",
+            "in": "query",
+            "name": "as_of",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Base64url UniMem attenuating token. Enrolled delegates must supply all three UniMem headers in addition to primary authentication; an unconfigured server rejects delegated requests.",
+            "in": "header",
+            "name": "X-UniMem-Capability",
+            "required": false,
+            "schema": {
+              "maxLength": 98304,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Base64url holder signature bound to the token, tenant, exact method/target/body, purpose and fresh nonce. Regenerate for every HTTP request; proofs expire after at most 30 seconds.",
+            "in": "header",
+            "name": "X-UniMem-Capability-Proof",
+            "required": false,
+            "schema": {
+              "maxLength": 8192,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Declared purpose, authorized by the leaf capability and signed by the holder.",
+            "in": "header",
+            "name": "X-UniMem-Purpose",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Traces list, pagination and terms.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Matching traces."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "List or filter your organization's traces",
+        "tags": [
+          "REST"
+        ]
+      },
       "post": {
         "description": "Needs the `write` scope. Suspicious content is stored quarantined, not refused.",
         "operationId": "contributeTrace",
@@ -5364,6 +6585,184 @@
         ]
       }
     },
+    "/api/v1/traces/batch": {
+      "post": {
+        "description": "Needs `write`. Each item commits independently and reports its own result.",
+        "operationId": "contributeTracesBatch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "traces": {
+                    "items": {
+                      "$ref": "#/components/schemas/ContributeTraceRequest"
+                    },
+                    "maxItems": 25,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "traces"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Batch trace results.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Ordered per-item outcomes."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Contribute up to 25 traces in one request",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/traces/content-search": {
+      "post": {
+        "description": "Needs `read` and security capability.",
+        "operationId": "searchTraceContent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "limit": {
+                    "default": 100,
+                    "maximum": 500,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "pattern": {
+                    "type": "string"
+                  },
+                  "regex": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Content matches.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Matching trace records."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Literal or regex scan across all traces including quarantined ones",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
     "/api/v1/traces/search": {
       "post": {
         "description": "Needs the `read` scope. Quarantined and superseded traces are never returned.",
@@ -5465,6 +6864,1457 @@
           }
         ],
         "summary": "Search your organization's traces",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/traces/{trace_id}": {
+      "delete": {
+        "operationId": "deleteTrace",
+        "parameters": [
+          {
+            "description": "Trace id (UUID).",
+            "in": "path",
+            "name": "trace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "deleted"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Deleted."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Permanently delete a trace and its amendment chain",
+        "tags": [
+          "REST"
+        ]
+      },
+      "get": {
+        "operationId": "getTrace",
+        "parameters": [
+          {
+            "description": "Trace id (UUID).",
+            "in": "path",
+            "name": "trace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Hydrated trace object.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Trace details."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Read a single trace by ID",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/traces/{trace_id}/amend": {
+      "post": {
+        "operationId": "amendTrace",
+        "parameters": [
+          {
+            "description": "Trace id (UUID).",
+            "in": "path",
+            "name": "trace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "description": "Fields to amend (title, context_text, solution_text, tags, outcome, idempotency_key).",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Amended trace object.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Amended trace."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The plan's entitlement is exhausted."
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict."
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Amend and supersede a trace",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/traces/{trace_id}/assign": {
+      "delete": {
+        "operationId": "unassignTrace",
+        "parameters": [
+          {
+            "description": "Trace id (UUID).",
+            "in": "path",
+            "name": "trace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cleared": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "cleared"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Cleared."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Clear trace assignment (requires signed-in OIDC user)",
+        "tags": [
+          "REST"
+        ]
+      },
+      "post": {
+        "operationId": "assignTrace",
+        "parameters": [
+          {
+            "description": "Trace id (UUID).",
+            "in": "path",
+            "name": "trace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "user_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "user_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Assignment record.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Assignment."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Assign a trace to a user (requires signed-in OIDC user)",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/traces/{trace_id}/comments": {
+      "get": {
+        "operationId": "listTraceComments",
+        "parameters": [
+          {
+            "description": "Trace id (UUID).",
+            "in": "path",
+            "name": "trace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Comments list.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Comments."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "List review comments on a trace",
+        "tags": [
+          "REST"
+        ]
+      },
+      "post": {
+        "operationId": "addTraceComment",
+        "parameters": [
+          {
+            "description": "Trace id (UUID).",
+            "in": "path",
+            "name": "trace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "body"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Comment record.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created comment."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Add a review comment to a trace (requires signed-in OIDC user)",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/traces/{trace_id}/subjects": {
+      "post": {
+        "operationId": "tagTraceSubjects",
+        "parameters": [
+          {
+            "description": "Trace id (UUID).",
+            "in": "path",
+            "name": "trace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "subject_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "subject_ids"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Trace subject tags.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Updated subject tags."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Set data-subject tags on a trace for privacy/GDPR compliance",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/traces/{trace_id}/vote": {
+      "post": {
+        "operationId": "voteTrace",
+        "parameters": [
+          {
+            "description": "Trace id (UUID).",
+            "in": "path",
+            "name": "trace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "feedback_tag": {
+                    "enum": [
+                      "",
+                      "outdated",
+                      "wrong",
+                      "security_concern",
+                      "spam"
+                    ],
+                    "type": "string"
+                  },
+                  "feedback_text": {
+                    "type": "string"
+                  },
+                  "vote": {
+                    "enum": [
+                      "up",
+                      "down"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vote"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Trace wire object.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Updated trace with trust score."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Vote up or down on a trace",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/usage": {
+      "get": {
+        "operationId": "accountUsage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Entitlements and usage.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Plan entitlements and usage."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Read current plan entitlements and usage",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/value": {
+      "get": {
+        "operationId": "valueDelivered",
+        "parameters": [
+          {
+            "description": "Optional dollar value per resolved occasion.",
+            "in": "query",
+            "name": "value_per_occasion",
+            "required": false,
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Causal value report.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Value delivered report."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Read causal value delivered and signed value ledger",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/webhooks": {
+      "get": {
+        "operationId": "listWebhooks",
+        "parameters": [
+          {
+            "description": "Optional URL to check via url_sha256 match.",
+            "in": "query",
+            "name": "url",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Webhook summaries.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Webhook endpoints."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "List registered outbound webhook endpoints",
+        "tags": [
+          "REST"
+        ]
+      },
+      "post": {
+        "operationId": "createWebhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "events": {
+                    "items": {
+                      "enum": [
+                        "trace.created",
+                        "trace.quarantined",
+                        "trace.deleted",
+                        "experiment.started",
+                        "experiment.stopped",
+                        "experiment.verdict",
+                        "retention.purged",
+                        "legal_hold.placed",
+                        "legal_hold.released",
+                        "usage.limit_reached",
+                        "alert.triggered",
+                        "report.generated",
+                        "user.privileged_role_granted"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "url"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Webhook endpoint and secret.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Registered endpoint and one-time signing secret."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The marketplace trusts no referee on this Hub."
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Register an outbound webhook endpoint",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/webhooks/events": {
+      "get": {
+        "operationId": "listWebhookEvents",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Event types and fields.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Webhook event catalog."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "List supported outbound webhook event types",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/webhooks/{endpoint_id}": {
+      "delete": {
+        "operationId": "deleteWebhook",
+        "parameters": [
+          {
+            "description": "Webhook endpoint id (UUID).",
+            "in": "path",
+            "name": "endpoint_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Disabled webhook status.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Disabled."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Disable an outbound webhook endpoint",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/webhooks/{endpoint_id}/rotate": {
+      "post": {
+        "operationId": "rotateWebhookSecret",
+        "parameters": [
+          {
+            "description": "Webhook endpoint id (UUID).",
+            "in": "path",
+            "name": "endpoint_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Rotated webhook secret.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "New signing secret."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The marketplace trusts no referee on this Hub."
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Rotate an outbound webhook endpoint signing secret",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/whoami": {
+      "get": {
+        "operationId": "whoami",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Caller identity and scopes.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Caller identity."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Inspect the authenticated organization, actor and scopes",
+        "tags": [
+          "REST"
+        ]
+      }
+    },
+    "/api/v1/working-set": {
+      "get": {
+        "operationId": "workingSet",
+        "parameters": [
+          {
+            "description": "Character budget.",
+            "in": "query",
+            "name": "budget_chars",
+            "required": false,
+            "schema": {
+              "minimum": 100,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Proven working set.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Working set block."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Fetch proven high-lift memories for system-prompt pinning",
         "tags": [
           "REST"
         ]

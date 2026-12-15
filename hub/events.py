@@ -299,9 +299,15 @@ async def add_endpoint(
     events: list[str] | None = None,
     signing_key: str = "",
     cipher: EnvelopeCipher = NULL_CIPHER,
+    allowlist: Allowlist | None = None,
+    allow_insecure_http: bool = False,
 ) -> tuple[WebhookEndpoint, str]:
     """Register a URL. Returns the endpoint and its secret, shown once."""
-    if not url.startswith("https://"):
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "http" and allow_insecure_http and allowlist and allowlist.allows_host(host):
+        pass
+    elif not url.startswith("https://"):
         raise EventError(
             f"a webhook endpoint must be https, got {url!r}. Events carry no "
             "trace content, but they do carry trace ids and experiment "
@@ -310,7 +316,7 @@ async def add_endpoint(
     # Callers may handle EventError inside a committing transaction. Refuse
     # incomplete configuration before adding/flushing any persistent state.
     _require_signing_key(signing_key)
-    await _reject_private_target(url)
+    await _reject_private_target(url, allowlist=allowlist)
     for name in events or []:
         if name not in EVENT_TYPES:
             raise EventError(f"unknown event type {name!r}; known types: " + ", ".join(EVENT_NAMES))

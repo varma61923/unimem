@@ -27,11 +27,12 @@ async def run(session_factory, *, interval_seconds: int, stop_event: asyncio.Eve
             pass
 
 
-async def _deliver_webhooks_once(session_factory, *, signing_key: str, cipher, batch_size: int) -> None:
+async def _deliver_webhooks_once(session_factory, *, signing_key: str, cipher, batch_size: int, allowlist=None) -> None:
+    transport = events.http_transport(allowlist=allowlist)
     if events.deliver_pending is events._ORIGINAL_DELIVER_PENDING:
         result = await events.deliver_pending_decoupled(
             session_factory,
-            events.http_transport(),
+            transport,
             signing_key=signing_key,
             limit=batch_size,
             cipher=cipher,
@@ -40,7 +41,7 @@ async def _deliver_webhooks_once(session_factory, *, signing_key: str, cipher, b
         async with session_scope(session_factory) as session:
             result = await events.deliver_pending(
                 session,
-                events.http_transport(),
+                transport,
                 signing_key=signing_key,
                 limit=batch_size,
                 cipher=cipher,
@@ -64,6 +65,7 @@ async def run_webhook_delivery(
     signing_key: str,
     cipher,
     batch_size: int = 100,
+    allowlist=None,
 ) -> None:
     while not stop_event.is_set():
         try:
@@ -72,6 +74,7 @@ async def run_webhook_delivery(
                 signing_key=signing_key,
                 cipher=cipher,
                 batch_size=batch_size,
+                allowlist=allowlist,
             )
         except Exception:
             logger.exception("webhook delivery scheduler sweep failed")

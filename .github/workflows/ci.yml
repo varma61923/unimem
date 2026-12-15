@@ -338,6 +338,75 @@ jobs:
       - name: Type-check and run the plugin tests
         run: npm test
 
+  n8n-node:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: n8n community node
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: distribution/n8n
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: distribution/n8n/package-lock.json
+
+      - name: Install (from the committed lockfile)
+        run: npm ci
+
+      - name: Verify zero runtime dependencies
+        run: |
+          node -e "
+          const pkg = require('./package.json');
+          if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+            throw new Error('Runtime dependencies are forbidden: ' + JSON.stringify(pkg.dependencies));
+          }
+          "
+
+      - name: Lint with @n8n/node-cli
+        run: npm run lint
+
+      - name: Build TypeScript and copy icons
+        run: npm run build
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Verify tarball contents
+        run: npm pack --dry-run
+
+  zapier-integration:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: zapier integration
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: distribution/zapier
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: distribution/zapier/package-lock.json
+
+      - name: Install (from the committed lockfile)
+        run: npm ci
+
+      - name: Validate Zapier app schema
+        run: npm run validate
+
+      - name: Run integration test suite
+        run: npm test
+
   sdk-typescript:
     needs: changes
     if: needs.changes.outputs.code == 'true'

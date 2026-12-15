@@ -1982,6 +1982,7 @@ def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlet
                             signing_key=config.ledger_signing_key,
                             cipher=config.cipher(),
                             batch_size=config.webhook_scheduler_batch_size,
+                            allowlist=config.webhook_allowlist(),
                         )
                     )
                 )
