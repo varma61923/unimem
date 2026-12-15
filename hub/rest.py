@@ -332,19 +332,7 @@ def add_rest_routes(
             headers={"Cache-Control": "no-store"},
         )
 
-    async def contribute(request: Request) -> Response:
-        """`POST /api/v1/traces` -> `{"id", "quarantined", ...}`."""
-        authenticated, denied = await _authenticate(request)
-        if denied is not None:
-            return denied
-        denied = _require_scope(authenticated, scopes.SCOPE_WRITE)
-        if denied is not None:
-            return denied
-
-        payload = await _read_json(request)
-        if payload is None:
-            return _json_error(400, "bad_request", "body must be a JSON object")
-
+    def _parse_trace_fields(payload: dict) -> tuple[dict | None, Response | None]:
         title = _text(payload.get("title"))
         context_text = _text(payload.get("context_text"))
         solution_text = _text(payload.get("solution_text"))
@@ -358,33 +346,50 @@ def add_rest_routes(
             if not value
         ]
         if missing:
-            return _json_error(400, "bad_request", f"missing required field(s): {', '.join(missing)}")
-
-        idempotency_key = _text(payload.get("idempotency_key")) or None
+            return None, _json_error(400, "bad_request", f"missing required field(s): {', '.join(missing)}")
         outcome = payload.get("outcome")
         if outcome is not None and not isinstance(outcome, dict):
-            return _json_error(400, "bad_request", "outcome must be a JSON object")
+            return None, _json_error(400, "bad_request", "outcome must be a JSON object")
+        return {
+            "title": title,
+            "context_text": context_text,
+            "solution_text": solution_text,
+            "tags": _tags(payload.get("tags")),
+            "agent_type": _text(payload.get("agent_type")) or _DEFAULT_AGENT_TYPE,
+            "agent_id": _text(payload.get("agent_id")),
+            "profile": _text(payload.get("profile")),
+            "outcome": outcome,
+            "idempotency_key": _text(payload.get("idempotency_key")) or None,
+            "scopes": _tags(payload.get("scopes")),
+            "valid_from": _text(payload.get("valid_from")) or None,
+            "valid_until": _text(payload.get("valid_until")) or None,
+        }, None
+
+    async def _commit_trace(authenticated, fields: dict) -> dict:
+        actor = authenticated.key_prefix if authenticated.key_prefix.startswith("user:") else ACTOR_REST_API
+        async with session_scope(session_factory, org_id=authenticated.org_id) as session:
+            return await crud.contribute_trace(
+                session,
+                authenticated.org_id,
+                config,
+                rate_limiter,
+                actor=actor,
+                **fields,
+            )
+
+    async def contribute(request: Request) -> Response:
+        """`POST /api/v1/traces` -> `{"id", "quarantined", ...}`."""
+        authenticated, payload, denied = await _gate(
+            request, scopes.SCOPE_WRITE, rbac.CAP_CURATE, require_json_body=True
+        )
+        if denied is not None:
+            return denied
+        fields, err = _parse_trace_fields(payload)
+        if err is not None:
+            return err
+        assert fields is not None
         try:
-            async with session_scope(session_factory, org_id=authenticated.org_id) as session:
-                result = await crud.contribute_trace(
-                    session,
-                    authenticated.org_id,
-                    config,
-                    rate_limiter,
-                    title=title,
-                    context_text=context_text,
-                    solution_text=solution_text,
-                    tags=_tags(payload.get("tags")),
-                    agent_type=_text(payload.get("agent_type")) or _DEFAULT_AGENT_TYPE,
-                    agent_id=_text(payload.get("agent_id")),
-                    profile=_text(payload.get("profile")),
-                    outcome=outcome,
-                    actor=authenticated.key_prefix if authenticated.key_prefix.startswith("user:") else ACTOR_REST_API,
-                    idempotency_key=idempotency_key,
-                    scopes=_tags(payload.get("scopes")),
-                    valid_from=_text(payload.get("valid_from")) or None,
-                    valid_until=_text(payload.get("valid_until")) or None,
-                )
+            result = await _commit_trace(authenticated, fields)
         except (
             TraceRejected,
             crud.IdempotencyKeyConflict,
@@ -621,48 +626,20 @@ def add_rest_routes(
             if not isinstance(item, dict):
                 results.append({"index": idx, "ok": False, "error": "bad_request", "detail": "item must be an object"})
                 continue
-            title = _text(item.get("title"))
-            context_text = _text(item.get("context_text"))
-            solution_text = _text(item.get("solution_text"))
-            if not title or not context_text or not solution_text:
+            fields, err = _parse_trace_fields(item)
+            if err is not None:
                 results.append(
                     {
                         "index": idx,
                         "ok": False,
                         "error": "bad_request",
-                        "detail": "title, context_text and solution_text are required",
+                        "detail": "title, context_text, solution_text (and optional object outcome) must be valid",
                     }
                 )
                 continue
-            outcome = item.get("outcome")
-            if outcome is not None and not isinstance(outcome, dict):
-                results.append(
-                    {"index": idx, "ok": False, "error": "bad_request", "detail": "outcome must be an object"}
-                )
-                continue
+            assert fields is not None
             try:
-                async with session_scope(session_factory, org_id=authenticated.org_id) as session:
-                    res = await crud.contribute_trace(
-                        session,
-                        authenticated.org_id,
-                        config,
-                        rate_limiter,
-                        title=title,
-                        context_text=context_text,
-                        solution_text=solution_text,
-                        tags=_tags(item.get("tags")),
-                        agent_type=_text(item.get("agent_type")) or _DEFAULT_AGENT_TYPE,
-                        agent_id=_text(item.get("agent_id")),
-                        profile=_text(item.get("profile")),
-                        outcome=outcome,
-                        actor=(
-                            authenticated.key_prefix if authenticated.key_prefix.startswith("user:") else ACTOR_REST_API
-                        ),
-                        idempotency_key=_text(item.get("idempotency_key")) or None,
-                        scopes=_tags(item.get("scopes")),
-                        valid_from=_text(item.get("valid_from")) or None,
-                        valid_until=_text(item.get("valid_until")) or None,
-                    )
+                res = await _commit_trace(authenticated, fields)
                 results.append({"index": idx, "ok": True, **res})
             except (
                 TraceRejected,
@@ -1113,18 +1090,36 @@ def add_rest_routes(
             endpoints = await events.endpoints_for(session, authenticated.org_id)
         return JSONResponse({"webhooks": [_webhook_summary(ep, target_url_hash=target_hash) for ep in endpoints]})
 
+    def _require_webhook_signer() -> Response | None:
+        if config.ledger_signing_key:
+            return None
+        return _json_error(
+            503,
+            "webhook_signer_unconfigured",
+            "HUB_LEDGER_SIGNING_KEY is required to derive webhook signing secrets",
+        )
+
+    async def _find_webhook_endpoint(session, org_id: str, endpoint_id: str) -> WebhookEndpoint | None:
+        if not crud._is_uuid(endpoint_id):
+            return None
+        return (
+            await session.execute(
+                select(WebhookEndpoint).where(
+                    WebhookEndpoint.id == endpoint_id,
+                    WebhookEndpoint.org_id == org_id,
+                )
+            )
+        ).scalar_one_or_none()
+
     async def create_webhook_route(request: Request) -> Response:
         authenticated, payload, denied = await _gate(
             request, scopes.SCOPE_ADMIN, rbac.CAP_SECURITY, require_json_body=True
         )
         if denied is not None:
             return denied
-        if not config.ledger_signing_key:
-            return _json_error(
-                503,
-                "webhook_signer_unconfigured",
-                "HUB_LEDGER_SIGNING_KEY is required to derive webhook signing secrets",
-            )
+        signer_err = _require_webhook_signer()
+        if signer_err is not None:
+            return signer_err
         url = _text(payload.get("url"))
         if not url:
             return _json_error(400, "bad_request", "url is required")
@@ -1165,17 +1160,8 @@ def add_rest_routes(
         if denied is not None:
             return denied
         endpoint_id = request.path_params["endpoint_id"]
-        if not crud._is_uuid(endpoint_id):
-            return _json_error(404, "not_found", f"no webhook endpoint with id {endpoint_id}")
         async with session_scope(session_factory, org_id=authenticated.org_id) as session:
-            endpoint = (
-                await session.execute(
-                    select(WebhookEndpoint).where(
-                        WebhookEndpoint.id == endpoint_id,
-                        WebhookEndpoint.org_id == authenticated.org_id,
-                    )
-                )
-            ).scalar_one_or_none()
+            endpoint = await _find_webhook_endpoint(session, authenticated.org_id, endpoint_id)
             if endpoint is None:
                 return _json_error(404, "not_found", f"no webhook endpoint with id {endpoint_id}")
             endpoint.enabled = False
@@ -1193,25 +1179,13 @@ def add_rest_routes(
         authenticated, _payload, denied = await _gate(request, scopes.SCOPE_ADMIN, rbac.CAP_SECURITY)
         if denied is not None:
             return denied
-        if not config.ledger_signing_key:
-            return _json_error(
-                503,
-                "webhook_signer_unconfigured",
-                "HUB_LEDGER_SIGNING_KEY is required to derive webhook signing secrets",
-            )
+        signer_err = _require_webhook_signer()
+        if signer_err is not None:
+            return signer_err
         endpoint_id = request.path_params["endpoint_id"]
-        if not crud._is_uuid(endpoint_id):
-            return _json_error(404, "not_found", f"no webhook endpoint with id {endpoint_id}")
         try:
             async with session_scope(session_factory, org_id=authenticated.org_id) as session:
-                endpoint = (
-                    await session.execute(
-                        select(WebhookEndpoint).where(
-                            WebhookEndpoint.id == endpoint_id,
-                            WebhookEndpoint.org_id == authenticated.org_id,
-                        )
-                    )
-                ).scalar_one_or_none()
+                endpoint = await _find_webhook_endpoint(session, authenticated.org_id, endpoint_id)
                 if endpoint is None:
                     return _json_error(404, "not_found", f"no webhook endpoint with id {endpoint_id}")
                 secret = await events.rotate_secret(session, endpoint.id, signing_key=config.ledger_signing_key)

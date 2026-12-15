@@ -1,37 +1,5 @@
 const { request } = require('../lib/client');
-
-const subscribeHook = async (z, bundle) => {
-  return request(z, bundle, {
-    method: 'POST',
-    path: '/api/v1/webhooks',
-    body: {
-      url: bundle.targetUrl,
-      events: ['experiment.verdict'],
-    },
-  });
-};
-
-const unsubscribeHook = async (z, bundle) => {
-  const id = bundle.subscribeData && bundle.subscribeData.id;
-  if (!id) {
-    return { deleted: true };
-  }
-  return request(z, bundle, {
-    method: 'DELETE',
-    path: `/api/v1/webhooks/${encodeURIComponent(id)}`,
-  });
-};
-
-const parseHook = async (z, bundle) => {
-  const envelope = bundle.cleanedRequest || {};
-  const data = envelope.data || {};
-  return [
-    {
-      id: envelope.event_id || data.trace_id || String(Date.now()),
-      ...envelope,
-    },
-  ];
-};
+const { makeSubscribeHook, makeWebhookParser, unsubscribeHook } = require('../lib/hooks');
 
 const performList = async (z, bundle) => {
   const fleet = await request(z, bundle, {
@@ -74,9 +42,9 @@ module.exports = {
   },
   operation: {
     type: 'hook',
-    performSubscribe: subscribeHook,
+    performSubscribe: makeSubscribeHook(['experiment.verdict']),
     performUnsubscribe: unsubscribeHook,
-    perform: parseHook,
+    perform: makeWebhookParser(),
     performList,
     sample: {
       id: '33333333-3333-3333-3333-333333333333',
@@ -98,9 +66,9 @@ module.exports = {
       { key: 'type', label: 'Event Type' },
       { key: 'data__trace_id', label: 'Trace ID' },
       { key: 'data__verdict', label: 'Verdict' },
-      { key: 'data__effect', label: 'Causal Effect' },
-      { key: 'data__p_value', label: 'P-Value' },
-      { key: 'data__underpowered', label: 'Underpowered' },
+      { key: 'data__effect', label: 'Causal Effect', type: 'number' },
+      { key: 'data__p_value', label: 'P-Value', type: 'number' },
+      { key: 'data__underpowered', label: 'Underpowered', type: 'boolean' },
     ],
   },
 };

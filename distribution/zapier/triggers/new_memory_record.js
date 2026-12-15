@@ -66,7 +66,7 @@ module.exports = {
       { key: 'id', label: 'Unique Key' },
       { key: 'record_id', label: 'Record ID' },
       { key: 'kind', label: 'Kind' },
-      { key: 'version', label: 'Version' },
+      { key: 'version', label: 'Version', type: 'integer' },
       { key: 'payload__text', label: 'Text' },
     ],
   },

@@ -1,4 +1,5 @@
-const { parseCsv, request } = require('../lib/client');
+const { request } = require('../lib/client');
+const { makeSubscribeHook, makeWebhookParser, unsubscribeHook } = require('../lib/hooks');
 
 const ALL_EVENTS = {
   'trace.created': 'trace.created',
@@ -14,50 +15,6 @@ const ALL_EVENTS = {
   'alert.triggered': 'alert.triggered',
   'report.generated': 'report.generated',
   'user.privileged_role_granted': 'user.privileged_role_granted',
-};
-
-const subscribeHook = async (z, bundle) => {
-  const events = parseCsv(bundle.inputData.events);
-  const body = { url: bundle.targetUrl };
-  if (events.length > 0) {
-    body.events = events;
-  }
-  return request(z, bundle, {
-    method: 'POST',
-    path: '/api/v1/webhooks',
-    body,
-  });
-};
-
-const unsubscribeHook = async (z, bundle) => {
-  const id = bundle.subscribeData && bundle.subscribeData.id;
-  if (!id) {
-    return { deleted: true };
-  }
-  return request(z, bundle, {
-    method: 'DELETE',
-    path: `/api/v1/webhooks/${encodeURIComponent(id)}`,
-  });
-};
-
-const parseHook = async (z, bundle) => {
-  const envelope = bundle.cleanedRequest || {};
-  const data = envelope.data || {};
-  const result = {
-    id: envelope.event_id || data.trace_id || String(Date.now()),
-    ...envelope,
-  };
-  if (bundle.inputData.hydrateTrace !== false && data.trace_id) {
-    try {
-      result.trace = await request(z, bundle, {
-        method: 'GET',
-        path: `/api/v1/traces/${encodeURIComponent(data.trace_id)}`,
-      });
-    } catch (_err) {
-      // Ignore if trace is unavailable
-    }
-  }
-  return [result];
 };
 
 const performList = async (z, bundle) => {
@@ -105,9 +62,9 @@ module.exports = {
         required: false,
       },
     ],
-    performSubscribe: subscribeHook,
+    performSubscribe: makeSubscribeHook(),
     performUnsubscribe: unsubscribeHook,
-    perform: parseHook,
+    perform: makeWebhookParser({ hydrateByDefault: true }),
     performList,
     sample: {
       id: '44444444-4444-4444-4444-444444444444',
