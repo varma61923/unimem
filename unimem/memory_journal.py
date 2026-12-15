@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS studies(id TEXT PRIMARY KEY,scope TEXT,actor TEXT,rem
 expires TEXT,revision TEXT);
 CREATE TABLE IF NOT EXISTS vectors(id TEXT,model TEXT,digest TEXT,vector TEXT,PRIMARY KEY(id,model,digest));
 CREATE TABLE IF NOT EXISTS erasures(sequence INTEGER PRIMARY KEY,body TEXT);
+CREATE TABLE IF NOT EXISTS pending_erasures(id TEXT PRIMARY KEY,body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS deliveries(token TEXT PRIMARY KEY,session TEXT,scope TEXT,body TEXT,committed INTEGER);
 """
 
@@ -904,8 +905,11 @@ class Journal:
             return body["ids"]
 
     def authorize_evaluation(self, identity: str, *, actor: str, occasions: int, expires: str):
+        from unimem import memory_authority
         from unimem.measure import content_revision
 
+        if not memory_authority.is_operator():
+            raise PermissionError("only the store operator may authorize controlled evaluations")
         history = self.history(identity)
         if not history or history[-1].kind != "lesson" or history[-1].status != "shadow":
             raise ValueError("controlled evaluations require a reviewed shadow lesson")
@@ -1079,6 +1083,8 @@ class Journal:
                 ):
                     raise ValueError("expiration record version changed")
             direct_capture = db.execute("SELECT scope FROM captures WHERE id=?", (identity,)).fetchone()
+            pending_row = db.execute("SELECT body FROM pending_erasures WHERE id=?", (identity,)).fetchone()
+            saved_pending = json.loads(pending_row[0]) if pending_row else None
             pending, deleted = [identity], set()
             capture_ids = {(identity, direct_capture[0])} if direct_capture else set()
             while pending:
@@ -1106,6 +1112,9 @@ class Journal:
                                     (source, json.dumps(record.scope, sort_keys=True)),
                                 )
                             )
+            if saved_pending is not None:
+                deleted.update(saved_pending.get("deleted", []))
+                capture_ids.update(tuple(item) for item in saved_pending.get("capture_ids", []))
             from unimem import incident, memory_authority, nextwave_store, safety
 
             if scope is not None and not _authorized_cascade:
@@ -1132,14 +1141,35 @@ class Journal:
                             capture_id, source[0], source[1], json.loads(source[2]), json.loads(capture_scope)
                         )
                         capability_io.assert_forget(self.root, descriptor, namespace="records")
-            native_ids = sorted(deleted | {value[0] for value in capture_ids})
-            references = [
-                row[0]
-                for row in db.execute(
-                    "SELECT ref FROM resource_refs WHERE id IN (SELECT value FROM json_each(?))",
-                    (json.dumps(native_ids),),
-                )
-            ]
+            native_ids = sorted(
+                deleted
+                | {value[0] for value in capture_ids}
+                | set(saved_pending.get("native_ids", []) if saved_pending else [])
+            )
+            references = sorted(
+                {
+                    row[0]
+                    for row in db.execute(
+                        "SELECT ref FROM resource_refs WHERE id IN (SELECT value FROM json_each(?))",
+                        (json.dumps(native_ids),),
+                    )
+                }
+                | set(saved_pending.get("references", []) if saved_pending else [])
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO pending_erasures(id, body) VALUES(?, ?)",
+                (
+                    identity,
+                    json.dumps(
+                        {
+                            "deleted": sorted(deleted),
+                            "capture_ids": [list(item) for item in sorted(capture_ids)],
+                            "native_ids": native_ids,
+                            "references": references,
+                        }
+                    ),
+                ),
+            )
             if references:
                 # Governed references carry the namespace, so a native id that
                 # matches a fact id cannot erase the unrelated fact's artifacts.
@@ -1198,6 +1228,8 @@ class Journal:
             db.execute("VACUUM")
             if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
                 raise RuntimeError("erasure checkpoint blocked; close readers and retry")
+        with self.connect(write=True) as db:
+            db.execute("DELETE FROM pending_erasures WHERE id=?", (identity,))
         from unimem import kg_similarity
 
         kg_similarity._QUERY_VECTORS.clear()

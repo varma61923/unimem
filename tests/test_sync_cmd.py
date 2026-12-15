@@ -151,7 +151,7 @@ class TestPushReporting:
             return results
 
         monkeypatch.setattr(hub_client, "push_active_lessons", fake_push)
-        assert sync_cmd.run(_args(push=True)) == 0
+        assert sync_cmd.run(_args(push=True)) == 1
         out = capsys.readouterr()
         assert "2 lesson(s) pushed, 1 already on the Hub, 1 error(s), out of 4" in out.out
         assert "[ERROR] b: boom" in out.err
@@ -237,7 +237,7 @@ class TestPushTraces:
         monkeypatch.setattr(hub_client, "push_active_lessons", fake_push)
         monkeypatch.setattr(hub_client, "pull_search_results", fake_pull)
         monkeypatch.setattr(hub_client, "push_captured_traces", fake_push_traces)
-        assert sync_cmd.run(_args(push_traces=True)) == 0
+        assert sync_cmd.run(_args(push_traces=True)) == 1
         out = capsys.readouterr()
         assert "2 trace(s) pushed, 1 already on the Hub, 1 error(s), out of 4" in out.out
         assert "[ERROR] b: boom" in out.err
@@ -344,5 +344,5 @@ class TestErrorHandling:
 
         monkeypatch.setattr(hub_client, "push_active_lessons", fake_push)
         monkeypatch.setattr(hub_client, "pull_search_results", fake_pull)
-        assert sync_cmd.run(_args()) == 0
+        assert sync_cmd.run(_args()) == 1
         assert pull_calls == [1]

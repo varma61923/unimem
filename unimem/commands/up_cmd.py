@@ -80,9 +80,9 @@ def run(args):
                     "--dest",
                     root,
                     "--host",
-                    args.host or config["host"],
+                    args.host if args.host is not None else config["host"],
                     "--port",
-                    str(args.port or config["port"]),
+                    str(args.port if args.port is not None else config["port"]),
                 ]
             )
 

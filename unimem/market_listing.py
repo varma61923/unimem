@@ -91,6 +91,8 @@ def _licence(licence: dict) -> dict:
         out["outcome_share"] = float(share)
     price = licence.get("price")
     if price is not None:
+        if not isinstance(price, dict):
+            raise MarketError(f"a price needs amount_usd in 0..1000000 and per in {', '.join(_PER)}")
         amount, per = price.get("amount_usd"), price.get("per", "install")
         if (
             isinstance(amount, bool)
@@ -109,7 +111,9 @@ def _lift_problems(certificate: dict, digest: str) -> list[str]:
     if not isinstance(record, dict) or record.get("kind") != "replicated-lift-certificate":
         return ["the certificate is not a replicated-lift certificate"]
     problems = []
-    pooled = record.get("pooled") or {}
+    pooled = record.get("pooled")
+    if not isinstance(pooled, dict):
+        pooled = {}
     if record.get("artifact_sha256") != digest:
         problems.append("the certificate measured different lesson text")
     if record.get("simulated") is not False:
@@ -117,7 +121,7 @@ def _lift_problems(certificate: dict, digest: str) -> list[str]:
     if not isinstance(pooled.get("organizations"), int) or pooled["organizations"] < MIN_ORGANIZATIONS:
         problems.append(f"fewer than {MIN_ORGANIZATIONS} independent organizations")
     ci_low = pooled.get("ci_low")
-    if isinstance(ci_low, bool) or not isinstance(ci_low, (int, float)) or not ci_low > 0:
+    if isinstance(ci_low, bool) or not isinstance(ci_low, (int, float)) or not (math.isfinite(ci_low) and ci_low > 0):
         problems.append("the pooled lift's interval does not exclude zero")
     return problems
 
@@ -134,12 +138,14 @@ def verify(listing: dict, trusted: dict[str, dict[str, origin.Principal]]) -> di
     record = listing["record"]
     if record.get("kind") != LISTING_KIND or record.get("schema_version") != SCHEMA_VERSION:
         problems.append("unsupported listing kind or schema version")
-    if listing.get("principal") not in trusted["publisher"]:
+    if not isinstance(listing.get("principal"), str) or listing["principal"] not in trusted["publisher"]:
         problems.append(f"publisher {listing.get('principal')!r} is not trusted here")
     elif not origin.verify(listing, trusted["publisher"], authority=ROLES["publisher"]):
         problems.append("the publisher signature does not verify")
-    certificate = record.get("certificate") or {}
-    if certificate.get("principal") not in trusted["referee"]:
+    certificate = record.get("certificate")
+    if not isinstance(certificate, dict):
+        certificate = {}
+    if not isinstance(certificate.get("principal"), str) or certificate["principal"] not in trusted["referee"]:
         problems.append(f"referee {certificate.get('principal')!r} is not trusted here")
     elif not origin.verify(certificate, trusted["referee"], authority=ROLES["referee"]):
         problems.append("the referee signature does not verify")
@@ -166,7 +172,8 @@ def verify(listing: dict, trusted: dict[str, dict[str, origin.Principal]]) -> di
         _licence(record.get("licence"))
     except MarketError as exc:
         problems.append(str(exc))
-    pooled = (certificate.get("record") or {}).get("pooled")
+    cert_record = certificate.get("record")
+    pooled = cert_record.get("pooled") if isinstance(cert_record, dict) else None
     return {
         "ok": not problems,
         "problems": problems,

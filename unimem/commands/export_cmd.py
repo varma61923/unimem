@@ -101,7 +101,7 @@ def _trace_rows(root: str, agent_type: str | None):
             continue
         if agent_type is not None and str(inst.get("agent_type") or "") != agent_type:
             continue
-        outcome = inst.get("outcome") or {}
+        outcome = inst.get("outcome")
         row = {
             "kind": "trace",
             "id": inst.get("id", ""),
@@ -113,8 +113,10 @@ def _trace_rows(root: str, agent_type: str | None):
             "agent_id": inst.get("agent_id", ""),
             "profile": inst.get("profile", ""),
             "created_at": inst.get("created_at", ""),
-            **{k: v for k, v in outcome.items()},
         }
+        if isinstance(outcome, dict):
+            for key, value in outcome.items():
+                row.setdefault(key, value)
         if inst.get("extensions"):
             row["extensions"] = inst["extensions"]
         yield row

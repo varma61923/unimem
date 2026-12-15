@@ -273,3 +273,28 @@ class TestTheCachedPathMatchesTheDirectPathExactly:
         assert direct[0]["corpus_truncated"] is True
         assert direct[0]["n_covered"] > 0
         assert direct[1]["n_candidates"] > 0
+
+
+async def test_concurrent_misses_coalesce_into_one_build(session_factory, orgs, monkeypatch):
+    import asyncio
+
+    await _seed(session_factory, orgs["operator"], "coalesced corpus snapshot test")
+    builds = 0
+    real_build = commons_cache._build
+
+    async def slow_build(session, key, visible):
+        nonlocal builds
+        builds += 1
+        await asyncio.sleep(0.05)
+        return await real_build(session, key, visible)
+
+    monkeypatch.setattr(commons_cache, "_build", slow_build)
+    commons_cache.invalidate()
+
+    async def query():
+        async with session_scope(session_factory) as session:
+            return await commons_cache.snapshot(session, crud.commons_visible())
+
+    snapshots = await asyncio.gather(*[query() for _ in range(8)])
+    assert builds == 1
+    assert all(snap is snapshots[0] for snap in snapshots)

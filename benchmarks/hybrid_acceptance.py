@@ -19,6 +19,7 @@ server-backed full-text + vector projection adapter.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -257,7 +258,7 @@ def _restart_worker(
     )
     import sqlite3
 
-    with sqlite3.connect(vector_db) as db:
+    with contextlib.closing(sqlite3.connect(vector_db)) as db:
         cache_entries = db.execute("SELECT COUNT(*) FROM vec").fetchone()[0]
     return {
         "projection_drain": drain,

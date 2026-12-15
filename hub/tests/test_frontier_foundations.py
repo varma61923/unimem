@@ -106,6 +106,7 @@ async def test_targeted_hub_promotion_restricts_measured_embodiment_and_owner(se
 
 async def test_console_incident_freeze_download_and_scope_checks(session_factory, config):
     from hub.tests.test_console import _app as console_app
+    from hub.tests.test_console import _client as console_client
     from hub.tests.test_console import _signed_in
 
     owner, key = await _org_with_key(session_factory)
@@ -113,7 +114,7 @@ async def test_console_incident_freeze_download_and_scope_checks(session_factory
     signer = "incident-console-" + "x" * 32
     config = replace(config, ledger_signing_key=signer)
     app = console_app(session_factory=session_factory, signing_key=signer, config=config)
-    async with _client(app) as client:
+    async with console_client(app) as client:
         assert (await client.get("/app/incidents")).status_code == 303
         await _signed_in(client, key)
         page = await client.get("/app/incidents")

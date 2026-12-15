@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -20,25 +22,60 @@ type Client struct {
 	http        *http.Client
 }
 
+var awsV6Metadata = netip.MustParseAddr("fd00:ec2::254")
+
+func isMetadataOrLinkLocal(addr netip.Addr) bool {
+	if addr.Is4In6() {
+		addr = addr.Unmap()
+	}
+	return addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr == awsV6Metadata
+}
+
 func New(base, token, agent string, scopes []string) (*Client, error) {
 	u, err := url.Parse(base)
 	if err != nil {
 		return nil, err
 	}
-	loopback := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
+	host := strings.Trim(strings.ToLower(u.Hostname()), "[]")
+	loopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && loopback)) {
 		return nil, fmt.Errorf("use HTTPS or a loopback gateway without embedded credentials")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && isMetadataOrLinkLocal(addr) {
+		return nil, fmt.Errorf("refusing link-local or cloud-metadata address %q", host)
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		MaxIdleConns:        32,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			dialHost, dialPort, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", dialHost)
+			if err != nil {
+				return nil, err
+			}
+			for _, ip := range ips {
+				if isMetadataOrLinkLocal(ip) {
+					return nil, fmt.Errorf("refusing connection to link-local or metadata address %s", ip)
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), dialPort))
+		},
 	}
 	labels := append([]string(nil), scopes...)
 	if agent != "" {
 		labels = append(labels, "agent:"+agent)
 	}
-	return &Client{strings.TrimRight(base, "/"), token, labels, &http.Client{Timeout: 30 * time.Second,
+	return &Client{strings.TrimRight(base, "/"), token, labels, &http.Client{Timeout: 30 * time.Second, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 func (c *Client) Call(ctx context.Context, operation string, data map[string]any) (map[string]any, error) {
 	switch operation {
-	case "add", "batch", "search", "profile", "reflect", "outcome", "check-action", "propose", "turn", "record-put", "record-search", "record-forget", "record-reap-due":
+	case "add", "batch", "search", "profile", "reflect", "outcome", "check-action", "propose", "turn", "team-read", "record-put", "record-search", "record-forget", "record-reap-due":
 	default:
 		return nil, fmt.Errorf("unknown memory operation")
 	}
@@ -85,6 +122,12 @@ func (c *Client) request(ctx context.Context, category, operation string, data m
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64*1024))
+		snippet := strings.TrimSpace(string(errBody))
+		if snippet != "" {
+			return nil, fmt.Errorf("gateway HTTP %d: %s", response.StatusCode, snippet)
+		}
 		return nil, fmt.Errorf("gateway HTTP %d", response.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, 8*1024*1024+1))
@@ -149,6 +192,14 @@ func (c *Client) SearchRecords(ctx context.Context, query string, limit int) (ma
 
 func (c *Client) ForgetRecord(ctx context.Context, id, reason string) (map[string]any, error) {
 	return c.Call(ctx, "record-forget", map[string]any{"id": id, "reason": reason})
+}
+
+// TeamRead reads shared memory entries across identities in a team space.
+func (c *Client) TeamRead(ctx context.Context, identities []string, teamSpace string) (map[string]any, error) {
+	if teamSpace == "" {
+		teamSpace = "default"
+	}
+	return c.Call(ctx, "team-read", map[string]any{"identities": identities, "team_space": teamSpace})
 }
 
 // ReapDueRecords erases 1..100 due roots; dependent records may also be erased.

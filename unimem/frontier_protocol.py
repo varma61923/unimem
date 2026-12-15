@@ -14,11 +14,12 @@ import math
 import os
 import threading
 from collections import OrderedDict
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, NoReturn
 
-from unimem import _jsonl, frontmatter, memory_authority, origin, paths
+from unimem import _jsonl, frontmatter, origin, paths
 
 MAX_BYTES = 1_048_576
 MAX_ROWS = 100_000
@@ -240,13 +241,21 @@ def moment(value: str) -> str:
     return parsed.astimezone(timezone.utc).isoformat()
 
 
+FILENAME_MEMO: ContextVar[dict[tuple[str, str], str] | None] = ContextVar("unimem_journal_filename_memo", default=None)
+
+
 def filename(root: str, name: str) -> str:
+    memo = FILENAME_MEMO.get()
+    if memo is not None and (known := memo.get((root, name))) is not None:
+        return known
     if os.path.basename(name) != name or name.startswith("."):
         raise ValueError("invalid journal name")
     path = os.path.join(paths.memory_dir(root), name)
     paths.enforce_boundary(root, path)
     if os.path.islink(path):
         raise ValueError("journal must not be a symlink")
+    if memo is not None:
+        memo[(root, name)] = path
     return path
 
 
@@ -290,6 +299,8 @@ def _json_copy(value: Any) -> Any:
 
 def sign(root: str, record: dict[str, Any], *, durable: bool = True) -> dict[str, Any]:
     """Use the store's pinned signing identity, without recursively logging."""
+    from unimem import memory_authority
+
     wire(record)
     config = memory_authority.signing_config(root)
     algorithm = config["algorithm"]
@@ -303,6 +314,8 @@ def sign(root: str, record: dict[str, Any], *, durable: bool = True) -> dict[str
 
 
 def verify(root: str, signed: dict[str, Any]) -> bool:
+    from unimem import memory_authority
+
     return bool(memory_authority.verify(root, signed))
 
 
@@ -310,7 +323,11 @@ def append(root: str, name: str, record: dict[str, Any], *, durable: bool = True
     path = filename(root, name)
     with _jsonl.locked(path), _GUARD:
         state = _state(root, name)
-        count(len(state.signed), 0, MAX_ROWS - 1)
+        if len(state.signed) >= MAX_ROWS:
+            raise ValueError(
+                f"signed journal {name} is full ({MAX_ROWS:,} rows); rotate it or start a fresh store "
+                "(`unimem doctor` reports journal capacity before this happens)"
+            )
         body = {**record, "sequence": len(state.signed), "previous": state.tip, "recorded_at": now()}
         signed = sign(root, body, durable=durable)
         wire(signed)

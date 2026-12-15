@@ -138,11 +138,13 @@ def run(args: argparse.Namespace) -> int:
     do_push = args.push or not args.pull
     do_pull = args.pull or not args.push
 
+    push_errors = 0
     try:
         if do_push:
             results = asyncio.run(hub_client.push_active_lessons(hub_url, hub_api_key, root))
             n_ok = sum(1 for r in results if r.hub_trace_id and not r.error and not r.skipped)
             n_err = sum(1 for r in results if r.error)
+            push_errors += n_err
             n_skip = sum(1 for r in results if r.skipped)
             print(
                 f"[unimem] sync --push: {n_ok} lesson(s) pushed, {n_skip} already on the Hub, "
@@ -161,6 +163,7 @@ def run(args: argparse.Namespace) -> int:
             trace_results = asyncio.run(hub_client.push_captured_traces(hub_url, hub_api_key, root))
             n_ok = sum(1 for r in trace_results if r.hub_trace_id and not r.error and not r.skipped)
             n_err = sum(1 for r in trace_results if r.error)
+            push_errors += n_err
             n_skip = sum(1 for r in trace_results if r.skipped)
             print(
                 f"[unimem] sync --push-traces: {n_ok} trace(s) pushed, {n_skip} already on the "
@@ -202,7 +205,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"[unimem] sync failed: {exc}", file=sys.stderr)
         return 1
 
-    return 0
+    return 1 if push_errors else 0
 
 
 def _flatten_sources(raw: object) -> list[str]:

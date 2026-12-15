@@ -169,14 +169,28 @@ def _validate_hub_url(hub_url: str) -> None:
             ip = ipaddress.IPv4Address(socket.inet_aton(hostname)) if hostname else None
         except (OSError, ValueError):
             ip = None
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    if ip is not None and (ip.is_link_local or str(ip) == "fd00:ec2::254"):
-        raise HubConfigurationError(
-            f"refusing to use Hub URL {hub_url!r}: {hostname} is a link-local or "
-            "cloud-metadata address (e.g. 169.254.169.254, fd00:ec2::254) -- "
-            "refusing to send the Hub API key there."
-        )
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    if ip is not None:
+        candidates.append(ip)
+    elif hostname and hostname not in ("localhost", "127.0.0.1", "::1"):
+        try:
+            for answer in socket.getaddrinfo(
+                hostname, parsed.port or (443 if scheme == "https" else 80), type=socket.SOCK_STREAM
+            ):
+                raw_addr = answer[4][0]
+                if isinstance(raw_addr, str):
+                    candidates.append(ipaddress.ip_address(raw_addr.split("%", 1)[0]))
+        except OSError:
+            pass
+    for addr in candidates:
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        if addr.is_link_local or str(addr) == "fd00:ec2::254":
+            raise HubConfigurationError(
+                f"refusing to use Hub URL {hub_url!r}: {hostname} resolves to a link-local or "
+                "cloud-metadata address (e.g. 169.254.169.254, fd00:ec2::254) -- "
+                "refusing to send the Hub API key there."
+            )
 
 
 @dataclass
@@ -256,6 +270,7 @@ async def _open_session(hub_url: str, api_key: str, timeout_seconds: float):
     probe = HttpStatusProbe()
     http_client = httpx.AsyncClient(
         headers={"Authorization": f"Bearer {api_key}"},
+        follow_redirects=False,
         timeout=httpx.Timeout(
             connect=min(timeout_seconds, _HTTP_CONNECT_TIMEOUT_SECONDS),
             read=timeout_seconds,
@@ -856,7 +871,7 @@ async def _call_tool(
         attempts = attempt
         try:
             async with open_hub_session(hub_url, api_key, timeout_seconds, max_attempts=1) as one_shot:
-                return await one_shot.call(name, arguments)
+                return await one_shot.call(name, arguments, retry_transport=retry_transport)
         except (HubConfigurationError, HubToolError, HubAuthError, HubClientUnavailable):
             raise
         except HubConnectionError as exc:

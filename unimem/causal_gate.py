@@ -55,6 +55,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 from unimem import effect_field
@@ -94,6 +95,28 @@ class Row:
         return (1.0 - self.rate) if self.injected else self.rate
 
 
+def _utc_timestamp(value: str) -> datetime | None:
+    text = (value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _utc_sort_key(value: str) -> tuple[int, datetime, str]:
+    parsed = _utc_timestamp(value)
+    if parsed is None:
+        return (1, datetime.min.replace(tzinfo=timezone.utc), value)
+    return (0, parsed, value)
+
+
 def rows_from_assignments(assignments: Iterable[Any]) -> list[Row]:
     """Resolved, randomized rows from `integrity.Assignment`-shaped records, oldest first, one per pair."""
     seen: dict[tuple[str, str], Row] = {}
@@ -112,7 +135,7 @@ def rows_from_assignments(assignments: Iterable[Any]) -> list[Row]:
             context=getattr(a, "context", None) or "",
             at=a.at.isoformat() if getattr(a, "at", None) is not None else "",
         )
-    return sorted(seen.values(), key=lambda r: (r.at, r.occasion_id, r.lesson))
+    return sorted(seen.values(), key=lambda r: (_utc_sort_key(r.at), r.occasion_id, r.lesson))
 
 
 def lesson_source(frontmatter: Mapping[str, Any]) -> str:
@@ -778,7 +801,18 @@ def forget_before_drift(
         for d in findings
         if d.verdict == "DRIFTED" and d.split_at and d.q_value is not None and d.q_value < alpha
     }
-    kept = [r for r in rows if r.lesson not in resets or r.at >= resets[r.lesson]]
+    reset_times = {lesson: _utc_timestamp(ts) for lesson, ts in resets.items()}
+
+    def _keep(row: Row) -> bool:
+        if row.lesson not in resets:
+            return True
+        cutoff = reset_times[row.lesson]
+        row_time = _utc_timestamp(row.at)
+        if cutoff is not None and row_time is not None:
+            return row_time >= cutoff
+        return row.at >= resets[row.lesson]
+
+    kept = [r for r in rows if _keep(r)]
     return kept, resets
 
 
@@ -976,9 +1010,11 @@ def report(
     """
     rows = current_rows(root)
     from unimem import eprocess
-    from unimem.commands.experiment_cmd import _load
+    from unimem.commands.experiment_cmd import _load, scope_to_current_salt
 
-    e_values = eprocess.report(_load(root)[0])
+    all_assignments, _rate, _corrupt = _load(root)
+    scoped_assignments, _salt, _other = scope_to_current_salt(root, all_assignments)
+    e_values = eprocess.report(scoped_assignments)
     lessons = {r.lesson for r in rows}
     kernel, candidates = store_kernel(root, lessons)
     sources = sources_for(root, lessons | set(candidates))

@@ -151,6 +151,9 @@ def freeze(root: str, incident_id: str, valid_time: str) -> dict[str, Any]:
     only the manifest digest enters the incident journal and transparency log.
     """
     _operator()
+    from unimem import entitlements
+
+    entitlements.require("incident-response")
     valid_time = fp.moment(valid_time)
     directory = _directory(root, incident_id)
     with _jsonl.locked(fp.filename(root, JOURNAL)):

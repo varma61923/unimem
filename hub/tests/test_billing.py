@@ -757,3 +757,37 @@ class TestConcurrentReplay:
                 )
             ).scalar_one()
         assert count == 1
+
+
+async def test_stripe_client_disables_redirects_and_env_proxies(monkeypatch):
+    seen_kwargs: list[dict] = []
+
+    class _FakeResponse:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return {"ok": True}
+
+    class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, *a, **kw):
+            return _FakeResponse()
+
+        async def delete(self, *a, **kw):
+            return _FakeResponse()
+
+    def capture_client(**kw):
+        seen_kwargs.append(kw)
+        return _FakeClient()
+
+    monkeypatch.setattr(httpx, "AsyncClient", capture_client)
+    assert await billing._post("checkout/sessions", "sk_test", {}) == {"ok": True}
+    assert await billing._delete("subscriptions/sub_1", "sk_test") == {"ok": True}
+    assert len(seen_kwargs) == 2
+    assert all(kw["follow_redirects"] is False and kw["trust_env"] is False for kw in seen_kwargs)

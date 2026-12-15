@@ -5,12 +5,14 @@ from __future__ import annotations
 import html as _html
 import os
 import re
+import stat
 import struct
 import zipfile
 import zlib
 from html.parser import HTMLParser
 
 from unimem.ingest import Chunk, IngestionResult, _fingerprint, _open_regular, _read_bytes, _redact_secrets
+from unimem.ingest.office import _directory_guard
 
 _MAX_MM_CHUNK = 2000
 MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -241,17 +243,23 @@ _W_BR = f"{_W_NS}br"
 
 def extract_docx_paragraphs(path: str) -> list[str]:
     """Return paragraph texts from word/document.xml (stdlib only)."""
-    with _open_regular(path, MAX_FILE_BYTES) as archive, zipfile.ZipFile(archive, "r") as zf:
-        try:
-            info = zf.getinfo("word/document.xml")
-        except KeyError:
-            raise ValueError(f"not a docx: missing word/document.xml in {path!r}")
-        if info.file_size > MAX_INFLATED_BYTES:
-            raise ValueError(f"word/document.xml in {path!r} inflates to {info.file_size} bytes; refused")
-        with zf.open(info) as member:
-            xml_bytes = member.read(MAX_INFLATED_BYTES + 1)
-        if len(xml_bytes) > MAX_INFLATED_BYTES:
-            raise ValueError(f"word/document.xml in {path!r} inflates past {MAX_INFLATED_BYTES} bytes; refused")
+    with _open_regular(path, MAX_FILE_BYTES) as archive:
+        _directory_guard(archive)
+        with zipfile.ZipFile(archive, "r") as zf:
+            try:
+                info = zf.getinfo("word/document.xml")
+            except KeyError:
+                raise ValueError(f"not a docx: missing word/document.xml in {path!r}")
+            if info.flag_bits & 0x1:
+                raise ValueError(f"encrypted docx entry refused in {path!r}")
+            if (info.external_attr >> 16) and stat.S_ISLNK(info.external_attr >> 16):
+                raise ValueError(f"symlink docx entry refused in {path!r}")
+            if info.file_size > MAX_INFLATED_BYTES:
+                raise ValueError(f"word/document.xml in {path!r} inflates to {info.file_size} bytes; refused")
+            with zf.open(info) as member:
+                xml_bytes = member.read(MAX_INFLATED_BYTES + 1)
+            if len(xml_bytes) > MAX_INFLATED_BYTES:
+                raise ValueError(f"word/document.xml in {path!r} inflates past {MAX_INFLATED_BYTES} bytes; refused")
     # OOXML needs no DTD. Strip NULs for UTF-16/32 declaration detection too.
     if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", xml_bytes.replace(b"\x00", b""), re.IGNORECASE):
         raise ValueError("DOCX document XML declarations/entities are not allowed")
@@ -536,11 +544,12 @@ def _describe_image(path: str) -> tuple[str, str, dict]:
     elif info.get("app_segments"):
         bits.append(f"Segments: {', '.join(info['app_segments'])}.")
     bits.append("Descriptive metadata only; no pixel data extracted.")
+    info["size_bytes"] = size
     return label, " ".join(bits), info
 
 
 def chunk_image(path: str) -> list[Chunk]:
-    label, description, _info = _describe_image(path)
+    label, description, info = _describe_image(path)
     base = os.path.basename(path)
     return [
         _make_chunk(
@@ -548,7 +557,7 @@ def chunk_image(path: str) -> list[Chunk]:
             path,
             "image",
             "image_description",
-            f"{base} [{label} {os.path.getsize(path)}B]",
+            f"{base} [{label} {info['size_bytes']}B]",
             0,
         )
     ]
@@ -614,7 +623,10 @@ _MPEG_MODE_LABEL = {0: "stereo", 1: "joint stereo", 2: "dual channel", 3: "mono"
 def _mpeg_header_at(data: bytes, pos: int) -> dict | None:
     if pos + 4 > len(data):
         return None
-    b0, b1, b2, b3 = data[pos : pos + 4]
+    b0 = data[pos]
+    b1 = data[pos + 1]
+    b2 = data[pos + 2]
+    b3 = data[pos + 3]
     if b0 != 0xFF or (b1 & 0xE0) != 0xE0:
         return None
     ver = (b1 >> 3) & 0x03
@@ -791,7 +803,7 @@ def _parse_flac(data: bytes) -> dict:
     return streaminfo
 
 
-def _describe_audio(path: str) -> tuple[str, str]:
+def _describe_audio(path: str) -> tuple[str, str, int]:
     data = _read_bytes(path, MAX_FILE_BYTES)
     size = len(data)
     ext = os.path.splitext(path)[1].lower()
@@ -807,7 +819,7 @@ def _describe_audio(path: str) -> tuple[str, str]:
             f"Data {data_n} bytes, duration ~{dur}. "
             f"Descriptive metadata only; no audio decoded."
         )
-        return "WAV", desc
+        return "WAV", desc, size
     if ext == ".mp3" or data[:3] == b"ID3":
         info = _parse_mp3(data)
         dur = f"{info['duration']:.2f}s" if info["duration"] is not None else "unknown duration"
@@ -819,7 +831,7 @@ def _describe_audio(path: str) -> tuple[str, str]:
             f"Estimated duration ~{dur}. "
             f"Descriptive metadata only; no audio decoded."
         )
-        return "MP3", desc
+        return "MP3", desc, size
     if ext == ".ogg" or data[:4] == b"OggS":
         info = _parse_ogg(data)
         serials = ", ".join(f"0x{s:08X}" for s in info["serials"])
@@ -829,7 +841,7 @@ def _describe_audio(path: str) -> tuple[str, str]:
             f"(samples; rate requires codec decode). "
             f"Descriptive metadata only; no audio decoded."
         )
-        return "OGG", desc
+        return "OGG", desc, size
     if ext == ".flac" or data[:4] == b"fLaC":
         info = _parse_flac(data)
         desc = (
@@ -839,12 +851,12 @@ def _describe_audio(path: str) -> tuple[str, str]:
             f"Metadata blocks: {', '.join(info['blocks'])}. "
             f"Descriptive metadata only; no audio decoded."
         )
-        return "FLAC", desc
+        return "FLAC", desc, size
     raise ValueError(f"unsupported audio type for {path!r}")
 
 
 def _chunk_audio(path: str) -> list[Chunk]:
-    label, description = _describe_audio(path)
+    label, description, size = _describe_audio(path)
     base = os.path.basename(path)
     return [
         _make_chunk(
@@ -852,7 +864,7 @@ def _chunk_audio(path: str) -> list[Chunk]:
             path,
             "audio",
             "audio_metadata",
-            f"{base} [{label} {os.path.getsize(path)}B]",
+            f"{base} [{label} {size}B]",
             0,
         )
     ]

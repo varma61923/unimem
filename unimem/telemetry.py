@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 from bisect import bisect_left
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 from unimem.configuration import getenv as _configuration_getenv
@@ -141,26 +141,6 @@ def bind(**fields: Any) -> Iterator[dict]:
 
 def new_request_id() -> str:
     return uuid.uuid4().hex[:16]
-
-
-def spawn_background(
-    target: Callable,
-    *args: Any,
-    name: str = "unimem-worker",
-    daemon: bool = True,
-    **kwargs: Any,
-) -> threading.Thread:
-    """Spawn a background thread with the current telemetry/tracing context propagated."""
-    ctx = contextvars.copy_context()
-    thread = threading.Thread(
-        target=ctx.run,
-        args=(target, *args),
-        kwargs=kwargs,
-        name=name,
-        daemon=daemon,
-    )
-    thread.start()
-    return thread
 
 
 # --- tracing ---------------------------------------------------------------------
@@ -425,7 +405,7 @@ def prometheus() -> str:
             lines.append(f"# TYPE {name} histogram")
             previous = name
         running = 0
-        for bound, hits in zip((*BUCKETS_MS, "+Inf"), buckets):
+        for bound, hits in zip(BUCKETS_MS + ("+Inf",), buckets):
             running += hits
             lines.append(f"{name}_bucket{_prom_labels(lbl, (('le', str(bound)),))} {running}")
         lines.append(f"{name}_sum{_prom_labels(lbl)} {total:.3f}")

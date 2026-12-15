@@ -1,5 +1,7 @@
 """Unit tests for benchmark disk cache and cost guard."""
 
+import contextlib
+
 import pytest
 
 from benchmarks.cache import BenchmarkCache, CostGuard, compute_cost_usd, get_price, prompt_hash
@@ -42,7 +44,7 @@ def test_unbound_v1_database_cannot_satisfy_new_lookup(tmp_path):
     import sqlite3
 
     path = tmp_path / "llm_cache.sqlite3"
-    with sqlite3.connect(path) as db:
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE completions (model TEXT, prompt_hash TEXT, response TEXT)")
         db.execute("INSERT INTO completions VALUES (?, ?, ?)", ("model", prompt_hash("prompt"), "stale"))
     assert BenchmarkCache(str(tmp_path)).get("model", "prompt") is None
@@ -179,3 +181,42 @@ def test_cost_guard_recording():
     assert guard.call_count == 2
     assert guard.cached_count == 1
     assert guard.total_cost_usd == 0.005
+
+
+def test_every_cache_operation_closes_the_connection_it_opened(tmp_path, monkeypatch):
+    import sqlite3
+
+    opened = []
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda *args, **kwargs: opened.append(real_connect(*args, **kwargs)) or opened[-1]
+    )
+
+    cache = BenchmarkCache(str(tmp_path))
+    cache.put("model-a", "prompt", "response", {"input_tokens": 1}, 0.0)
+    assert cache.get("model-a", "prompt")[0] == "response"
+    assert cache.get("model-a", "absent") is None
+    assert cache.stats()["entries"] == 1
+
+    assert len(opened) >= 5
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError):
+            connection.execute("SELECT 1")
+
+
+def test_a_failed_cache_operation_still_closes_and_rolls_back(tmp_path, monkeypatch):
+    import sqlite3
+
+    opened = []
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda *args, **kwargs: opened.append(real_connect(*args, **kwargs)) or opened[-1]
+    )
+    cache = BenchmarkCache(str(tmp_path))
+    with pytest.raises(sqlite3.IntegrityError):
+        with cache._get_conn() as conn:
+            conn.execute("INSERT INTO completions_v2 VALUES ('b','m','h','p','r','{}',0,0)")
+            conn.execute("INSERT INTO completions_v2 VALUES ('b','m','h','p','r','{}',0,0)")
+    with pytest.raises(sqlite3.ProgrammingError):
+        opened[-1].execute("SELECT 1")
+    assert cache.stats()["entries"] == 0  # the failed transaction rolled back

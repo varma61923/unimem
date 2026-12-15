@@ -1,5 +1,6 @@
 """Regressions for untrusted ingestion and generated SQL boundaries."""
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -171,7 +172,7 @@ def test_unclosed_pdf_regions_complete_and_keep_existing_fallback(tmp_path):
 @pytest.fixture
 def database(tmp_path):
     path = str(tmp_path / "data.db")
-    with sqlite3.connect(path) as conn:
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("CREATE TABLE t (n INTEGER)")
         conn.executemany("INSERT INTO t VALUES (?)", [(n,) for n in range(20)])
     return path

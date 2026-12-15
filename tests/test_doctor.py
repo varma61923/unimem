@@ -246,3 +246,38 @@ def test_a_run_that_never_reports_outcomes_and_a_compromised_one_are_named(tmp_p
     out = capsys.readouterr().out
     assert "[WARN] experiment outcomes reported" in out and "fix: Report each occasion" in out
     assert "[WARN] experiment integrity" in out and "COMPROMISED" in out
+
+
+def test_doctor_warns_before_a_signed_journal_fills_and_is_quiet_otherwise(fresh_store, capsys, monkeypatch):
+    import json
+
+    from unimem import frontier_protocol as fp
+    from unimem.commands import doctor_cmd
+    from unimem.gateway import Gateway
+
+    gateway = Gateway(str(fresh_store), token="t" * 40)
+    headers = {"Authorization": "Bearer " + "t" * 40, "Host": "localhost"}
+    for index in range(12):
+        body = json.dumps({"text": f"Fact {index} about widget{index}."}).encode()
+        assert gateway.handle("POST", "/v1/memory/add", headers, body).status == 200
+
+    doctor_cmd._check_journal_capacity(str(fresh_store))
+    assert "[OK  ] signed journal capacity" in capsys.readouterr().out
+
+    monkeypatch.setattr(fp, "MAX_ROWS", 14)  # 12+ rows of a 14-row cap is past the 80% warning level
+    doctor_cmd._check_journal_capacity(str(fresh_store))
+    out = capsys.readouterr().out
+    assert "[WARN] signed journal capacity" in out and ".jsonl is " in out and "% full" in out
+    assert "fix:" in out
+
+
+def test_unchained_jsonl_files_are_not_mistaken_for_signed_journals(tmp_path):
+    from unimem.commands import doctor_cmd
+
+    plain = tmp_path / "plain.jsonl"
+    plain.write_text('{"a": 1}\n{"a": 2}\n', encoding="utf-8")
+    chained = tmp_path / "chained.jsonl"
+    chained.write_text('{"sequence": 0, "previous": ""}\n{"sequence": 1, "previous": "x"}\n', encoding="utf-8")
+    assert doctor_cmd._journal_fill(str(plain)) is None
+    assert doctor_cmd._journal_fill(str(chained)) == (2, chained.stat().st_size)
+    assert doctor_cmd._journal_fill(str(tmp_path / "missing.jsonl")) is None

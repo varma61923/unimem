@@ -7,6 +7,7 @@ Enforces --max-cost USD budget limits before starting.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -14,6 +15,7 @@ import os
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import asdict, is_dataclass
 from typing import Any, Callable
 
@@ -108,10 +110,16 @@ class BenchmarkCache:
         self.db_path = os.path.join(cache_dir, "llm_cache.sqlite3")
         self._init_db()
 
-    def _get_conn(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _get_conn(self) -> Iterator[sqlite3.Connection]:
+        """One transaction on a connection that is always closed (``with conn`` alone never closes)."""
         conn = sqlite3.connect(self.db_path, timeout=60.0)
-        conn.execute("PRAGMA journal_mode=WAL")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._get_conn() as conn:

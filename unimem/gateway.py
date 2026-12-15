@@ -343,6 +343,11 @@ def _items(value) -> list[dict]:
         if not isinstance(raw, dict):
             raise _bad(f"items[{n}] must be an object")
         item_id = _ident(raw.get("id"), f"items[{n}].id")
+        if raw.get("text") is None:
+            alias = next((name for name in ("memory", "content", "body", "value") if name in raw), None)
+            if alias is not None:
+                # A silently empty memory is worse than a refusal: the planner would act without it.
+                raise _bad(f"items[{n}] carries its text in {alias!r}; send it as 'text'")
         if item_id in seen:
             raise _bad(f"items[{n}].id {item_id!r} appears twice")
         seen.add(item_id)
@@ -517,6 +522,13 @@ class Gateway:
         self._event_tail_lock = threading.Lock()
         self._event_tail: tuple[tuple[int, ...], list[bytes], dict[int, dict | None]] | None = None
         self._conversation_pool = None  # optional local adapter; requests cannot set it
+        from unimem import capabilities as _capabilities
+
+        self._deployment_mode = (_configuration_getenv("UNIMEM_DEPLOYMENT_MODE", "") or "").strip() or "gateway"
+        self.commercial_license = _capabilities.enforce_commercial_license(
+            env_prefix="UNIMEM",
+            deployment_mode=self._deployment_mode,
+        )
         self.routes: dict[tuple[str, str], tuple[Callable, dict]] = {}
         self._register()
 
@@ -886,6 +898,14 @@ class Gateway:
             summary="Install a verified listing at status=review. Needs --allow-approval.",
         )
 
+    @staticmethod
+    def _container_tag(headers: Mapping[str, str]) -> str:
+        values = [str(v) for k, v in headers.items() if k.lower() in ("x-container-tag", "container-tag") and v]
+        unique = set(values)
+        if len(unique) > 1:
+            raise ApiError(400, "invalid_request", "conflicting container tag headers")
+        return values[0] if values else ""
+
     @configured
     def handle(
         self,
@@ -901,7 +921,10 @@ class Gateway:
         headers = headers or {}
         supplied = next((v for k, v in headers.items() if k.lower() == "x-request-id"), "")
         request_id = supplied if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", supplied or "") else telemetry.new_request_id()
-        container_tag = next((v for k, v in headers.items() if k.lower() in ("x-container-tag", "container-tag")), "")
+        try:
+            container_tag = self._container_tag(headers)
+        except ApiError:
+            container_tag = ""
         path_label = urlsplit(target).path if (method, urlsplit(target).path) in self.routes else "other"
         with (
             telemetry.bind(request_id=request_id, container_tag=container_tag, surface="gateway"),
@@ -924,16 +947,14 @@ class Gateway:
         *,
         trusted: bool,
     ) -> Response:
+        from unimem import entitlements, telemetry
+
         try:
             split = urlsplit(target)
             path = split.path
             if not trusted and not self._host_ok(headers):
                 raise ApiError(403, "bad_host", "the Host header is not allowed")
-            if (
-                not trusted
-                and method == "POST"
-                and path.startswith(("/v1/agent/", "/v1/memory/", "/v1/control/", "/v1/learning/"))
-            ):
+            if not trusted and method not in ("GET", "HEAD", "OPTIONS") and not path.startswith("/v1/connectors/"):
                 lowered = {k.lower(): v for k, v in headers.items()}
                 request_origin = lowered.get("origin")
                 host = lowered.get("host", "").lower()
@@ -1036,9 +1057,7 @@ class Gateway:
                             agent_registry.admit(self.root, principal["id"])
                         except PermissionError as exc:
                             raise ApiError(429, "agent_quota", str(exc)) from exc
-            container_tag = next(
-                (v for k, v in headers.items() if k.lower() in ("x-container-tag", "container-tag")), ""
-            )
+            container_tag = self._container_tag(headers)
             if container_tag:
                 self._validated_tag(container_tag)
             payload: dict = {}
@@ -1060,16 +1079,24 @@ class Gateway:
                 payload["_principal"] = principal
             if path == "/v1/stream":
                 payload["_stream_cursor"] = next((v for k, v in headers.items() if k.lower() == "last-event-id"), "")
-            from unimem import telemetry
 
-            with self._delegated_request(method, target, path, headers, body or b"", principal, spec["auth"]):
-                with telemetry.bind(
-                    user_id=principal["id"] if principal else "operator" if spec["auth"] else "anonymous"
-                ):
-                    result = handler(payload, parse_qs(split.query))
-            if isinstance(result, Response):
-                return result
-            return _json(200, result)
+            mode_token = entitlements.EXPECTED_DEPLOYMENT_MODE.set(self._deployment_mode)
+            try:
+                with self._delegated_request(method, target, path, headers, body or b"", principal, spec["auth"]):
+                    with telemetry.bind(
+                        user_id=principal["id"] if principal else "operator" if spec["auth"] else "anonymous"
+                    ):
+                        result = handler(payload, parse_qs(split.query))
+                if isinstance(result, Response):
+                    return result
+                return _json(200, result)
+            finally:
+                entitlements.EXPECTED_DEPLOYMENT_MODE.reset(mode_token)
+        except entitlements.FeatureLocked as exc:
+            return _json(
+                403,
+                {"error": {"code": "upgrade_required", "message": str(exc), "feature": exc.feature, "plan": exc.plan}},
+            )
         except TransientAuthError as exc:
             return _json(503, {"error": {"code": "transient_auth_error", "message": str(exc)}})
         except UniMemError as exc:
@@ -1298,11 +1325,23 @@ class Gateway:
                 data = fh.read()
         except (OSError, ValueError):
             raise ApiError(404, "no_benchmark", "run ./reproduce.sh to generate the benchmark showcase") from None
+        content_type = (
+            "application/json"
+            if name.endswith(".json")
+            else "text/plain; charset=utf-8"
+            if name.endswith(".txt")
+            else "text/html; charset=utf-8"
+        )
         return Response(
             200,
             data,
-            "application/json" if name.endswith("json") else "text/html; charset=utf-8",
+            content_type,
             {
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store" if name.endswith(".json") else "public, max-age=60",
+            }
+            if name.endswith(".txt")
+            else {
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'",
                 "X-Content-Type-Options": "nosniff",
             },
@@ -1455,8 +1494,9 @@ class Gateway:
             context = [label for label in context if not label.startswith("agent:")] + ["agent:" + principal["id"]]
         try:
             if operation == "team-read":
-                from unimem import team_io
+                from unimem import entitlements, team_io
 
+                entitlements.require("team-memory")
                 return team_io.fetch(
                     self.root, identities=body["identities"], space=body.get("team_space", "default"), context=context
                 )
@@ -1895,8 +1935,10 @@ class Gateway:
         }
 
     def _tier(self, body: dict, _query) -> dict:
+        from unimem import entitlements, memory_authority, memory_control, tiering
         from unimem import frontier_protocol as fp
-        from unimem import memory_authority, memory_control, tiering
+
+        entitlements.require("managed-residency")
 
         if set(body) != {"operation", "request"} or not isinstance(body.get("request"), dict):
             raise _bad("UniMem tier requires an operation and request object")
@@ -1939,8 +1981,10 @@ class Gateway:
             raise _bad("UniMem tier request or configured backend is unavailable") from exc
 
     def _stream(self, body: dict, query) -> Response:
-        from unimem import change_stream, memory_authority, memory_control
+        from unimem import change_stream, entitlements, memory_authority, memory_control
         from unimem import frontier_protocol as fp
+
+        entitlements.require("change-streams")
 
         if set(query) - {"identity", "cursor", "context", "limit"}:
             raise _bad("UniMem stream query contains unknown fields")
@@ -1963,13 +2007,21 @@ class Gateway:
                 # store owner; agent credentials are refused by primary auth.
                 with memory_authority.writer("local", "operator"):
                     result = change_stream.poll(self.root, identity, cursor=cursor, context=context, limit=limit)
-                    chunks = change_stream.render_sse(self.root, identity, result, context=context)
-                    return Response.streaming(
-                        200,
-                        chunks,
-                        content_type="text/event-stream",
-                        headers={"Cache-Control": "no-store", "X-UniMem-Subscription": identity},
-                    )
+
+                def _scoped_sse():
+                    inner_token = memory_control.REQUIRED_PRINCIPAL_SCOPE.set(scope)
+                    try:
+                        with memory_authority.writer("local", "operator"):
+                            yield from change_stream.render_sse(self.root, identity, result, context=context)
+                    finally:
+                        memory_control.REQUIRED_PRINCIPAL_SCOPE.reset(inner_token)
+
+                return Response.streaming(
+                    200,
+                    _scoped_sse(),
+                    content_type="text/event-stream",
+                    headers={"Cache-Control": "no-store", "X-UniMem-Subscription": identity},
+                )
             finally:
                 memory_control.REQUIRED_PRINCIPAL_SCOPE.reset(token)
         except PermissionError as exc:
@@ -1998,15 +2050,24 @@ class Gateway:
             try:
                 with memory_authority.writer("gateway-owner", "operator"):
                     manifest = rl_io.prepare(self.root, **{**body, "context": context})
-                    return Response.streaming(
-                        200,
-                        rl_io.lines(self.root, manifest["id"], context=context),
-                        content_type="application/x-ndjson",
-                        headers={
-                            "X-UniMem-Manifest": manifest["manifest_digest"],
-                            "X-UniMem-Export-Id": manifest["id"],
-                        },
-                    )
+
+                def _scoped_rl():
+                    inner_token = memory_control.REQUIRED_PRINCIPAL_SCOPE.set(scope)
+                    try:
+                        with memory_authority.writer("gateway-owner", "operator"):
+                            yield from rl_io.lines(self.root, manifest["id"], context=context)
+                    finally:
+                        memory_control.REQUIRED_PRINCIPAL_SCOPE.reset(inner_token)
+
+                return Response.streaming(
+                    200,
+                    _scoped_rl(),
+                    content_type="application/x-ndjson",
+                    headers={
+                        "X-UniMem-Manifest": manifest["manifest_digest"],
+                        "X-UniMem-Export-Id": manifest["id"],
+                    },
+                )
             finally:
                 memory_control.REQUIRED_PRINCIPAL_SCOPE.reset(token)
         except PermissionError as exc:
@@ -2924,7 +2985,11 @@ class Gateway:
     def _lesson(self, _body, query) -> dict:
         slug = (query.get("slug") or [""])[0]
         scope = self._request_scope()
-        return {**self._workbench(lambda w: w.detail(self.root, slug, scope)), "approval_enabled": self.allow_approval}
+        approver = (query.get("approver") or [None])[0]
+        return {
+            **self._workbench(lambda w: w.detail(self.root, slug, scope, approver=approver)),
+            "approval_enabled": self.allow_approval,
+        }
 
     def _lesson_edit(self, body, _query) -> dict:
         self._acting()
@@ -3071,10 +3136,13 @@ class Gateway:
             page.encode(),
             "text/html; charset=utf-8",
             {
-                "Content-Security-Policy": "default-src 'none'; script-src https://unpkg.com 'sha256-"
-                + digest
-                + "'; style-src https://unpkg.com 'unsafe-inline'; connect-src 'self'; img-src data:; "
-                "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+                "Content-Security-Policy": (
+                    "default-src 'none'; "
+                    "script-src https://unpkg.com/swagger-ui-dist@5.30.0/swagger-ui-bundle.js 'sha256-" + digest + "'; "
+                    "style-src https://unpkg.com/swagger-ui-dist@5.30.0/swagger-ui.css 'unsafe-inline'; "
+                    "connect-src 'self'; img-src data:; "
+                    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+                ),
                 "Cache-Control": "no-store",
                 "Referrer-Policy": "no-referrer",
             },

@@ -1,3 +1,5 @@
+"""Shared test configuration for both core-only and optional-async installations."""
+
 import os
 import sys
 
@@ -11,6 +13,12 @@ os.environ.setdefault("UNIMEM_DEFAULT_RERANK", "none")
 os.environ.setdefault("UNIMEM_WARM", "0")
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "requires_symlink: test requires symlink creation (skipped on Windows without admin rights)"
+    )
+
+
 @pytest.fixture(autouse=True)
 def close_idle_fact_connections():
     yield
@@ -18,6 +26,24 @@ def close_idle_fact_connections():
 
     fact_store.close_connections()
     memory_journal.close_connections()
+
+
+@pytest.fixture(autouse=True)
+def close_http_errors_created_by_the_test(monkeypatch):
+    """Python 3.14 reports an HTTPError dropped without close(); a test's stubs and caught errors own no body."""
+    import urllib.error
+
+    created = []
+    original = urllib.error.HTTPError.__init__
+
+    def tracking(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(urllib.error.HTTPError, "__init__", tracking)
+    yield
+    for error in created:
+        error.close()
 
 
 def pytest_collection_modifyitems(items):
@@ -37,6 +63,21 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.integration)
         elif not any(item.get_closest_marker(name) for name in ("unit", "integration", "e2e")):
             item.add_marker(pytest.mark.unit)
+
+    # Skip tests that require symlink creation on Windows when the process lacks the privilege.
+    if os.name == "nt":
+        try:
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as td:
+                os.symlink(td, os.path.join(td, "link-test"))
+        except OSError:
+            for item in items:
+                # Skip if the test has the marker OR if the test file contains "symlink"
+                if item.get_closest_marker("requires_symlink") or "symlink" in item.name.lower():
+                    item.add_marker(
+                        pytest.mark.skip(reason="symlink creation requires administrator privileges on Windows")
+                    )
 
 
 def _write_frontmatter_file(path, fm, body):

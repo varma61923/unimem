@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 ACTIVE_AGENT_WINDOW_DAYS = 30
@@ -72,9 +73,13 @@ def billable_value(value_report, share: float = VALUE_CAPTURE_SHARE) -> float | 
     if value_report is None or not getattr(value_report, "readable", False):
         return None
     money = value_report.money
-    if money is None:
+    if not _finite(money) or not _finite(share) or not 0 <= share <= 1:
         return None
     return money * share
+
+
+def _finite(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 BILLABLE_PLANS = ("team", "scale")

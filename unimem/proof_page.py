@@ -87,7 +87,7 @@ def _forest(memories: list[dict]) -> str:
         numbers = (
             f"{_pct(m['effect'])} ({_pct(m['ci_low'])} to {_pct(m['ci_high'])})"
             if _measured(m)
-            else f"not enough data yet: {m['n_injected']} with, {m['n_withheld']} without"
+            else f"not enough data yet: {_esc(m['n_injected'])} with, {_esc(m['n_withheld'])} without"
         )
         rows.append(
             f'<li><div class="f-head"><span class="f-name">{_esc(m["lesson_slug"])}</span>'
@@ -209,11 +209,11 @@ def render(record: dict) -> str:
     pre = (
         "Registered before the run and run as registered."
         if record["preregistration_clean"]
-        else "Registered, with deviations: " + "; ".join(_esc(d) for d in record["deviations"])
+        else "Registered, with deviations: " + "; ".join(str(d) for d in record["deviations"])
     )
     signature = (
-        "Signed by the issuer over the ledger root, the data digest and the pre-registration "
-        f"fingerprint ({_esc(record['org_id'])}, {_esc(record['audited_at'])})."
+        "Signed by the issuer over the whole record, including the ledger root, the data digest and "
+        f"the pre-registration fingerprint ({_esc(record['org_id'])}, {_esc(record['audited_at'])})."
         if record["signature"]
         else "Not signed. The hash chain and data digest still check; without an issuer signature "
         "someone with write access could replace the whole package."

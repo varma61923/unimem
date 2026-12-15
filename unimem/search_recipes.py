@@ -264,7 +264,8 @@ def search(
         facts = [f for f in facts if matches(f.scopes, context)]
     from unimem import memory_authority
 
-    facts = [f for f in facts if memory_authority.permits(root, f, action_class=action_class)]
+    admitted = memory_authority.fact_read_checker(root, action_class=action_class)
+    facts = [f for f in facts if admitted(f)]
     if dense_scores is None:
         from unimem import fact_embeddings
 
@@ -614,7 +615,7 @@ def recipe_manifest() -> dict:
     return {name: asdict(recipe) for name, recipe in RECIPES.items()}
 
 
-def _eligible_fact(root, fact, moment, as_of, context, action_class, resolver, known=None):
+def _eligible_fact(root, fact, moment, as_of, context, action_class, resolver, known=None, admitted=None):
     from unimem import interference, memory_authority, memory_control
 
     return (
@@ -625,7 +626,9 @@ def _eligible_fact(root, fact, moment, as_of, context, action_class, resolver, k
         and (known is None or hierarchical._known_at(fact, known))
         and not hierarchical._is_expired(fact, moment)
         and memory_control.matches(fact.scopes, context or [])
-        and memory_authority.permits(root, fact, action_class=action_class)
+        and (
+            admitted(fact) if admitted is not None else memory_authority.permits(root, fact, action_class=action_class)
+        )
         and interference.read_allowed(root, fact.id)
         and (not fact.evidence_bound or resolver.assess(fact.id).eligible)
     )
@@ -683,7 +686,7 @@ def admit(
     """
     from contextlib import nullcontext
 
-    from unimem import fact_store
+    from unimem import fact_store, memory_authority
     from unimem.fact_evidence import EvidenceResolver
 
     ids = list(dict.fromkeys(str(identity) for identity in identities if identity))
@@ -704,12 +707,13 @@ def admit(
         if existing is not None:
             existing.update(present)
         resolver = EvidenceResolver(root, canonical, as_of=as_of)
+        admitted = memory_authority.fact_read_checker(root, action_class=action_class)
         return {
             identity: candidates[identity]
             for identity in ids
             if identity in present
             and _eligible_fact(
-                root, candidates.get(identity), moment, as_of, context or [], action_class, resolver, known
+                root, candidates.get(identity), moment, as_of, context or [], action_class, resolver, known, admitted
             )
         }
 
@@ -755,7 +759,7 @@ def _current_results(root, rows, revisions, *, context, as_of, known_at, action_
     """A model or graph call cannot deliver a concurrently withdrawn revision."""
     from contextlib import nullcontext
 
-    from unimem import fact_store
+    from unimem import fact_store, memory_authority
     from unimem.fact_evidence import EvidenceResolver
 
     if not rows:
@@ -767,10 +771,13 @@ def _current_results(root, rows, revisions, *, context, as_of, known_at, action_
     with manager as canonical:
         candidates = _load_candidate_facts(canonical, (row["id"] for row in rows)) if indexed else canonical
         resolver = EvidenceResolver(root, canonical, as_of=as_of)
+        admitted = memory_authority.fact_read_checker(root, action_class=action_class)
         result = [
             row
             for row in rows
-            if _eligible_fact(root, candidates.get(row["id"]), moment, as_of, context, action_class, resolver, known)
+            if _eligible_fact(
+                root, candidates.get(row["id"]), moment, as_of, context, action_class, resolver, known, admitted
+            )
             and candidates[row["id"]].revision == revisions[row["id"]]
             and candidates[row["id"]].statement == row["text"]
         ]
@@ -827,7 +834,8 @@ def indexed_search(
     lexical = fact_store.fts_candidates(
         root, query, context=context, limit=max(200, limit * 5), as_of=as_of, known_at=known_at, **lexical_options
     )
-    facts = {fact.id: fact for fact, _ in lexical if memory_authority.permits(root, fact, action_class=action_class)}
+    admitted = memory_authority.fact_read_checker(root, action_class=action_class)
+    facts = {fact.id: fact for fact, _ in lexical if admitted(fact)}
     sparse_order = list(facts)
     dense = dict(dense_scores or {})
     report = {
@@ -877,6 +885,7 @@ def indexed_search(
 
     with fact_store.transaction(root) as canonical:
         resolver = EvidenceResolver(root, canonical, as_of=as_of)
+        admitted = memory_authority.fact_read_checker(root, action_class=action_class)
         # Model/ANN lookup may have outlived the original FTS snapshot.
         facts = {}
         rejected = set()
@@ -889,7 +898,7 @@ def indexed_search(
             if identity in rejected:
                 return None
             fact = candidate_facts[identity] if identity in candidate_facts else canonical.get(identity)
-            if _eligible_fact(root, fact, moment, as_of, context, action_class, resolver, known):
+            if _eligible_fact(root, fact, moment, as_of, context, action_class, resolver, known, admitted):
                 facts[identity] = fact
                 return fact
             rejected.add(identity)
@@ -977,7 +986,7 @@ def indexed_search(
             "distance": nearby.get(identity, 999),
         }
         for identity in sorted(scores, key=lambda identity: (-scores[identity], identity))
-        if memory_authority.permits(root, facts[identity], action_class=action_class)
+        if admitted(facts[identity])
     ]
     if explain is not None:
         explain.update(report, as_of=as_of, known_at=known_at)

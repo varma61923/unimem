@@ -142,49 +142,54 @@ def run(args: argparse.Namespace) -> int:
         print(f"[unimem] could not open {args.file}: {exc}", file=sys.stderr)
         return 1
 
-    with fh:
-        if not args.dry_run:
-            os.makedirs(tdir, exist_ok=True)
-        rows = import_data.iter_csv(fh, mapping) if fmt == "csv" else import_data.iter_jsonl(fh, mapping)
-        for result in rows:
-            if isinstance(result, import_data.SkippedRow):
-                n_skipped += 1
-                if len(skip_samples) < _MAX_DETAILS:
-                    skip_samples.append(f"line {result.line_no}: {result.reason}")
-                continue
+    try:
+        with fh:
+            if not args.dry_run:
+                os.makedirs(tdir, exist_ok=True)
+            rows = import_data.iter_csv(fh, mapping) if fmt == "csv" else import_data.iter_jsonl(fh, mapping)
+            for result in rows:
+                if isinstance(result, import_data.SkippedRow):
+                    n_skipped += 1
+                    if len(skip_samples) < _MAX_DETAILS:
+                        skip_samples.append(f"line {result.line_no}: {result.reason}")
+                    continue
 
-            row = result
-            trace_id = str(uuid.uuid4())
+                row = result
+                trace_id = str(uuid.uuid4())
 
-            fm = templates.trace_frontmatter(
-                trace_id, row.title, args.agent_type, row.tags, args.profile, row.outcome or None
-            )
+                fm = templates.trace_frontmatter(
+                    trace_id, row.title, args.agent_type, row.tags, args.profile, row.outcome or None
+                )
 
-            instance = dict(fm)
-            instance["context_text"] = row.context_text
-            instance["solution_text"] = row.solution_text
-            errors = validate.validate(instance, schema)
-            if errors:
-                n_rejected += 1
-                for err in errors:
-                    if len(reject_samples) >= _MAX_DETAILS:
-                        break
-                    reject_samples.append(f"line {row.line_no}: {err}")
-                continue
+                instance = dict(fm)
+                instance["context_text"] = row.context_text
+                instance["solution_text"] = row.solution_text
+                errors = validate.validate(instance, schema)
+                if errors:
+                    n_rejected += 1
+                    for err in errors:
+                        if len(reject_samples) >= _MAX_DETAILS:
+                            break
+                        reject_samples.append(f"line {row.line_no}: {err}")
+                    continue
 
-            if args.dry_run:
+                if args.dry_run:
+                    n_written += 1
+                    continue
+
+                slug = _slugify(row.title)
+                out_path = os.path.join(tdir, f"{date}_{slug}_{_id_suffix(trace_id)}.md")
+
+                body = templates.trace_body(row.context_text, row.solution_text)
+                if row.source_id:
+                    safe_source_id = " ".join(str(row.source_id).split())
+                    body = f"<!-- imported from source id: {safe_source_id} -->\n" + body
+                frontmatter.write(out_path, fm, body)
                 n_written += 1
-                continue
-
-            slug = _slugify(row.title)
-            out_path = os.path.join(tdir, f"{date}_{slug}_{_id_suffix(trace_id)}.md")
-
-            body = templates.trace_body(row.context_text, row.solution_text)
-            if row.source_id:
-                safe_source_id = " ".join(str(row.source_id).split())
-                body = f"<!-- imported from source id: {safe_source_id} -->\n" + body
-            frontmatter.write(out_path, fm, body)
-            n_written += 1
+    except UnicodeDecodeError as exc:
+        done = "no files written" if args.dry_run else f"{n_written} trace(s) already written to {tdir}"
+        print(f"[unimem] {args.file} is not valid UTF-8 ({exc.reason}); {done}.", file=sys.stderr)
+        return 1
 
     n_parseable = n_written + n_rejected
     print(f"[unimem] {args.file}: {n_parseable} row(s) parseable, {n_skipped} skipped.")

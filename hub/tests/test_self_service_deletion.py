@@ -648,3 +648,195 @@ class TestSubscriptionCancellationFailedErrorShape:
     def test_is_not_a_value_error(self):
         assert isinstance(crud.SubscriptionCancellationFailed("x"), RuntimeError)
         assert not isinstance(crud.SubscriptionCancellationFailed("x"), ValueError)
+
+
+@pytest.mark.asyncio
+class TestGdprErasureCascadesAndSubjectExport:
+    async def test_delete_trace_cascades_to_comments_assignments_and_notifications(self, session_factory, config, orgs):
+        from hub.models import Assignment, Comment, Notification, User
+
+        rate_limiter = make_rate_limiter(config)
+        async with session_scope(session_factory) as session:
+            trace = await contribute_trace(
+                session,
+                orgs["a"],
+                config,
+                rate_limiter,
+                title="subject trace",
+                context_text="ctx",
+                solution_text="sol",
+                tags=[],
+                agent_type="code",
+            )
+            user = User(org_id=orgs["a"], email="reviewer@example.test", role="viewer")
+            session.add(user)
+            await session.flush()
+            session.add(
+                Comment(
+                    org_id=orgs["a"],
+                    target_type="trace",
+                    target_id=trace["id"],
+                    author_user_id=user.id,
+                    body="patient@example.test review",
+                )
+            )
+            session.add(
+                Assignment(
+                    org_id=orgs["a"],
+                    target_type="trace",
+                    target_id=trace["id"],
+                    assignee_user_id=user.id,
+                    assigned_by_user_id=user.id,
+                )
+            )
+            session.add(
+                Notification(
+                    org_id=orgs["a"],
+                    user_id=user.id,
+                    kind="comment",
+                    target_type="trace",
+                    target_id=trace["id"],
+                    summary="new comment",
+                )
+            )
+
+        async with session_scope(session_factory) as session:
+            assert await crud.delete_trace(session, orgs["a"], trace["id"], actor="api-key:test") is True
+
+        async with session_scope(session_factory) as session:
+            assert (await session.execute(select(Comment).where(Comment.target_id == trace["id"]))).all() == []
+            assert (await session.execute(select(Assignment).where(Assignment.target_id == trace["id"]))).all() == []
+            assert (
+                await session.execute(select(Notification).where(Notification.target_id == trace["id"]))
+            ).all() == []
+
+    async def test_export_subject_data_returns_complete_audited_bundle(self, session_factory, config, orgs):
+        from hub.models import Comment, User
+
+        rate_limiter = make_rate_limiter(config)
+        subject_id = "subject-email@example.test"
+        async with session_scope(session_factory) as session:
+            trace = await contribute_trace(
+                session,
+                orgs["a"],
+                config,
+                rate_limiter,
+                title="DSAR trace",
+                context_text="Full context body",
+                solution_text="Full solution body",
+                tags=["privacy"],
+                agent_type="support",
+            )
+            await crud.tag_trace_subjects(session, orgs["a"], trace["id"], [subject_id], actor="api-key:test")
+            user = User(org_id=orgs["a"], email="dpo@example.test", role="security_admin")
+            session.add(user)
+            await session.flush()
+            session.add(
+                Comment(
+                    org_id=orgs["a"],
+                    target_type="trace",
+                    target_id=trace["id"],
+                    author_user_id=user.id,
+                    body="annotation",
+                )
+            )
+
+        async with session_scope(session_factory) as session:
+            bundle = await crud.export_subject_data(session, orgs["a"], subject_id, actor="api-key:test")
+
+        assert bundle["schema"] == "unimem.dsar-export.v1"
+        assert bundle["count"] == 1
+        assert len(bundle["digest"]) == 64
+        exported = bundle["traces"][0]
+        assert exported["context_text"] == "Full context body"
+        assert exported["solution_text"] == "Full solution body"
+        assert exported["comments"][0]["body"] == "annotation"
+
+        async with session_scope(session_factory) as session:
+            rows = (
+                (await session.execute(select(AuditLogEntry).where(AuditLogEntry.action == "export_subject_data")))
+                .scalars()
+                .all()
+            )
+        assert len(rows) == 1
+        assert subject_id not in rows[0].target_id and subject_id not in rows[0].summary
+
+    async def test_erase_user_pseudonymizes_pii_and_removes_bindings(self, session_factory, orgs):
+        from hub import manage
+        from hub.models import Notification, ScimGroup, ScimGroupMembership, User
+
+        async with session_scope(session_factory) as session:
+            user = User(
+                org_id=orgs["a"],
+                email="departing@example.test",
+                display_name="Departing Person",
+                role="viewer",
+                issuer="https://idp.example.test",
+                external_subject="ext-999",
+            )
+            group = ScimGroup(org_id=orgs["a"], display_name="clinical")
+            session.add_all([user, group])
+            await session.flush()
+            session.add(ScimGroupMembership(org_id=orgs["a"], group_id=group.id, user_id=user.id))
+            session.add(
+                Notification(
+                    org_id=orgs["a"],
+                    user_id=user.id,
+                    kind="assign",
+                    target_type="trace",
+                    target_id=user.id,
+                    summary="assigned",
+                )
+            )
+            user_id = user.id
+
+        assert await manage.erase_user(user_id, session_factory=session_factory) is True
+
+        async with session_scope(session_factory) as session:
+            erased = await session.get(User, user_id)
+            assert erased is not None
+            assert erased.email.endswith("@redacted.invalid") and "departing" not in erased.email
+            assert erased.display_name == ""
+            assert erased.issuer == "" and erased.external_subject == ""
+            assert erased.disabled_at is not None
+            assert (
+                await session.execute(select(ScimGroupMembership).where(ScimGroupMembership.user_id == user_id))
+            ).all() == []
+            assert (await session.execute(select(Notification).where(Notification.user_id == user_id))).all() == []
+
+    async def test_contribute_and_amend_redact_pii_when_compliance_policy_enabled(self, session_factory, config, orgs):
+        from dataclasses import replace
+
+        hipaa_config = replace(config, compliance_profile="hipaa", redact_pii=True)
+        rate_limiter = make_rate_limiter(hipaa_config)
+        async with session_scope(session_factory) as session:
+            created = await contribute_trace(
+                session,
+                orgs["a"],
+                hipaa_config,
+                rate_limiter,
+                title="Patient MRN: MRN-884210",
+                context_text="Contact alice@example.test SSN 123-45-6789 DOB: 1984-05-12",
+                solution_text="Called 415-555-0199 from 198.51.100.4",
+                tags=["patient_email:alice@example.test"],
+                agent_type="clinical",
+            )
+            amended = await crud.amend_trace(
+                session,
+                orgs["a"],
+                created["id"],
+                hipaa_config,
+                rate_limiter,
+                context_text="Followup +44 20 7946 0958",
+            )
+            stored = await session.get(Trace, created["id"])
+            stored_amended = await session.get(Trace, amended["id"])
+
+        for blob in (stored.title, stored.context_text, stored.solution_text, " ".join(stored.tags)):
+            assert "MRN-884210" not in blob
+            assert "alice@example.test" not in blob
+            assert "123-45-6789" not in blob
+            assert "1984-05-12" not in blob
+            assert "415-555-0199" not in blob
+            assert "198.51.100.4" not in blob
+        assert "7946" not in stored_amended.context_text

@@ -239,6 +239,8 @@ hub/.env
 !unimem/tiering.py
 
 !unimem/capabilities.py
+!unimem/entitlements.py
+!unimem/_vendor_key.py
 !unimem/capability_io.py
 !unimem/contagion.py
 

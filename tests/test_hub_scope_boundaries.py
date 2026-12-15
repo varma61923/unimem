@@ -23,7 +23,7 @@ def test_valid_and_legacy_scope_contracts_are_preserved():
     assert scopes.parse(["admin", "read"]) == ("read", "admin")
     assert scopes.satisfies(["read", "admin"], "admin")
     assert scopes.describe(["admin", "read"]) == "read,admin"
-    assert scopes.satisfies(None, "admin")
+    assert not scopes.satisfies(None, "admin")
     assert not scopes.satisfies(None, "scim")
     assert not scopes.satisfies([], "read")
     assert scopes.describe([]) == "none"

@@ -115,9 +115,25 @@ class MemoryPool:
 class DiskPool:
     """Owner-only local disk tier using atomic writes inside the selected store."""
 
-    def __init__(self, root: str, name: str = "disk") -> None:
+    def __init__(
+        self, root: str, name: str = "disk", *, max_bytes: int = 16 * 1024**3, max_entries: int = 100_000
+    ) -> None:
         self.root = os.path.realpath(root)
         self.directory = os.path.join(paths.memory_dir(root), "kv-capsules", fp.digest(name))
+        self.max_bytes = fp.count(max_bytes, 1, 1024**5, "disk pool byte budget")
+        self.max_entries = fp.count(max_entries, 1, 10_000_000, "disk pool entry budget")
+
+    def _usage(self, exclude: str) -> tuple[int, int]:
+        entries = used = 0
+        try:
+            with os.scandir(self.directory) as listing:
+                for entry in listing:
+                    if entry.name.endswith(".kv") and entry.name != exclude:
+                        entries += 1
+                        used += entry.stat(follow_symlinks=False).st_size
+        except FileNotFoundError:
+            pass
+        return entries, used
 
     def _path(self, key: str) -> str:
         if len(key) != 64 or any(ch not in "0123456789abcdef" for ch in key):
@@ -132,6 +148,9 @@ class DiskPool:
         if len(value) > MAX_KV_BYTES:
             raise ValueError("capsule exceeds 64 MiB")
         target = self._path(key)
+        entries, used = self._usage(key + ".kv")
+        if entries >= self.max_entries or used + len(value) > self.max_bytes:
+            raise ValueError("disk capsule tier is at its budget; evict capsules before building more")
         os.makedirs(self.directory, mode=0o700, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=".capsule-", suffix=".tmp", dir=self.directory)
         try:
@@ -394,6 +413,8 @@ def _evict_records(root: str, memory_id: str, records: list[dict[str, Any]], rea
 
 @_serialized
 def evict(root: str, memory_id: str, *, reason: str) -> dict[str, Any]:
+    if not memory_authority.is_operator():
+        raise PermissionError("KV capsule eviction requires the store operator")
     if reason not in {"retract", "erase", "quarantine", "supersede"}:
         raise ValueError("capsule eviction reason must be a governed removal event")
     fp.text(memory_id, "memory id")

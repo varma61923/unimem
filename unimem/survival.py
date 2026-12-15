@@ -26,10 +26,16 @@ class Step:
     events: int
 
 
+def _check_durations(observations: list[Observation]) -> None:
+    if any(math.isnan(o.duration) for o in observations):
+        raise ValueError("an observation's duration is NaN; follow-up time must be a number")
+
+
 def kaplan_meier(observations: list[Observation]) -> list[Step]:
     """S(t): the probability an occasion is still unreported at t."""
     if not observations:
         return []
+    _check_durations(observations)
     ordered = sorted(observations, key=lambda o: (o.duration, not o.event))
     steps: list[Step] = []
     at_risk = len(ordered)
@@ -74,6 +80,7 @@ def log_rank_test(group_a: list[Observation], group_b: list[Observation]) -> tup
     """Do these two arms report on the same schedule? Returns (z, p)."""
     if not group_a or not group_b:
         return 0.0, 1.0
+    _check_durations(group_a + group_b)
     a_sorted = sorted(group_a, key=lambda o: o.duration)
     b_sorted = sorted(group_b, key=lambda o: o.duration)
     times = sorted({o.duration for o in a_sorted + b_sorted if o.event})

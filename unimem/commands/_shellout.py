@@ -33,18 +33,30 @@ def _store_scripts_allowed() -> bool:
 def find_reference_script(root: str, relative: str) -> str | None:
     """Locate a reference-implementation script (attention/query.py, benchmark/...)."""
     if _store_scripts_allowed():
-        store_copy = os.path.abspath(os.path.join(root, relative))
-        root_abs = os.path.abspath(root)
-        if not (store_copy == root_abs or store_copy.startswith(root_abs + os.sep)):
+        root_real = os.path.realpath(root)
+        raw_path = os.path.join(root_real, relative)
+        if os.path.islink(raw_path):
             return None
-        if os.path.isfile(store_copy):
-            print(
-                "[unimem] warning: running reference script from store root "
-                f"{store_copy} (UNIMEM_ALLOW_STORE_SCRIPTS=1); packaged copy "
-                "ignored. Only set this for a repo checkout you trust.",
-                file=sys.stderr,
-            )
-            return store_copy
+        store_copy = os.path.realpath(raw_path)
+        try:
+            inside = os.path.commonpath((root_real, store_copy)) == root_real
+        except ValueError:
+            inside = False
+        if not inside or not os.path.isfile(store_copy):
+            return None
+        current = os.path.abspath(os.path.join(root, relative))
+        root_abs = os.path.abspath(root)
+        while current.startswith(root_abs) and current != root_abs:
+            if os.path.islink(current):
+                return None
+            current = os.path.dirname(current)
+        print(
+            "[unimem] warning: running reference script from store root "
+            f"{store_copy} (UNIMEM_ALLOW_STORE_SCRIPTS=1); packaged copy "
+            "ignored. Only set this for a repo checkout you trust.",
+            file=sys.stderr,
+        )
+        return store_copy
     packaged_copy = os.path.join(packaged_reference_dir(), os.path.basename(relative))
     if os.path.isfile(packaged_copy):
         return packaged_copy
@@ -121,20 +133,41 @@ def run_script(
             sys.stdout.flush()
             return rc
 
+    import inspect
+
     cmd = [sys.executable]
     if sys.version_info >= (3, 11):
         cmd.append("-P")
     cmd.extend([script, *extra_args])
 
-    if capture:
-        result = subprocess.run(
-            cmd,
-            env=env,
-            stdout=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        return result.returncode, result.stdout
-    completed = subprocess.run(cmd, env=env)
-    return completed.returncode
+    raw_timeout = os.environ.get("UNIMEM_SCRIPT_TIMEOUT_SECONDS", "").strip()
+    try:
+        timeout_seconds = max(1.0, min(600.0, float(raw_timeout))) if raw_timeout else 120.0
+    except ValueError:
+        timeout_seconds = 120.0
+    sig = inspect.signature(subprocess.run)
+    run_kwargs: dict = {}
+    if "timeout" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+        run_kwargs["timeout"] = timeout_seconds
+
+    try:
+        if capture:
+            result = subprocess.run(
+                cmd,
+                env=env,
+                stdout=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **run_kwargs,
+            )
+            return result.returncode, result.stdout
+        completed = subprocess.run(cmd, env=env, **run_kwargs)
+        return completed.returncode
+    except subprocess.TimeoutExpired:
+        msg = f"[unimem] reference script {relative} timed out after {timeout_seconds:.0f}s\n"
+        if capture:
+            return 124, msg
+        sys.stderr.write(msg)
+        sys.stderr.flush()
+        return 124

@@ -103,6 +103,7 @@ TOOL_CAPABILITY: dict[str, str] = {
     "search_trace_content": CAP_SECURITY,
     "tag_trace_subjects": CAP_SECURITY,
     "find_traces_by_subject": CAP_SECURITY,
+    "export_subject_data": CAP_SECURITY,
     "purge_traces_by_subject": CAP_SECURITY,
     "delete_trace": CAP_SECURITY,
     "request_account_deletion": CAP_SECURITY,

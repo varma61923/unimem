@@ -72,6 +72,9 @@ def contribute(
     nuisance: Sequence[float] = (0.5, 0.5),
     expires_seconds: int = 86400,
 ) -> dict[str, Any]:
+    from unimem import entitlements
+
+    entitlements.require("pooled-evidence")
     store.operator()
     fp.count(expires_seconds, 60, 7 * 86400)
     if len(nuisance) != 2:
@@ -167,6 +170,9 @@ def accept(root: str, bundle: dict[str, Any]) -> dict[str, Any]:
 
 
 def report(root: str, unit_hash: str, *, independent: bool = False, alpha: float = 0.05) -> dict[str, Any]:
+    from unimem import entitlements
+
+    entitlements.require("pooled-evidence")
     pooled_evidence.fingerprint(unit_hash)
     contributions, groups = [], {}
     for record in store.list_objects(root, "pool-accepted"):

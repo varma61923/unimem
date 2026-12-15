@@ -323,17 +323,22 @@ def test_over_a_year_nothing_unproven_is_ever_billed_and_what_is_billed_equals_t
     assert any("COMPROMISED" in r["reason"] for r in refused)
     assert any("synthetic" in r["reason"] for r in refused)
     for experiment, state in book["experiments"].items():
+        org_key, sep, exp_id = experiment.partition("\x1f")
+        if not sep:
+            exp_id, org_key = org_key, None
         charged = sum(
             line.amount
             for inv in bills.values()
+            if org_key is None or inv.org == org_key
             for line in inv.lines
-            if line.evidence and line.evidence["experiment"] == experiment and line.kind in ("value",)
+            if line.evidence and line.evidence["experiment"] == exp_id and line.kind in ("value",)
         )
         credits = sum(
             line.amount
             for inv in bills.values()
+            if org_key is None or inv.org == org_key
             for line in inv.lines
-            if line.evidence and line.evidence["experiment"] == experiment and line.kind == "credit"
+            if line.evidence and line.evidence["experiment"] == exp_id and line.kind == "credit"
         )
         assert charged + credits == pytest.approx(round(state["billed_basis"] * 0.2, 2), abs=0.05 * len(bills))
     assert all(inv.platform_subtotal == 1500 for inv in bills.values())

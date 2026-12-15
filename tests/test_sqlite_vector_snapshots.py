@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sqlite3
 from dataclasses import replace
 
@@ -36,7 +37,7 @@ def test_hard_erasure_overrides_old_pins_and_revokes_private_builders(tmp_path):
             assert not await snapshots.publish(pending)
             with pytest.raises(SnapshotConflict):
                 await snapshots.stage(pending, [VectorRecord("a", [1, 0, 0])])
-            with sqlite3.connect(path) as db:
+            with contextlib.closing(sqlite3.connect(path)) as db, db:
                 assert (
                     db.execute(
                         "SELECT count(*) FROM unimem_snapshot_versions WHERE tenant='owner' AND key='a'"
@@ -136,11 +137,11 @@ def test_expiry_cannot_be_resurrected_and_live_stage_renews(tmp_path):
         try:
             lease = await index.snapshots.begin(1, "valid", lease_seconds=10)
             assert lease is not None
-            with sqlite3.connect(path) as db:
+            with contextlib.closing(sqlite3.connect(path)) as db, db:
                 db.execute("UPDATE unimem_snapshot_builds SET expires=expires-9")
                 before = db.execute("SELECT expires FROM unimem_snapshot_builds").fetchone()[0]
             await index.snapshots.stage(lease, [VectorRecord("a", [1, 0, 0])])
-            with sqlite3.connect(path) as db:
+            with contextlib.closing(sqlite3.connect(path)) as db, db:
                 after = db.execute("SELECT expires FROM unimem_snapshot_builds").fetchone()[0]
                 assert after > before + 8
                 db.execute("UPDATE unimem_snapshot_builds SET expires=0")

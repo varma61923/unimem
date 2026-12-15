@@ -284,3 +284,13 @@ def test_an_explicit_mapping_still_wins():
 def test_a_truly_missing_field_names_both_accepted_spellings():
     _, skipped = _one({"title": "only a title"})
     assert "context/context_text" in skipped[0].reason
+
+
+def test_invalid_utf8_file_autodetects_cleanly_without_uncaught_exception(store, tmp_path, capsys):
+    main(["init", "--agent-type", "support", "--dest", str(store)])
+    bad_path = tmp_path / "binary.json"
+    bad_path.write_bytes(b"\xff\xfe\x00\x80not utf-8\n")
+    capsys.readouterr()
+    rc = main(["import", str(bad_path), "--agent-type", "support", "--dest", str(store)])
+    assert rc == 1
+    assert "not valid UTF-8" in capsys.readouterr().err

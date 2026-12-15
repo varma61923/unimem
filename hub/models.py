@@ -809,6 +809,7 @@ class ProcessedWebhookEvent(Base):
     """One row per Stripe event id `hub/billing.py` has already applied."""
 
     __tablename__ = "processed_webhook_events"
+    __table_args__ = (Index("ix_processed_webhook_events_processed_at", "processed_at"),)
 
     id: Mapped[str] = mapped_column(String(255), primary_key=True)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -840,7 +841,10 @@ class ConnectorDelivery(Base):
     """The replay ledger: one row per vendor delivery a connector has handled."""
 
     __tablename__ = "connector_deliveries"
-    __table_args__ = (UniqueConstraint("connector_id", "delivery_id", "dry_run", name="uq_connector_delivery"),)
+    __table_args__ = (
+        UniqueConstraint("connector_id", "delivery_id", "dry_run", name="uq_connector_delivery"),
+        Index("ix_connector_deliveries_received_at", "received_at"),
+    )
 
     id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=_uuid)
     org_id: Mapped[str] = mapped_column(
@@ -962,12 +966,21 @@ class MemoryRecordProjection(Base):
     change_seq: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0", nullable=False)
     record: Mapped[dict] = mapped_column(JSONB, nullable=False)
     scope: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    forget_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     search_vector: Mapped[str] = mapped_column(
         TSVECTOR, Computed("to_tsvector('english', coalesce(record->'payload'->>'text',''))", persisted=True)
     )
     __table_args__ = (
         Index("ix_memory_records_search", "search_vector", postgresql_using="gin"),
         Index("ix_memory_records_scope", "scope", postgresql_using="gin"),
+        Index("ix_memory_records_record_gin", "record", postgresql_using="gin"),
+        Index(
+            "ix_memory_records_forget_at",
+            "org_id",
+            "forget_at",
+            "id",
+            postgresql_where=text("forget_at IS NOT NULL"),
+        ),
         Index(
             "ix_memory_records_session",
             "org_id",

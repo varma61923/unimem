@@ -15,8 +15,11 @@ spec:
   ttlSecondsAfterFinished: 3600
   template:
     metadata:
-      labels: {{- include "hub.labels" . | nindent 8 }}
+      labels:
+        {{- include "hub.labels" . | nindent 8 }}
+        component: migrate
     spec:
+      automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
@@ -26,11 +29,23 @@ spec:
         - name: migrate
           image: {{ include "hub.image" . | quote }}
           command: ["python", "-m", "alembic", "-c", "hub/alembic.ini", "upgrade", "head"]
-          envFrom:
-            - secretRef: { name: {{ include "hub.secret" . }} }
+          env:
+            - name: HUB_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.migrations.existingSecret | default (include "hub.secret" .) }}
+                  key: {{ .Values.migrations.databaseUrlKey | default "HUB_DATABASE_URL" | quote }}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
           resources:
             requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
 {{- end }}

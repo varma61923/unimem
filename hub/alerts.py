@@ -96,6 +96,8 @@ async def create_rule(
         raise AlertError(f"unknown metric {metric!r}; known metrics: {', '.join(METRICS)}")
     if comparator not in COMPARATORS:
         raise AlertError(f"unknown comparator {comparator!r}; known comparators: {', '.join(COMPARATORS)}")
+    if isinstance(cooldown_minutes, bool) or not isinstance(cooldown_minutes, int):
+        raise AlertError(f"cooldown_minutes must be a whole number of minutes, got {cooldown_minutes!r}")
     if cooldown_minutes < 1:
         raise AlertError(f"cooldown_minutes must be at least 1, got {cooldown_minutes}")
     if cooldown_minutes > MAX_COOLDOWN_MINUTES:
@@ -134,9 +136,10 @@ async def list_rules(session: AsyncSession, org_id: str) -> list[AlertRule]:
     return list(rows.scalars())
 
 
-async def delete_rule(session: AsyncSession, rule_id: str) -> bool:
+async def delete_rule(session: AsyncSession, rule_id: str, *, org_id: str | None = None) -> bool:
+    """Delete one rule; with `org_id`, only a rule that tenant owns."""
     rule = await session.get(AlertRule, rule_id)
-    if rule is None:
+    if rule is None or org_id is not None and rule.org_id != org_id:
         return False
     await audit.record(
         session,
@@ -158,7 +161,8 @@ async def check_rules(
     now: datetime | None = None,
 ) -> list[dict]:
     moment = now or datetime.now(timezone.utc)
-    query = select(AlertRule).where(AlertRule.enabled.is_(True))
+    # Concurrent checkers each claim distinct rules, so a cooldown fires once.
+    query = select(AlertRule).where(AlertRule.enabled.is_(True)).with_for_update(skip_locked=True)
     if org_id is not None:
         query = query.where(AlertRule.org_id == org_id)
     fired = []

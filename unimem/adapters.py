@@ -14,17 +14,45 @@ GENERIC = "generic"
 _MAX_TEXT = 20_000
 
 
-def _as_text(value: object) -> str:
+def _exceeds_depth(value: object, max_depth: int = 128) -> bool:
+    """Return True if nested containers exceed `max_depth` (also catching cycles safely)."""
+    stack: list[tuple[object, int]] = [(value, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if isinstance(cur, dict):
+            if depth >= max_depth:
+                return True
+            for val in cur.values():
+                if isinstance(val, (dict, list, tuple)):
+                    stack.append((val, depth + 1))
+        elif isinstance(cur, (list, tuple)):
+            if depth >= max_depth:
+                return True
+            for val in cur:
+                if isinstance(val, (dict, list, tuple)):
+                    stack.append((val, depth + 1))
+    return False
+
+
+def _safe_json_text(value: object, *, max_text: int = _MAX_TEXT, indent: int | None = 2) -> str:
     if value is None:
         return ""
     if isinstance(value, str):
-        return value.strip()[:_MAX_TEXT]
+        return value.strip()[:max_text]
     if isinstance(value, (int, float, bool)):
         return str(value)
+    if _exceeds_depth(value):
+        return ""
     try:
-        return json.dumps(value, indent=2, ensure_ascii=False, default=str)[:_MAX_TEXT]
+        return json.dumps(value, indent=indent, ensure_ascii=False, default=str)[:max_text]
+    except RecursionError:
+        return ""
     except (TypeError, ValueError):
-        return str(value)[:_MAX_TEXT]
+        return str(value)[:max_text]
+
+
+def _as_text(value: object) -> str:
+    return _safe_json_text(value, max_text=_MAX_TEXT, indent=2)
 
 
 def _first(row: dict, *names: str) -> object:
@@ -213,14 +241,20 @@ _OTLP_VALUE_KEYS = (
 )
 
 
-def _otlp_value(raw: object) -> object:
+_MAX_OTLP_DEPTH = 32
+
+
+def _otlp_value(raw: object, depth: int = 0) -> object:
     if not isinstance(raw, dict):
         return raw
     for key in _OTLP_VALUE_KEYS:
         if key in raw:
             value = raw[key]
             if key == "arrayValue" and isinstance(value, dict):
-                return [_otlp_value(v) for v in value.get("values", [])]
+                values = value.get("values")
+                if not isinstance(values, list) or depth >= _MAX_OTLP_DEPTH:
+                    return []
+                return [_otlp_value(v, depth + 1) for v in values]
             return value
     return raw
 

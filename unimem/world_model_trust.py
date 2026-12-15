@@ -6,6 +6,7 @@ import threading
 from collections.abc import Sequence
 from typing import Any, Protocol, cast
 
+from unimem import _jsonl
 from unimem import frontier_protocol as fp
 from unimem import transparency_log as log
 
@@ -55,12 +56,13 @@ def register(
         "adapter": adapter,
         "status": "active",
     }
-    prior = [row for row in fp.journal(root, REGISTRY) if row.get("model_digest") == model_digest]
-    if prior:
-        if prior[-1] != body:
-            raise ValueError("world-model digest registration is immutable")
-        return prior[-1]
-    signed = fp.append(root, REGISTRY, body)
+    with _jsonl.locked(fp.filename(root, REGISTRY)), _LOCK:
+        prior = [row for row in fp.journal(root, REGISTRY) if row.get("model_digest") == model_digest]
+        if prior:
+            if prior[-1] != body:
+                raise ValueError("world-model digest registration is immutable")
+            return prior[-1]
+        signed = fp.append(root, REGISTRY, body)
     log.append(
         root,
         "world-model-register",
@@ -105,7 +107,7 @@ def record_outcome(
         "real_success": real_success,
         "agreement_score": score,
     }
-    with _LOCK:
+    with _jsonl.locked(fp.filename(root, OUTCOMES)), _LOCK:
         if any(
             row.get("episode_id") == episode_id and row.get("model_digest") == model_digest
             for row in fp.journal(root, OUTCOMES)

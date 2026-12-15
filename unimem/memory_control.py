@@ -180,12 +180,11 @@ def profile(
     now = datetime.now(timezone.utc).isoformat()
     from unimem import memory_authority
 
+    admitted = memory_authority.fact_read_checker(root, action_class=action_class)
     facts = [
         f
         for f in hierarchical.list_facts(root, as_of=now)
-        if f.status == "active"
-        and matches(f.scopes, context or [])
-        and memory_authority.permits(root, f, action_class=action_class)
+        if f.status == "active" and matches(f.scopes, context or []) and admitted(f)
     ]
     q = set(terms(query))
     # Cache only ranking IDs. Canonical expiry, revocation and scope admission
@@ -242,7 +241,15 @@ def profile(
     }
 
 
-def reflect(
+def reflect(root: str, query: str, **options) -> dict:
+    """Curated → consolidated → raw retrieval; see ``_reflect`` for the parameters."""
+    from unimem import memory_authority
+
+    with memory_authority.admission_scope():
+        return _reflect(root, query, **options)
+
+
+def _reflect(
     root: str,
     query: str,
     *,
@@ -330,12 +337,11 @@ def reflect(
                 }
             )
     now = datetime.now(timezone.utc).isoformat()
+    admitted = memory_authority.fact_read_checker(root, action_class=action_class)
     current_facts = {
         f.id: f
         for f in hierarchical.list_facts(root, as_of=now)
-        if f.status == "active"
-        and matches(f.scopes, context)
-        and memory_authority.permits(root, f, action_class=action_class)
+        if f.status == "active" and matches(f.scopes, context) and admitted(f)
     }
     consolidated = [
         {"id": o.id, "text": o.statement, "proof_count": o.proof_count, "sources": o.source_fact_ids}
@@ -587,6 +593,10 @@ def reflect(
     if decision is not None:
         out["budget_decision"] = decision
     return out
+
+
+reflect.__doc__ = _reflect.__doc__
+reflect.__wrapped__ = _reflect  # type: ignore[attr-defined]  # inspect.signature reports the real parameters
 
 
 def refresh_model(root: str, model_id: str) -> dict:

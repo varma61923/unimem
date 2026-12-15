@@ -189,3 +189,59 @@ class TestEveryRouteBoundsItsRequestBody:
         assert response.status_code == 413
         assert response.json()["error"] == "payload_too_large"
         assert response.headers.get("x-request-id")
+
+
+class TestCompiledHttpRoutes:
+    async def test_wrap_compiled_http_routes_wraps_cython_like_endpoints(self):
+        import inspect
+
+        import httpx
+        from starlette.applications import Starlette
+        from starlette.responses import JSONResponse
+        from starlette.routing import Route
+
+        from hub.server import _wrap_compiled_http_routes
+
+        class _CompiledCallable:
+            def __init__(self, fn):
+                self._fn = fn
+                self.__code__ = fn.__code__
+                self.__name__ = fn.__name__
+
+            async def __call__(self, request):
+                return await self._fn(request)
+
+        CyFunc = type(
+            "cython_function_or_method",
+            (),
+            {"__init__": _CompiledCallable.__init__, "__call__": _CompiledCallable.__call__},
+        )
+
+        async def _ping(request):
+            return JSONResponse({"ok": True, "path": request.url.path})
+
+        compiled = CyFunc(_ping)
+        assert not inspect.isfunction(compiled)
+
+        class _RawAsgiClass:
+            async def __call__(self, scope, receive, send):
+                await JSONResponse({"asgi_cls": True})(scope, receive, send)
+
+        app = Starlette(
+            routes=[
+                Route("/compiled", compiled, methods=["GET"]),
+                Route("/asgi", _RawAsgiClass()),
+            ]
+        )
+        assert app.routes[0].app is compiled
+        _wrap_compiled_http_routes(app)
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.get("/compiled")
+            asgi_res = await client.get("/asgi")
+
+        assert res.status_code == 200
+        assert res.json() == {"ok": True, "path": "/compiled"}
+        assert app.routes[0].endpoint is compiled
+        assert asgi_res.status_code == 200
+        assert asgi_res.json() == {"asgi_cls": True}

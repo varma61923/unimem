@@ -252,3 +252,28 @@ def test_known_at_falls_back_for_rows_written_before_retracted_at(tmp_path):
     jan = datetime(2026, 1, 15, tzinfo=timezone.utc)
     mar = datetime(2026, 3, 1, tzinfo=timezone.utc)
     assert hierarchical._known_at(fact, jan) and not hierarchical._known_at(fact, mar)
+
+
+def test_an_unavailable_embedding_model_does_not_fail_a_write_under_the_llm_judge(tmp_path, monkeypatch):
+    from unimem import fact_embeddings
+    from unimem.embeddings import EmbeddingError
+
+    monkeypatch.setenv("UNIMEM_FACT_CONFLICT_JUDGE", "llm")
+    monkeypatch.setenv("UNIMEM_FACT_CONFLICTS", "supersede")
+    root = str(tmp_path)
+    old, _ = hierarchical.add_fact(root, "Bob has 2 cats at home")
+
+    def unavailable(*args, **kwargs):
+        raise EmbeddingError("FastEmbed model is not available in the local cache")
+
+    monkeypatch.setattr(fact_embeddings, "similar", unavailable)
+    seen = []
+
+    def judge(newer, candidates, complete=None):
+        seen.append([c.id for c in candidates])
+        return {c.id for c in candidates}
+
+    monkeypatch.setattr(fact_conflicts, "judge", judge)
+    new, action = hierarchical.add_fact(root, "Bob has 3 cats at home")
+    assert action == "ADD" and seen == [[old.id]]  # the lexical candidate still reaches the judge
+    assert hierarchical.load_facts(root)[old.id].superseded_by == new.id

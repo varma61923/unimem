@@ -184,12 +184,16 @@ def test_private_only_delta_cannot_change_another_tenants_scores_or_context(corp
 def test_canonical_reinforcement_scope_expansion_updates_a_warm_filtered_corpus(corpus: Corpus, scorer: str) -> None:
     before = rows(corpus.root, scorer, scope="gamma")
     assert corpus.target.id not in {fact["id"] for fact, _score in before}
-    reinforced, _ = hierarchical.add_fact(
+    created, action = hierarchical.add_fact(
         corpus.root, corpus.target.statement, scopes=["alpha", "gamma"], source_trace_id="instrument-3"
     )
-    assert set(reinforced.scopes) == {"alpha", "gamma"}
+    assert action == "ADD"
+    assert created.id != corpus.target.id
+    assert set(created.scopes) == {"alpha", "gamma"}
+    assert set(hierarchical.load_facts(corpus.root)[corpus.target.id].scopes) == {"alpha"}
     warm = rows(corpus.root, scorer, scope="gamma")
-    assert corpus.target.id in {fact["id"] for fact, _score in warm}
+    assert created.id in {fact["id"] for fact, _score in warm}
+    assert corpus.target.id not in {fact["id"] for fact, _score in warm}
     assert corpus.private.id not in {fact["id"] for fact, _score in warm}
     fact_index.clear_cache()
     assert rows(corpus.root, scorer, scope="gamma") == warm

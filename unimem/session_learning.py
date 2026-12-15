@@ -102,6 +102,15 @@ def _case_payload(batch: list[dict]) -> dict:
     return {"messages": batch, "outcomes": signals}
 
 
+_BOUNDS = ("applies_when", "do_not_apply_when")
+
+
+def _part_text(part: dict) -> str:
+    """Every model-written field that a lesson record carries."""
+    trigger = part.get("trigger", {})
+    return "\n".join([part["text"], *trigger, *trigger.values(), *(part.get(k, "") for k in _BOUNDS)])
+
+
 def _proposal_parts(proposal: dict) -> list[dict]:
     parts = proposal.get("parts") if proposal.get("operation") == "split" else [proposal]
     if not isinstance(parts, list) or (proposal.get("operation") == "split" and not 2 <= len(parts) <= 4):
@@ -116,8 +125,15 @@ def _proposal_parts(proposal: dict) -> list[dict]:
         ):
             raise ValueError("lesson requires a supported kind and bounded text")
         trigger = part.get("trigger", {})
-        if not isinstance(trigger, dict) or any(not isinstance(v, str) or len(v) > 256 for v in trigger.values()):
+        if (
+            not isinstance(trigger, dict)
+            or len(trigger) > 8
+            or any(not isinstance(k, str) or len(k) > 64 for k in trigger)
+            or any(not isinstance(v, str) or len(v) > 256 for v in trigger.values())
+        ):
             raise ValueError("lesson trigger must contain bounded strings")
+        if any(not isinstance(part.get(k, ""), str) or len(part.get(k, "")) > 1000 for k in _BOUNDS):
+            raise ValueError("lesson applicability bounds must be text of at most 1000 characters")
         if part["kind"] == "pitfall" and not trigger.get("error"):
             raise ValueError("pitfall requires an error signature")
         if part["kind"] == "tool-usage-rule" and not trigger.get("tool"):
@@ -361,7 +377,7 @@ def learn(
             parts = _proposal_parts(proposal)
             if operation != "create" and proposal.get("target_id") not in {record.id for record in prior}:
                 raise ValueError("lifecycle target must be among offered prior lessons")
-            if any(memory_guard.scan_injection(part["text"]) for part in parts):
+            if any(memory_guard.scan_injection(_part_text(part)) for part in parts):
                 operation = "none"
             else:
                 with purpose("write-lesson"):

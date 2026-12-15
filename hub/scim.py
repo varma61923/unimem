@@ -364,6 +364,18 @@ def _member_values(raw) -> set[str]:
     return out
 
 
+async def _flush_group_or_409(session: AsyncSession, org_id: str, display_name: str) -> None:
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        raise ScimError(
+            f"{org_id} already has a group named {display_name!r}",
+            status=409,
+            scim_type="uniqueness",
+        ) from None
+
+
 async def create_group(session: AsyncSession, org_id: str, body: dict, *, actor: str) -> ScimGroup:
     display_name = _scim_text(body.get("displayName"), "displayName", _MAX_DISPLAY_NAME_CHARS)
     if not display_name:
@@ -377,15 +389,7 @@ async def create_group(session: AsyncSession, org_id: str, body: dict, *, actor:
         external_id=_scim_text(body.get("externalId"), "externalId", _MAX_EXTERNAL_ID_CHARS),
     )
     session.add(group)
-    try:
-        await session.flush()
-    except IntegrityError:
-        await session.rollback()
-        raise ScimError(
-            f"{org_id} already has a group named {display_name!r}",
-            status=409,
-            scim_type="uniqueness",
-        ) from None
+    await _flush_group_or_409(session, org_id, display_name)
     member_ids = _member_values(body.get("members"))
     if member_ids:
         await _add_members(session, org_id, group.id, member_ids)
@@ -450,6 +454,7 @@ async def replace_group(
     if "members" in body:
         await _set_members(session, org_id, group_id, _member_values(body.get("members")))
     group.updated_at = datetime.now(timezone.utc)
+    await _flush_group_or_409(session, org_id, group.display_name)
     await audit.record(
         session,
         actor=actor,
@@ -508,6 +513,7 @@ async def patch_group(session: AsyncSession, org_id: str, group_id: str, body: d
                         changed = True
     if changed:
         group.updated_at = datetime.now(timezone.utc)
+        await _flush_group_or_409(session, org_id, group.display_name)
         await audit.record(
             session,
             actor=actor,

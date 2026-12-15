@@ -9,7 +9,6 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-import httpx
 import pytest
 from sqlalchemy import select, update
 from starlette.applications import Starlette
@@ -39,9 +38,9 @@ async def identity(session_factory, granted=None):
 
 
 def client_for(session_factory, config):
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app_for(session_factory, config)), base_url="http://test"
-    )
+    from hub.tests.test_console import _client
+
+    return _client(app_for(session_factory, config), secret="console-learning-test-secret")
 
 
 async def sign_in(client, key):
@@ -537,7 +536,9 @@ async def test_learning_console_displays_actual_worker_availability_without_glob
         "failures": 654321,
         "last_error": "private backend diagnostic from another tenant",
     }
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    from hub.tests.test_console import _client
+
+    async with _client(app, secret="console-learning-test-secret") as client:
         await sign_in(client, key)
         response = await client.get("/app/learning")
     assert response.status_code == 200

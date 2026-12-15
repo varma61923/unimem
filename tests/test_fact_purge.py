@@ -1,3 +1,5 @@
+import contextlib
+
 from unimem import fact_store, hierarchical
 from unimem.privacy_erasure import purge_fact
 
@@ -37,7 +39,7 @@ def test_hard_erasure_removes_dense_candidates_and_control_revisions(tmp_path):
 
     asyncio.run(seed())
     purge_fact(root, fact.id, reason="erase all materializations")
-    with sqlite3.connect(index_path(root)) as db:
+    with contextlib.closing(sqlite3.connect(index_path(root))) as db, db:
         assert db.execute("SELECT count(*) FROM unimem_vectors").fetchone()[0] == 0
     assert not list((tmp_path / "memory" / "controls" / "mental-model").glob("*.md"))
 

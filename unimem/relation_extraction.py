@@ -422,9 +422,10 @@ def _pick(candidates, key):
 
 def _anchored(sentence: str, mentions, onto) -> list[Triple]:
     """Triples linking the nearest typed entities on both sides of a relation trigger."""
+    from unimem import memory_guard
     from unimem.ontology import FALLBACK_TYPE
 
-    if len(mentions) < 2:
+    if len(mentions) < 2 or memory_guard.scan_injection(sentence):
         return []
     clauses = [(m.start(), m.end()) for m in _CLAUSE.finditer(sentence)]
     matches = []
@@ -494,13 +495,13 @@ def _anchored(sentence: str, mentions, onto) -> list[Triple]:
 def extract_patterns(text: str, onto, *, exemplars=None) -> list[Triple]:
     """Offline extraction: a declared relation's phrasing between two entity names.
     `exemplars` (`ontology_classify.Exemplars`) type names the way the store already has."""
-    from unimem import entities
+    from unimem import entities, memory_guard
 
     phrases = _phrases(onto)
     found: dict[tuple, Triple] = {}
     for s, e in sentences(text):
         sentence = text[s:e]
-        if len(sentence) > 2000:
+        if len(sentence) > 2000 or memory_guard.scan_injection(sentence):
             continue
         mentions = entities.extract(sentence, onto=onto, use_spacy=False, exemplars=exemplars)
         for relation, pattern, swapped in phrases:
@@ -640,10 +641,13 @@ def _chunks(text: str) -> list[str]:
 def extract_llm(text: str, onto, complete) -> list[Triple]:
     """Model extraction, validated item by item; an unparseable reply yields nothing."""
     from unimem import llm as llm_mod
+    from unimem import memory_guard
     from unimem.llm_runtime import purpose
 
     found: dict[tuple, Triple] = {}
     for chunk in _chunks(text):
+        if memory_guard.scan_injection(chunk):
+            continue
         with purpose("extract"):
             output, _usage = complete(_prompt(onto) + chunk)
         try:
@@ -654,7 +658,9 @@ def extract_llm(text: str, onto, complete) -> list[Triple]:
             continue
         for item in items[:MAX_TRIPLES]:
             triple = validate_llm_item(item, chunk, onto)
-            if triple is not None:
+            if triple is not None and not any(
+                memory_guard.scan_injection(val) for val in (triple.evidence_span, triple.subject, triple.object)
+            ):
                 found.setdefault((triple.subject.casefold(), triple.relation, triple.object.casefold()), triple)
     return list(found.values())[:MAX_TRIPLES]
 
@@ -732,7 +738,7 @@ class _WriteReport(TypedDict):
 def write_triples(root: str, triples: list[Triple], *, source: str, run_id: str = "") -> _WriteReport:
     """Record triples as graph edges via `graph.add_edge` (ontology checks, aliases,
     exclusive closure), each with provenance naming `source`. Names and evidence are
-    redacted; evidence that reads like a prompt injection is refused."""
+    redacted; a triple whose names or full evidence read like a prompt injection is refused."""
     from unimem import graph, memory_guard, ontology
     from unimem.ingest import contextualize_for_llm
 
@@ -747,8 +753,11 @@ def write_triples(root: str, triples: list[Triple], *, source: str, run_id: str 
             if not subject or not obj or t.relation not in onto.relations:
                 report["errors"].append(f"skipped an unusable triple: {t.subject!r} {t.relation} {t.object!r}")
                 continue
-            if memory_guard.scan_injection(evidence):
-                report["errors"].append(f"skipped evidence that reads like a prompt injection: {evidence[:80]!r}")
+            if any(
+                memory_guard.scan_injection(text)
+                for text in (t.evidence_span, t.subject, t.object, evidence, subject, obj)
+            ):
+                report["errors"].append(f"skipped a triple that reads like a prompt injection: {evidence[:80]!r}")
                 continue
             rel = onto.relations[t.relation]
             stype = t.subject_type or (rel.domain[0] if rel.domain else ontology.FALLBACK_TYPE)

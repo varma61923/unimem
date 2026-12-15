@@ -55,6 +55,7 @@ def serialized(root: Path) -> tuple[tuple[str, ...], str]:
     return rows, hashlib.sha256("".join(row + "\n" for row in rows).encode("utf-8")).hexdigest()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="atomic file replacement behavior differs on Windows")
 @pytest.mark.parametrize("scorer", SCORERS)
 @pytest.mark.parametrize("atomic", [False, True])
 def test_external_write_after_replace_cannot_be_labeled_as_our_commit(tmp_path, monkeypatch, scorer, atomic):

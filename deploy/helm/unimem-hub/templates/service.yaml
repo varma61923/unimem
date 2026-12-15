@@ -7,5 +7,6 @@ spec:
   type: {{ .Values.service.type }}
   selector:
     app: {{ include "hub.name" . }}
+    component: server
   ports:
     - { name: http, port: {{ .Values.service.port }}, targetPort: http }

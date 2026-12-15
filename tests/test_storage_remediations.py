@@ -60,7 +60,8 @@ class TestAtomicFileWrites:
         target_file = tmp_path / "lesson_fail.md"
         target_file.write_text("---\nname: original\n---\nOriginal content\n", encoding="utf-8")
 
-        with patch("yaml.safe_dump", side_effect=ValueError("Serialization error")):
+        # frontmatter.write serializes with yaml.dump(Dumper=_NoAliasDumper).
+        with patch("yaml.dump", side_effect=ValueError("Serialization error")):
             with pytest.raises(ValueError, match="Serialization error"):
                 frontmatter.write(str(target_file), {"name": "fail"}, "body")
 

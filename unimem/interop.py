@@ -33,16 +33,9 @@ def _utcnow_iso() -> str:
 
 
 def _as_text(value: object) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value.strip()[:_MAX_TEXT]
-    if isinstance(value, (int, float, bool)):
-        return str(value)
-    try:
-        return json.dumps(value, ensure_ascii=False, default=str)[:_MAX_TEXT]
-    except (TypeError, ValueError):
-        return str(value)[:_MAX_TEXT]
+    from unimem import adapters
+
+    return adapters._safe_json_text(value, max_text=_MAX_TEXT, indent=None)
 
 
 def _slugify(title: object) -> str:
@@ -132,7 +125,7 @@ def detect_file_format(path: str) -> str:
     try:
         with open(path, "r", encoding="utf-8-sig") as fh:
             head = fh.read(65536).strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return "jsonl"
     if not head.startswith("{"):
         return "jsonl"
@@ -261,7 +254,8 @@ def collect_store(
     def permitted(row):
         data = row["data"]
         kind = row["kind"]
-        metadata = data.get("frontmatter", data)
+        metadata = data.get("metadata") if kind == KIND_BLOCK else data.get("frontmatter", data)
+        metadata = metadata if isinstance(metadata, dict) else {}
         memory_class = (
             "lesson" if kind == KIND_LESSON else data.get("memory_type", "general") if kind == KIND_FACT else kind
         )
@@ -276,7 +270,14 @@ def collect_store(
 def _unsafe(fields: dict[str, Any]) -> bool:
     from unimem import memory_guard
 
-    return memory_guard.scan_fields({k: v for k, v in fields.items() if isinstance(v, str)}).should_block
+    return memory_guard.scan_fields(fields).should_block
+
+
+def _redacted(text: str) -> str:
+    from unimem import memory_guard
+
+    clean, _ = memory_guard.sanitize_metadata({"text": text}, pii=memory_guard.privacy_redaction_enabled())
+    return clean["text"]
 
 
 def _apply_lesson(root: str, data: dict[str, Any]) -> bool:
@@ -297,7 +298,7 @@ def _apply_lesson(root: str, data: dict[str, Any]) -> bool:
     fm["name"] = slug
     if fm.get("status") != "archived":
         fm["status"] = "review"
-    if _unsafe({"body": body, **{k: fm.get(k) for k in ("description", "applies_when", "do_not_apply_when")}}):
+    if _unsafe({"body": body, "frontmatter": fm}):
         return False
     ldir = paths.lessons_dir(root)
     os.makedirs(ldir, exist_ok=True)
@@ -309,10 +310,13 @@ def _apply_fact(root: str, data: dict[str, Any]) -> bool:
     from unimem import hierarchical
 
     statement = _as_text(data.get("statement"))
-    if not statement or _unsafe({"statement": statement}):
+    if not statement or _unsafe({**{k: v for k, v in data.items() if k != "origin"}, "statement": statement}):
         return False
+    statement = _redacted(statement)
     if data.get("id") and data.get("revision"):
-        row = {k: v for k, v in data.items() if k in hierarchical._FACT_FIELDS}
+        # An exported record keeps its identity and history, but never replaces
+        # a local fact, and its signed origin belongs to the exporting store.
+        row = {k: v for k, v in data.items() if k in hierarchical._FACT_FIELDS and k != "origin"}
         row["statement"] = statement
         try:
             fact = hierarchical._coerce_fact(row)
@@ -320,6 +324,10 @@ def _apply_fact(root: str, data: dict[str, Any]) -> bool:
         except (TypeError, ValueError):
             return False
         with hierarchical.mutate_facts(root) as facts:
+            if fact.id in facts:
+                return False
+            fact.scopes = hierarchical._write_scopes(root, fact.scopes)
+            fact.revision = hierarchical._compute_revision(fact.to_dict())
             facts[fact.id] = fact
         return True
     scopes = data.get("scopes")
@@ -350,7 +358,7 @@ def _apply_graph_node(root: str, data: dict[str, Any]) -> bool:
     from unimem import graph as graph_mod
 
     node_id = str(data.get("id") or "").strip().lower()
-    if not node_id:
+    if not node_id or _unsafe(data):
         return False
     with graph_mod.batch(root) as txn:
         existing = txn.nodes.get(node_id)
@@ -385,7 +393,7 @@ def _apply_graph_edge(root: str, data: dict[str, Any]) -> bool:
 
     source = str(data.get("source") or "").strip()
     target = str(data.get("target") or "").strip()
-    if not source or not target:
+    if not source or not target or _unsafe(data):
         return False
     try:
         edge = graph_mod.add_edge(
@@ -410,7 +418,7 @@ def _apply_block(root: str, data: dict[str, Any], actor: str) -> bool:
     name = str(data.get("name") or data.get("label") or "").strip()
     content = data.get("content", data.get("value", ""))
     content = content if isinstance(content, str) else _as_text(content)
-    if not name or _unsafe({"content": content}):
+    if not name or _unsafe({"name": name, "content": content, "metadata": data.get("metadata")}):
         return False
     try:
         max_chars = int(data.get("max_chars") or data.get("limit") or memory_blocks.DEFAULT_MAX_CHARS)
@@ -439,10 +447,10 @@ def _apply_trace(root: str, data: dict[str, Any], agent_type: str) -> bool:
     title = _as_text(data.get("title"))
     context = _as_text(data.get("context", data.get("context_text")))
     solution = _as_text(data.get("solution", data.get("solution_text")))
-    if not title or not context or not solution:
-        return False
     tags = data.get("tags")
     tags = [str(t) for t in tags if str(t).strip()] if isinstance(tags, list) else []
+    if not title or not context or not solution or _unsafe({**data, "tags": tags}):
+        return False
     try:
         trace_io.write_new(
             root,
@@ -668,7 +676,7 @@ def import_cognee_dump(doc: Any) -> list[dict[str, Any]]:
     """Convert a Cognee export (nodes, edges, chunks, data_points) to graph and fact records."""
     out: list[dict[str, Any]] = []
     if isinstance(doc, dict):
-        for node in doc.get("nodes", []):
+        for node in _coerce_items(doc, "nodes"):
             if not isinstance(node, dict):
                 continue
             raw_id = str(node.get("id", node.get("uuid", ""))).strip()
@@ -703,7 +711,7 @@ def import_cognee_dump(doc: Any) -> list[dict[str, Any]]:
                         },
                     )
                 )
-        for edge in doc.get("edges", []):
+        for edge in _coerce_items(doc, "edges"):
             if not isinstance(edge, dict):
                 continue
             src = str(edge.get("source", edge.get("source_node_id", ""))).strip()
@@ -764,7 +772,7 @@ def import_supermemory_dump(doc: Any) -> list[dict[str, Any]]:
     """Convert a Supermemory export (documents, chunks, memories) to block and fact records."""
     out: list[dict[str, Any]] = []
     if isinstance(doc, dict):
-        for document in doc.get("documents", []):
+        for document in _coerce_items(doc, "documents"):
             if not isinstance(document, dict):
                 continue
             title = _as_text(document.get("title", ""))
@@ -795,7 +803,7 @@ def import_supermemory_dump(doc: Any) -> list[dict[str, Any]]:
                         },
                     )
                 )
-        for chunk in doc.get("chunks", []):
+        for chunk in _coerce_items(doc, "chunks"):
             if not isinstance(chunk, dict):
                 continue
             text = _as_text(chunk.get("content", chunk.get("embeddedContent", "")))
@@ -813,7 +821,7 @@ def import_supermemory_dump(doc: Any) -> list[dict[str, Any]]:
                         },
                     )
                 )
-        for mem in doc.get("memories", []):
+        for mem in _coerce_items(doc, "memories"):
             if not isinstance(mem, dict):
                 continue
             text = _as_text(mem.get("content", mem.get("memory", mem.get("text", mem.get("statement", "")))))
@@ -901,7 +909,7 @@ def import_hindsight_dump(doc: Any) -> list[dict[str, Any]]:
                         },
                     )
                 )
-        for obs in doc.get("observations", []):
+        for obs in _coerce_items(doc, "observations"):
             if not isinstance(obs, dict):
                 continue
             text = _as_text(obs.get("text", obs.get("content", "")))
@@ -917,7 +925,7 @@ def import_hindsight_dump(doc: Any) -> list[dict[str, Any]]:
                         },
                     )
                 )
-        for directive in doc.get("directives", []):
+        for directive in _coerce_items(doc, "directives"):
             if not isinstance(directive, dict):
                 continue
             text = _as_text(directive.get("text", directive.get("directive", "")))
@@ -958,7 +966,7 @@ def import_everos_dump(doc: Any) -> list[dict[str, Any]]:
     """Convert an EverOS export (atomic_facts, agent_skills, agent_cases, memcells) to records."""
     out: list[dict[str, Any]] = []
     if isinstance(doc, dict):
-        for fact in doc.get("atomic_facts", []):
+        for fact in _coerce_items(doc, "atomic_facts"):
             if not isinstance(fact, dict):
                 continue
             text = _as_text(fact.get("fact", fact.get("statement", fact.get("text", ""))))

@@ -301,3 +301,13 @@ def test_authenticated_scope_label_lists_and_egress_canaries(tmp_path, monkeypat
     fact, _ = seed(other, response_suffix=" " + token)
     with pytest.raises(PermissionError, match="egress"):
         rl_io.prepare(other, [fact.id], format="advantage")
+
+
+def test_nextwave_rl_converts_typeerror_on_bad_fields_to_valueerror(tmp_path):
+    import argparse
+
+    from unimem.commands import nextwave
+
+    args = argparse.Namespace(request=json.dumps({"unknown_field": 1}), format="dpo", dest=str(tmp_path))
+    with pytest.raises(ValueError, match="do not match"):
+        nextwave.run_rl(args)

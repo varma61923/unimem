@@ -102,6 +102,7 @@ def add_rest_routes(
     signup_enabled: bool = False,
     oblivious_replica_resolver=None,
     oblivious_clearance_resolver=None,
+    jwks_cache=None,
 ) -> None:
     """Register the `/api/v1/*` routes. Call only when the REST API is enabled."""
 
@@ -110,21 +111,10 @@ def add_rest_routes(
     delegation.install(app, config)
     auth_limiter = make_named_limiter(config, config.auth_attempts_per_minute, config.auth_attempts_burst, "rest_auth")
     identity_provider = config.identity_provider()
-    jwks_cache = None
-    if identity_provider is not None and identity_provider.jwks_uri:
-        from hub.sso import JWKSCache
+    if jwks_cache is None and identity_provider is not None and identity_provider.jwks_uri:
+        from hub.sso import build_jwks_cache
 
-        def fetch_jwks(uri: str) -> dict:
-            import httpx
-
-            response = httpx.get(uri, timeout=5.0, follow_redirects=False)
-            response.raise_for_status()
-            document = response.json()
-            if not isinstance(document, dict):
-                raise ValueError("OIDC JWKS response must be a JSON object")
-            return document
-
-        jwks_cache = JWKSCache(fetch_jwks)
+        jwks_cache = build_jwks_cache(identity_provider)
     signup_limiter = make_named_limiter(config, 1, 2, "signup")
     # Per-org ceiling on authenticated calls, the REST twin of the MCP
     # middleware's read limiter: the auth limiter above is refunded for a
@@ -139,8 +129,6 @@ def add_rest_routes(
             denied = await delegation.admit_request(request, authenticated, config, session_factory)
             return (None, denied) if denied is not None else (authenticated, None)
 
-        if request.method == "DELETE":
-            return await delegated()
         allowed, retry_after = await org_limiter.check(authenticated.org_id)
         if allowed:
             return await delegated()
@@ -152,6 +140,27 @@ def add_rest_routes(
 
     async def _authenticate(request: Request):
         client_key = rate_limit_key(request, trusted_proxy_hops)
+        raw_key = request.headers.get("X-API-Key", "")
+        authorization = request.headers.get("authorization", "")
+        if not raw_key and authorization.lower().startswith("bearer "):
+            candidate = authorization[len("bearer ") :].strip()
+            if candidate.startswith(auth._KEY_PREFIX):
+                raw_key = candidate
+
+        # Fast path for in-memory verified keys: avoid two DB writes (check + refund) on every request.
+        cached = auth.cached_key(raw_key) if raw_key else None
+        if cached is not None:
+            peek = getattr(auth_limiter, "peek_blocked", None)
+            if peek is not None:
+                blocked, retry_after = peek(client_key)
+                if blocked:
+                    return None, JSONResponse(
+                        {"error": "rate_limited", "detail": "too many requests"},
+                        status_code=429,
+                        headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
+                    )
+            return await _admit(request, cached)
+
         allowed, retry_after = await auth_limiter.check(client_key)
         if not allowed:
             return None, JSONResponse(
@@ -159,12 +168,6 @@ def add_rest_routes(
                 status_code=429,
                 headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
             )
-        raw_key = request.headers.get("X-API-Key", "")
-        authorization = request.headers.get("authorization", "")
-        if not raw_key and authorization.lower().startswith("bearer "):
-            candidate = authorization[len("bearer ") :].strip()
-            if candidate.startswith(auth._KEY_PREFIX):
-                raw_key = candidate
         if not raw_key and authorization.lower().startswith("bearer "):
             bearer = authorization[len("bearer ") :].strip()
             from hub.sso import looks_like_jwt
@@ -197,7 +200,7 @@ def add_rest_routes(
             authenticated = await auth.verify_api_key(session, raw_key)
         if authenticated is None:
             return None, _json_error(401, "unauthorized", "that key was not accepted")
-        # The limiter bounds failed guesses; a valid key must not spend the budget.
+        # Cold-cache verification succeeded; refund the attempt token.
         auth_limiter.refund(client_key)
         return await _admit(request, authenticated)
 
@@ -364,6 +367,20 @@ def add_rest_routes(
                     scope=scope,
                     as_of=as_of,
                 )
+                if config.audit_read_access:
+                    actor = (
+                        authenticated.key_prefix
+                        if authenticated.key_prefix.startswith("user:")
+                        else audit.actor_for_api_key(authenticated.key_prefix)
+                    )
+                    await audit.record(
+                        session,
+                        actor=actor,
+                        action="search_traces",
+                        org_id=authenticated.org_id,
+                        target_type="trace",
+                        summary=f"results={len(found.get('traces', []))}",
+                    )
         except ValueError as exc:
             return _json_error(400, "bad_request", str(exc))
         results = []

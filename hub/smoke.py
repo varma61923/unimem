@@ -161,6 +161,7 @@ CORE_TOOLS = [
     "search_trace_content",
     "tag_trace_subjects",
     "find_traces_by_subject",
+    "export_subject_data",
     "purge_traces_by_subject",
 ]
 COMMONS_TOOLS = [

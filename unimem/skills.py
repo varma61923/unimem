@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 NAME_MAX_LEN = 64
+DESCRIPTION_MAX_LEN = 1024
 
 SOURCE_PROJECT = "project"
 SOURCE_USER = "user"
@@ -31,7 +32,7 @@ class Skill:
 
     def index_line(self) -> str:
         """The one-line ``name: description`` form injected into context."""
-        return f"- **{self.name}**: {self.description}"
+        return f"- **{self.name}**: {self.description[:DESCRIPTION_MAX_LEN]}"
 
 
 def validate_skill_frontmatter(fm: object, path: str = "<skill>") -> list[str]:
@@ -47,6 +48,8 @@ def validate_skill_frontmatter(fm: object, path: str = "<skill>") -> list[str]:
     desc = fm.get("description")
     if not isinstance(desc, str) or not desc.strip():
         errors.append(f"{path}: missing required field 'description'")
+    elif len(desc.strip()) > DESCRIPTION_MAX_LEN:
+        errors.append(f"{path}: 'description' must be at most {DESCRIPTION_MAX_LEN} chars")
     if "when_to_use" in fm and fm["when_to_use"] is not None:
         if not isinstance(fm["when_to_use"], str):
             errors.append(f"{path}: 'when_to_use' must be a string, got {type(fm['when_to_use']).__name__}")
@@ -81,9 +84,12 @@ def _candidate_files(skills_dir: str) -> list[str]:
     except OSError:
         pass
     kept = []
+    real_dir = os.path.realpath(skills_dir)
     for path in out:
         parts = os.path.relpath(path, skills_dir).split(os.sep)
         if any(p.startswith(".") for p in parts):
+            continue
+        if os.path.commonpath([real_dir, os.path.realpath(path)]) != real_dir:
             continue
         kept.append(path)
     return sorted(set(kept))
@@ -183,7 +189,11 @@ def discover(
             for s in project
             if skill_io.visible_published(root, s.path, context=context)
         ]
-        user = [s for s in user if skill_io.visible_published(root, s.path, context=context)]
+        user = [
+            replace(s, governed_root=root, governed_context=tuple(context))
+            for s in user
+            if skill_io.visible_published(root, s.path, context=context)
+        ]
 
     ordered: list[Skill] = []
     seen: set[str] = set()
@@ -230,8 +240,11 @@ def format_for_context(skills: list[Skill], *, limit: int = 20) -> str:
         "load the full SKILL.md on demand when the task matches.",
         "",
     ]
-    for skill in skills[:limit]:
+    from unimem import memory_guard
+
+    shown = [s for s in skills if not memory_guard.scan_injection(s.name + "\n" + s.description)]
+    for skill in shown[:limit]:
         lines.append(skill.index_line())
-    if len(skills) > limit:
-        lines.append(f"- ... and {len(skills) - limit} more")
+    if len(shown) > limit:
+        lines.append(f"- ... and {len(shown) - limit} more")
     return "\n".join(lines) + "\n"

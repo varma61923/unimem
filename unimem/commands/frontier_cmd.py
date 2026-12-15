@@ -63,6 +63,9 @@ def certified_verify(root: str, *, certificate: dict) -> bool:
 
 
 def run(args: argparse.Namespace) -> int:
+    from unimem import entitlements
+
+    entitlements.require("frontier-workflows")
     with open(args.input, "rb") as stream:
         raw = stream.read(fp.MAX_BYTES + 1)
     if len(raw) > fp.MAX_BYTES:

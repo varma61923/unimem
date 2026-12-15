@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import collections
 import concurrent.futures
 import ipaddress
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -148,6 +150,42 @@ class _Bucket:
     last_refill: float
 
 
+class _BlockTracker:
+    """Bounded thread-safe negative cache of recently rate-limited client keys."""
+
+    _MAX_KEYS = 10_000
+
+    def __init__(self) -> None:
+        self._until: collections.OrderedDict[str, float] = collections.OrderedDict()
+        self._lock = threading.Lock()
+
+    def record(self, key: str, retry_after: float) -> None:
+        if retry_after <= 0:
+            return
+        deadline = time.monotonic() + retry_after
+        with self._lock:
+            self._until[key] = deadline
+            self._until.move_to_end(key)
+            while len(self._until) > self._MAX_KEYS:
+                self._until.popitem(last=False)
+
+    def clear(self, key: str) -> None:
+        with self._lock:
+            self._until.pop(key, None)
+
+    def peek(self, key: str) -> tuple[bool, float]:
+        now = time.monotonic()
+        with self._lock:
+            deadline = self._until.get(key)
+            if deadline is None:
+                return False, 0.0
+            remaining = deadline - now
+            if remaining <= 0:
+                del self._until[key]
+                return False, 0.0
+            return True, remaining
+
+
 class RateLimiter:
     _IDLE_TTL_SECONDS = 3600.0
     _SWEEP_INTERVAL_SECONDS = 300.0
@@ -163,6 +201,7 @@ class RateLimiter:
         self._buckets: collections.OrderedDict[str, _Bucket] = collections.OrderedDict()
         self._lock = threading.Lock()
         self._last_sweep = time.monotonic()
+        self._blocks = _BlockTracker()
 
     async def allow(self, key: str) -> bool:
         return (await self.check(key))[0]
@@ -187,8 +226,14 @@ class RateLimiter:
                 bucket.tokens -= 1.0
                 return True, 0.0
             if self._rate_per_sec <= 0:
-                return False, float(self._DENY_ALL_RETRY_AFTER_SECONDS)
-            return False, (1.0 - bucket.tokens) / self._rate_per_sec
+                retry = float(self._DENY_ALL_RETRY_AFTER_SECONDS)
+            else:
+                retry = (1.0 - bucket.tokens) / self._rate_per_sec
+            self._blocks.record(key, retry)
+            return False, retry
+
+    def peek_blocked(self, key: str) -> tuple[bool, float]:
+        return self._blocks.peek(key)
 
     def _evict_if_over_capacity(self, now: float) -> None:
         if len(self._buckets) < self._MAX_TRACKED_KEYS:
@@ -199,6 +244,7 @@ class RateLimiter:
 
     def refund(self, key: str) -> None:
         """Give back one token, never exceeding capacity."""
+        self._blocks.clear(key)
         with self._lock:
             bucket = self._buckets.get(key)
             if bucket is not None:
@@ -236,6 +282,11 @@ _RATE_LIMIT_DDL = """
         last_refill timestamptz NOT NULL,
         PRIMARY KEY (limiter_name, bucket_key)
     )
+"""
+
+_RATE_LIMIT_INDEX_DDL = """
+    CREATE INDEX IF NOT EXISTS ix_hub_rate_limit_buckets_limiter_refill
+        ON hub_rate_limit_buckets (limiter_name, last_refill)
 """
 
 _RATE_LIMIT_TAKE_SQL = """
@@ -276,7 +327,7 @@ _POOL_CALL_TIMEOUT_SECONDS = 10.0
 
 class _SharedPgPool:
     _POOL_MIN_SIZE = 1
-    _POOL_MAX_SIZE = 5
+    _POOL_MAX_SIZE = max(5, min(64, int(os.environ.get("HUB_RATE_LIMIT_POOL_MAX_SIZE", "20"))))
 
     def __init__(self, dsn: str):
         self.loop = asyncio.new_event_loop()
@@ -341,14 +392,53 @@ class _SharedPgPool:
                 self.loop.close()
 
     async def _setup(self, asyncpg, dsn: str):
-        pool = await asyncpg.create_pool(dsn, min_size=self._POOL_MIN_SIZE, max_size=self._POOL_MAX_SIZE)
+        pool = await asyncpg.create_pool(
+            dsn,
+            min_size=self._POOL_MIN_SIZE,
+            max_size=self._POOL_MAX_SIZE,
+            command_timeout=_POOL_CALL_TIMEOUT_SECONDS,
+            max_inactive_connection_lifetime=300.0,
+        )
         try:
             async with pool.acquire() as conn:
                 if not await conn.fetchval(_RATE_LIMIT_TABLE_EXISTS_SQL):
                     await conn.execute(_RATE_LIMIT_DDL)
+                    await conn.execute(_RATE_LIMIT_INDEX_DDL)
         except asyncpg.exceptions.DuplicateTableError:
             pass
         return pool
+
+    def close(self) -> None:
+        self._stop_event.set()
+        if self.loop.is_closed():
+            return
+
+        async def _shutdown_pool() -> None:
+            pool = self.pool
+            self.pool = None
+            if pool is not None:
+                try:
+                    await asyncio.wait_for(pool.close(), timeout=5.0)
+                except Exception:
+                    pool.terminate()
+
+        def _stop_loop() -> None:
+            try:
+                task = self.loop.create_task(_shutdown_pool())
+                task.add_done_callback(lambda _t: self.loop.stop())
+            except RuntimeError:
+                self.loop.stop()
+
+        try:
+            if self.loop.is_running():
+                self.loop.call_soon_threadsafe(_stop_loop)
+                if self._thread is not threading.current_thread():
+                    self._thread.join(timeout=5.0)
+            else:
+                self.loop.run_until_complete(_shutdown_pool())
+                self.loop.close()
+        except Exception:
+            pass
 
 
 _shared_pools: dict[str, _SharedPgPool] = {}
@@ -358,10 +448,22 @@ _shared_pools_lock = threading.Lock()
 def _get_shared_pool(dsn: str) -> _SharedPgPool:
     with _shared_pools_lock:
         pool = _shared_pools.get(dsn)
-        if pool is None:
+        if pool is None or pool.loop.is_closed():
             pool = _SharedPgPool(dsn)
             _shared_pools[dsn] = pool
         return pool
+
+
+def close_shared_pools() -> None:
+    """Close all process-wide postgres rate-limiter pools cleanly on shutdown."""
+    with _shared_pools_lock:
+        pools = list(_shared_pools.values())
+        _shared_pools.clear()
+    for shared_pool in pools:
+        shared_pool.close()
+
+
+atexit.register(close_shared_pools)
 
 
 class PostgresRateLimiter:
@@ -374,6 +476,7 @@ class PostgresRateLimiter:
         self._limiter_name = limiter_name
         self._last_sweep = time.monotonic()
         self._shared = _get_shared_pool(_to_asyncpg_dsn(database_url))
+        self._blocks = _BlockTracker()
 
     async def _await_on_pool_loop(self, coro):
         future = asyncio.run_coroutine_threadsafe(coro, self._shared.loop)
@@ -398,8 +501,14 @@ class PostgresRateLimiter:
         if allowed:
             return True, 0.0
         if self._rate_per_sec <= 0:
-            return False, float(RateLimiter._DENY_ALL_RETRY_AFTER_SECONDS)
-        return False, (1.0 - tokens) / self._rate_per_sec
+            retry = float(RateLimiter._DENY_ALL_RETRY_AFTER_SECONDS)
+        else:
+            retry = (1.0 - tokens) / self._rate_per_sec
+        self._blocks.record(key, retry)
+        return False, retry
+
+    def peek_blocked(self, key: str) -> tuple[bool, float]:
+        return self._blocks.peek(key)
 
     async def _refill_and_maybe_decrement(self, key: str) -> tuple[bool, float]:
         async with self._shared.connected_pool.acquire() as conn:
@@ -408,6 +517,7 @@ class PostgresRateLimiter:
         return bool(row["allowed"]), float(row["tokens"])
 
     def refund(self, key: str) -> None:
+        self._blocks.clear(key)
         future = asyncio.run_coroutine_threadsafe(self._refund_async(key), self._shared.loop)
         future.add_done_callback(self._log_refund_failure)
 
@@ -439,7 +549,9 @@ class PostgresRateLimiter:
     async def _sweep_idle_rows(self) -> None:
         await self._shared.connected_pool.execute(_RATE_LIMIT_SWEEP_SQL, self._limiter_name, self._IDLE_TTL_SECONDS)
 
-    def close(self) -> None: ...
+    def close(self) -> None:
+        # _shared is process-wide across limiters on the same DSN and is closed on shutdown.
+        return None
 
     def __repr__(self) -> str:
         return f"PostgresRateLimiter(limiter_name={self._limiter_name!r}, capacity={self._capacity!r})"

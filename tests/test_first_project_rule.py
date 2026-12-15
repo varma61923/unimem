@@ -23,6 +23,13 @@ def _result(capsys):
     return json.loads(output[output.rfind('{\n  "first_lesson"') :])
 
 
+def _session(kit, session_id):
+    """A SessionStart reply that did not time out: these tests assert what is injected, not latency."""
+    reply = kit.handle("SessionStart", {"session_id": session_id}, deadline_ms=1000)
+    assert not reply.get("timed_out"), reply
+    return reply
+
+
 def _up(root, *args):
     return cli.main(["up", "--dest", str(root), "--setup-only", "--agent", "codex", *args])
 
@@ -50,14 +57,14 @@ def test_fresh_project_rule_is_review_only_then_approved_and_injected_offline(tm
     assert staged_body.strip() == body.strip()
     agent = staged["agents"][0]["agent_id"]
     kit = HookKit(str(root), agent, scope={"repo": staged["repo"]}, embedder="none")
-    assert not kit.handle("SessionStart", {"session_id": "before-review"})["injected"]
+    assert not _session(kit, "before-review")["injected"]
     assert not Journal(str(root)).search("", kinds=("lesson",))
 
     # Merely changing status is not promotion, even under legacy admission policy.
     frontmatter.write(rule["path"], {**fm, "status": "active"}, staged_body)
     assert _up(root, "--project-rule", str(source)) == 0
     assert _result(capsys)["first_lesson"] is None
-    assert not kit.handle("SessionStart", {"session_id": "forged-active"})["injected"]
+    assert not _session(kit, "forged-active")["injected"]
     frontmatter.write(rule["path"], fm, staged_body)
 
     # Approval remains the existing, policy-enforced human review operation.
@@ -83,10 +90,7 @@ def test_fresh_project_rule_is_review_only_then_approved_and_injected_offline(tm
     assert ready["project_rule"]["status"] == "active"
     assert ready["first_value_status"] == "lesson ready"
     assert ready["first_lesson"] is not None
-    reply = HookKit(str(root), agent, scope={"repo": ready["repo"]}, embedder="none").handle(
-        "SessionStart",
-        {"session_id": "after-review"},
-    )
+    reply = _session(HookKit(str(root), agent, scope={"repo": ready["repo"]}, embedder="none"), "after-review")
     assert reply["injected"] == [ready["first_lesson"]["id"]]
     assert body.strip() in reply["context"]
     assert not reply["dense_available"]
@@ -128,7 +132,7 @@ def test_fresh_project_rule_is_review_only_then_approved_and_injected_offline(tm
         broker.wait(timeout=5)
     # Existing canonical hash/receipt checks still withhold edited approved text.
     frontmatter.write(rule["path"], approved_fm, approved_body + "\nChanged after approval.\n")
-    assert not kit.handle("SessionStart", {"session_id": "edited-after-review"})["injected"]
+    assert not _session(kit, "edited-after-review")["injected"]
     assert time.monotonic() - started < 120
 
 

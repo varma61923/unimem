@@ -41,7 +41,7 @@ def _record(root, tmp_path, key=b"0123456789abcdef-test-signing-key"):
 @pytest.fixture
 def started(tmp_path):
     root = str(tmp_path / "store")
-    proof.start(root, SUPPORT, label="Acme support", daily=300, value_per_occasion=12.0)
+    proof.start(root, SUPPORT, label="Acme support", daily=300, value_per_occasion=12.0, salt="proof-page-test")
     return root
 
 

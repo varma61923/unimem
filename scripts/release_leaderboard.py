@@ -5,8 +5,11 @@ import argparse
 import html
 import json
 import os
+import sys
 
-from benchmarks.signed_results import verify
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # run as a script from any directory
+
+from benchmarks.signed_results import verify  # noqa: E402
 
 
 def render(envelope: dict, public_key: str) -> str:

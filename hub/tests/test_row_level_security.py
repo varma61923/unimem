@@ -97,9 +97,17 @@ _UNSAFE_QUERY = text("SELECT title FROM traces WHERE title LIKE :pat ORDER BY ti
 
 @pytest_asyncio.fixture
 async def rls(session_factory):
-    """Historical migration policies; current default-deny policies are tested above."""
+    """Install tenant-isolation RLS across every tenant table in the schema."""
+    from hub.models import Base
+
+    extra_tables = sorted(
+        name
+        for name, table in Base.metadata.tables.items()
+        if "org_id" in table.c and name not in {*_SCOPED_TABLES, *_CONNECTOR_TABLES, "traces"}
+    )
+    all_tables = (*_SCOPED_TABLES, *_CONNECTOR_TABLES, *extra_tables, "trace_relations", "traces")
     async with session_scope(session_factory) as session:
-        for table in (*_SCOPED_TABLES, *_CONNECTOR_TABLES):
+        for table in (*_SCOPED_TABLES, *_CONNECTOR_TABLES, *extra_tables):
             await session.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
             await session.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
             await session.execute(
@@ -109,6 +117,15 @@ async def rls(session_factory):
                     f"WITH CHECK ({_UNSCOPED} OR {_OWN_ROWS})"
                 )
             )
+        await session.execute(text("ALTER TABLE trace_relations ENABLE ROW LEVEL SECURITY"))
+        await session.execute(text("ALTER TABLE trace_relations FORCE ROW LEVEL SECURITY"))
+        await session.execute(
+            text(
+                "CREATE POLICY org_isolation ON trace_relations AS PERMISSIVE FOR ALL "
+                f"USING ({_UNSCOPED} OR EXISTS (SELECT 1 FROM traces t WHERE t.id = trace_relations.trace_id "
+                "AND t.org_id::text = current_setting('app.org_id', true)))"
+            )
+        )
         await session.execute(text("ALTER TABLE traces ENABLE ROW LEVEL SECURITY"))
         await session.execute(text("ALTER TABLE traces FORCE ROW LEVEL SECURITY"))
         await session.execute(text(TRACES_OWN_POLICY))
@@ -117,7 +134,7 @@ async def rls(session_factory):
         yield
     finally:
         async with session_scope(session_factory) as session:
-            for table in (*_SCOPED_TABLES, *_CONNECTOR_TABLES, "traces"):
+            for table in all_tables:
                 await session.execute(text(f"DROP POLICY IF EXISTS org_isolation ON {table}"))
                 await session.execute(text(f"DROP POLICY IF EXISTS commons_read ON {table}"))
                 await session.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
@@ -567,3 +584,21 @@ class TestTheHubRefusesToStartWhenRlsCannotBite:
 
         status = await check_row_level_security(enforcing_factory, allow_bypass=False, require=True)
         assert status["enforced"] is True
+
+    async def test_tenant_table_without_rls_policies_is_reported_unprotected(
+        self, rls, enforcing_factory, bypassing_factory
+    ):
+        from hub.db import RowLevelSecurityError, check_row_level_security, rls_status
+
+        async with session_scope(bypassing_factory) as session:
+            await session.execute(text("CREATE TABLE rls_missing_policy_probe (org_id uuid)"))
+        try:
+            async with enforcing_factory() as session:
+                status = await rls_status(session)
+            assert "rls_missing_policy_probe" in status["unprotected_tables"]
+            assert status["enforced"] is False
+            with pytest.raises(RowLevelSecurityError, match="rls_missing_policy_probe"):
+                await check_row_level_security(enforcing_factory, allow_bypass=False, require=True)
+        finally:
+            async with session_scope(bypassing_factory) as session:
+                await session.execute(text("DROP TABLE IF EXISTS rls_missing_policy_probe"))

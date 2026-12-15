@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 
@@ -47,15 +48,22 @@ def _read_book(root: str) -> dict:
         return {"schema": "unimem.market-settlements.v1", "statements": [], "outcome_basis": {}}
 
 
-def _lesson_effects(root: str) -> dict:
-    from unimem import experiment
+def _lesson_effects(root: str) -> tuple[dict, str]:
+    """Per-lesson effects from this store's holdout, and why none may be paid on (or "")."""
+    from unimem import allocation, experiment, integrity
     from unimem.commands import experiment_cmd
 
-    rows, _rate, _corrupt = experiment_cmd._load(root)
-    rows, _salt, _other = experiment_cmd.scope_to_current_salt(root, rows)
-    obs = experiment_cmd._observations(rows)
+    rows, _rate, corrupt = experiment_cmd._load(root)
+    rows, salt, _other = experiment_cmd.scope_to_current_salt(root, rows)
+    if corrupt:
+        return {}, f"the holdout log has {corrupt} unreadable line(s); no lift is paid on it until that is explained"
+    schedules = [s for s in allocation.history(root) if s.salt == salt]
+    report = integrity.audit(rows, schedules=schedules or None) if rows else None
+    if report is not None and not report.readable:
+        return {}, f"the holdout is {report.verdict}: no effect is stated, so none is paid on"
+    obs = experiment_cmd._observations(rows, schedules or None)
     effects = experiment.analyze(obs, sequential=True) if obs else []
-    return {lesson_io.canonical_slug(e.lesson_slug): e for e in effects}
+    return {lesson_io.canonical_slug(e.lesson_slug): e for e in effects}, ""
 
 
 def _status(root: str, slug: str) -> str | None:
@@ -67,20 +75,38 @@ def _status(root: str, slug: str) -> str | None:
 
 def settle(root: str, period: str, *, value_per_occasion: float | None = None, commit: bool = False) -> dict:
     """The statement for `period` (YYYY-MM). With commit=True it is recorded and cannot be issued again."""
-    from unimem import marketplace
-
     if not _PERIOD.match(period):
         raise SettlementError("period must be YYYY-MM")
-    if value_per_occasion is not None and not value_per_occasion >= 0:
-        raise SettlementError("value_per_occasion must be non-negative")
-    book = _read_book(root)
+    if value_per_occasion is not None and not (math.isfinite(value_per_occasion) and value_per_occasion >= 0):
+        raise SettlementError("value_per_occasion must be a finite, non-negative number")
+    if not commit:
+        return _statement(root, _read_book(root), period, value_per_occasion)[0]
+    path = _book_path(root)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with _jsonl.locked(path):
+        book = _read_book(root)
+        statement, new_basis = _statement(root, book, period, value_per_occasion)
+        book["statements"].append(statement)
+        book["outcome_basis"] = new_basis
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(book, fh, indent=2, sort_keys=True)
+        os.replace(tmp, path)
+    return statement
+
+
+def _statement(root: str, book: dict, period: str, value_per_occasion: float | None) -> tuple[dict, dict]:
+    from unimem import marketplace
+
     if any(s["period"] == period for s in book["statements"]):
         raise SettlementError(f"{period} is already settled")
-    effects = _lesson_effects(root)
+    effects, unpayable = _lesson_effects(root)
     lines, refused = [], []
     new_basis = dict(book.get("outcome_basis", {}))
     for row in marketplace.installed(root):
         slug, licence, publisher = row["slug"], row["licence"], row["publisher"]
+        if period < row["installed_at"][:7]:
+            continue
         status = _status(root, slug)
         price = licence.get("price")
         if price and status not in (None, "rejected"):
@@ -110,6 +136,9 @@ def settle(root: str, period: str, *, value_per_occasion: float | None = None, c
             continue
         if value_per_occasion is None:
             refused.append({"slug": slug, "reason": "outcome share needs --value-per-occasion"})
+            continue
+        if unpayable:
+            refused.append({"slug": slug, "reason": unpayable})
             continue
         effect = effects.get(lesson_io.canonical_slug(slug))
         if status != "active" or effect is None or effect.verdict != "HELPS":
@@ -164,17 +193,4 @@ def settle(root: str, period: str, *, value_per_occasion: float | None = None, c
         "issued_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
     }
     statement["digest"] = hashlib.sha256(json.dumps(statement, sort_keys=True).encode("utf-8")).hexdigest()
-    if commit:
-        path = _book_path(root)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with _jsonl.locked(path):
-            current = _read_book(root)
-            if any(s["period"] == period for s in current["statements"]):
-                raise SettlementError(f"{period} is already settled")
-            current["statements"].append(statement)
-            current["outcome_basis"] = new_basis
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(current, fh, indent=2, sort_keys=True)
-            os.replace(tmp, path)
-    return statement
+    return statement, new_basis

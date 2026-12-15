@@ -755,10 +755,11 @@ def run_fetch(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        with open(args.out, "w", encoding="utf-8") as fh:
+        safe_out = paths.safe_prepare_output_path(args.out)
+        with open(safe_out, "w", encoding="utf-8") as fh:
             for e in entries:
                 fh.write(json.dumps(e, ensure_ascii=False) + "\n")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         print(f"[unimem] cannot write {args.out}: {exc}", file=sys.stderr)
         return 1
 

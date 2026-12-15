@@ -401,3 +401,15 @@ def test_concurrent_room_configuration_cannot_relax_no_memory(tmp_path):
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(configure, range(12)))
     assert household.no_memory(root, "room")
+
+
+def test_a_full_signed_journal_refuses_the_append_with_an_actionable_message(tmp_path, monkeypatch):
+    root = str(tmp_path)
+    name = "capacity.jsonl"
+    monkeypatch.setattr(fp, "MAX_ROWS", 2)
+    fp.append(root, name, {"kind": "one"})
+    fp.append(root, name, {"kind": "two"})
+    before = (tmp_path / "memory" / name).read_bytes()
+    with pytest.raises(ValueError, match=r"signed journal capacity\.jsonl is full \(2 rows\).*unimem doctor"):
+        fp.append(root, name, {"kind": "three"})
+    assert (tmp_path / "memory" / name).read_bytes() == before  # nothing was half-written

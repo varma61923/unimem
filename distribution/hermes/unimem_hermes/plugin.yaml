@@ -1,0 +1,5 @@
+name: unimem
+version: 1.0.0
+description: "UniMem self-learning memory: recalls what helped before and measures, by randomized holdout, which memories actually improve outcomes."
+requires_env:
+  - UNIMEM_GATEWAY_TOKEN

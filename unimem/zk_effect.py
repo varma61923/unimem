@@ -377,6 +377,9 @@ def prove_chunked(
     No generic callback is advertised as a built-in private proof system. The
     operator must pin and audit its provider and its cryptographic verifier.
     """
+    from unimem import entitlements
+
+    entitlements.require("zero-knowledge")
     if provider is None:
         raise BackendUnavailable("UniMem a recursive circuit provider is required; no substitute receipt exists")
     fp.count(plan_value["count"], MAX_ROWS + 1, 1_000_000, "chunked cohort")
@@ -399,6 +402,11 @@ def prove_chunked(
         or statement_value.get("count") != covered
         or statement_value.get("plan_hash") != expected["plan_hash"]
         or statement_value.get("challenge_hash") != fp.digest(expected)
+        or statement_value.get("schema") != "unimem.effect-statement.v1"
+        or statement_value.get("kind") != plan_value.get("kind")
+        or statement_value.get("alpha_ppm") != plan_value.get("alpha_ppm")
+        or statement_value.get("harm_limit_ppm") != plan_value.get("harm_limit_ppm")
+        or statement_value.get("cohort_root") != plan_value.get("cohort_root")
         or not provider.verify(proof, fp.digest(expected))
     ):
         raise ValueError("UniMem external recursive proof failed its registered verifier")

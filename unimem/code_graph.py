@@ -32,6 +32,7 @@ def python_structure(text: str) -> tuple[list[dict], list[dict]]:
 
     class Visitor(ast.NodeVisitor):
         stack: list[str] = []
+        classes: list[int] = []
 
         def definition(self, node, kind):
             name = ".".join([*self.stack, node.name])
@@ -41,7 +42,11 @@ def python_structure(text: str) -> tuple[list[dict], list[dict]]:
             parent = ".".join(self.stack)
             edges.append({"source": parent, "target": name, "relation": "contains"})
             self.stack.append(node.name)
+            if kind == "class":
+                self.classes.append(len(self.stack))
             self.generic_visit(node)
+            if kind == "class":
+                self.classes.pop()
             self.stack.pop()
 
         def visit_ClassDef(self, node):
@@ -71,8 +76,8 @@ def python_structure(text: str) -> tuple[list[dict], list[dict]]:
         def visit_Call(self, node):
             target = _call_name(node.func)
             if target:
-                if target.startswith(("self.", "cls.")) and len(self.stack) >= 2:
-                    target = self.stack[-2] + "." + target.split(".", 1)[1]
+                if target.startswith(("self.", "cls.")) and self.classes and len(self.stack) > self.classes[-1]:
+                    target = ".".join(self.stack[: self.classes[-1]]) + "." + target.split(".", 1)[1]
                 edges.append({"source": ".".join(self.stack), "target": target, "relation": "uses"})
             self.generic_visit(node)
 
@@ -96,9 +101,9 @@ def typescript_structure(text: str, *, tsx: bool = False) -> tuple[list[dict], l
     def name(node):
         return source[node.start_byte : node.end_byte].decode() if node else ""
 
-    todo = [(root, "")]
+    todo = [(root, "", "")]
     while todo:
-        node, parent = todo.pop()
+        node, parent, owner = todo.pop()
         if node.type in ("class_declaration", "function_declaration", "method_definition", "interface_declaration"):
             identifier = name(node.child_by_field_name("name"))
             if identifier:
@@ -113,6 +118,8 @@ def typescript_structure(text: str, *, tsx: bool = False) -> tuple[list[dict], l
                 )
                 edges.append({"source": parent, "target": full, "relation": "contains"})
                 parent = full
+                if node.type == "class_declaration":
+                    owner = full
         elif node.type == "variable_declarator":
             value = node.child_by_field_name("value")
             identifier = name(node.child_by_field_name("name"))
@@ -135,12 +142,12 @@ def typescript_structure(text: str, *, tsx: bool = False) -> tuple[list[dict], l
         elif node.type == "call_expression":
             target = name(node.child_by_field_name("function"))
             if target and re.fullmatch(r"[\w$]+(?:\.[\w$]+)*", target):
-                if target.startswith("this.") and "." in parent:
-                    target = parent.rsplit(".", 1)[0] + target[4:]
+                if target.startswith("this.") and owner:
+                    target = owner + target[4:]
                 edges.append({"source": parent, "target": target, "relation": "uses"})
         if len(symbols) + len(edges) > MAX_ENTITIES:
             raise DomainError("code graph exceeds the entity budget")
-        todo.extend((child, parent) for child in reversed(node.named_children))
+        todo.extend((child, parent, owner) for child in reversed(node.named_children))
     return symbols, edges
 
 

@@ -371,3 +371,49 @@ def test_native_mcp_transport_carries_per_call_http_observations(monkeypatch):
         assert http_client.is_closed
 
     asyncio.run(asyncio.wait_for(exercise(), 5))
+
+
+def test_one_shot_call_tool_disables_redirects_and_forwards_retry_transport(monkeypatch):
+    import asyncio
+    from unittest.mock import patch
+
+    pytest.importorskip("httpx2")
+    pytest.importorskip("mcp.client.streamable_http")
+
+    seen_retry_flags: list[bool] = []
+
+    async def open_and_close():
+        _, _, http_client, _ = await hub_client._open_session("https://hub.example/mcp", "key", 5.0)
+        try:
+            return http_client.follow_redirects
+        finally:
+            await http_client.aclose()
+
+    assert asyncio.run(open_and_close()) is False
+
+    class FakeSession:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def call(self, _name, _arguments, *, retry_transport=True):
+            seen_retry_flags.append(retry_transport)
+            return {"ok": True}
+
+    with patch.object(hub_client, "open_hub_session", return_value=FakeSession()):
+        result = asyncio.run(
+            hub_client._call_tool(
+                "https://hub.example/mcp",
+                "key",
+                "search_traces",
+                {"query": "x"},
+                retry_transport=False,
+            )
+        )
+    assert result == {"ok": True}
+    assert seen_retry_flags == [False]

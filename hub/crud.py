@@ -13,7 +13,7 @@ import time
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import SupportsIndex, SupportsInt
+from typing import Any, SupportsIndex, SupportsInt
 
 from sqlalchemy import (
     Boolean,
@@ -35,7 +35,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
-from hub import audit, commons, commons_cache, delegation, outcomes, plans
+from hub import audit, commons, commons_cache, delegation, licensing, outcomes, plans
 from hub import search as hub_search
 from hub.abuse import (
     RateLimited,
@@ -51,8 +51,11 @@ from hub.models import (
     MAX_FEEDBACK_TEXT_CHARS,
     VALID_FEEDBACK_TAGS,
     VALID_VOTE_TYPES,
+    Assignment,
+    Comment,
     HoldoutObservation,
     KnowledgeBaseSubmission,
+    Notification,
     Organization,
     Trace,
     TraceRelation,
@@ -66,6 +69,7 @@ from unimem import (
     experiment,
     harm,
     integrity,
+    memory_guard,
     prereg,
     raw_export,
     revision,
@@ -395,7 +399,8 @@ async def agents_under_management(session: AsyncSession, org_id: str) -> dict:
 
 
 async def _reserve_agent_slot(session: AsyncSession, org_id: str, plan: plans.Plan, agent_id: str) -> None:
-    if plan.max_agents == plans.UNLIMITED or not agent_id:
+    effective_limit = licensing.effective_max_agents(plan.max_agents)
+    if effective_limit == plans.UNLIMITED or not agent_id:
         return
 
     cutoff = _active_agent_cutoff()
@@ -422,10 +427,10 @@ async def _reserve_agent_slot(session: AsyncSession, org_id: str, plan: plans.Pl
         return
 
     active = (await agents_under_management(session, org_id))["active"]
-    if not plans.within(plan.max_agents, active):
+    if not plans.within(effective_limit, active):
         raise plans.EntitlementExceeded(
             metric="agents",
-            limit=plan.max_agents,
+            limit=effective_limit,
             used=active,
             plan=plan.name,
             remedy=(
@@ -439,6 +444,7 @@ async def _reserve_agent_slot(session: AsyncSession, org_id: str, plan: plans.Pl
 async def entitlements(session: AsyncSession, org_id: str) -> dict:
     """Everything an org is entitled to and has used this period."""
     plan, bonus = await _plan_and_bonus_for(session, org_id)
+    effective_agent_limit = licensing.effective_max_agents(plan.max_agents)
     allowance = plans.query_allowance(plan, bonus)
     used = await _usage(session, org_id, METRIC_COMMONS_QUERIES)
     traces = int(await session.scalar(select(func.count()).select_from(Trace).where(Trace.org_id == org_id)) or 0)
@@ -452,7 +458,7 @@ async def entitlements(session: AsyncSession, org_id: str) -> dict:
             "bonus_from_accepted_submissions": bonus,
         },
         "traces": {"used": traces, "limit": plan.max_traces},
-        "agents": {**(await agents_under_management(session, org_id)), "limit": plan.max_agents},
+        "agents": {**(await agents_under_management(session, org_id)), "limit": effective_agent_limit},
     }
 
 
@@ -541,14 +547,10 @@ async def search_traces(
     chosen = hub_search.ChosenTerms((), (), ())
     failed_outcome = case((Trace.outcome["resolved"].astext == "false", 1), else_=0)
     if query:
-        frequencies = (
-            await session.execute(
-                hub_search.term_frequency_stmt(
-                    org_id, query, predicate=and_(delegation.trace_predicate(), finite_predicate)
-                )
-            )
-        ).all()
-        chosen = hub_search.choose_terms([(row.lexeme, row.df) for row in frequencies])
+        frequencies = await hub_search.cached_term_frequencies(
+            session, org_id, query, predicate=and_(delegation.trace_predicate(), finite_predicate)
+        )
+        chosen = hub_search.choose_terms(frequencies)
         if chosen.used:
             tsquery = hub_search.tsquery_for(chosen.used)
             stmt = stmt.where(Trace.search_vector.op("@@")(tsquery))
@@ -633,12 +635,13 @@ async def _withdraw_from_page(
     would_have_shown = (
         (await session.execute(unfiltered.with_only_columns(Trace.id).offset(offset).limit(limit))).scalars().all()
     )
-    withdrawn = [
+    withdrawn: list[dict[str, Any]] = [
         {"id": trace_id, "reason": harm.REASON, "evidence": harmful[trace_id]}
         for trace_id in would_have_shown
         if trace_id in harmful
     ]
 
+    known_titles: dict[str, str] = {t.id: t.title for t in traces}
     if traces:
         originals = list(
             (
@@ -655,8 +658,12 @@ async def _withdraw_from_page(
             .scalars()
             .all()
         )
-        page = await _hydrate(session, traces)
-        representative_of = _cluster_representatives(page + await _hydrate(session, originals))
+        known_titles.update({t.id: t.title for t in originals})
+        # Cluster deduplication needs only Trace columns; skip hydrating votes/relations here
+        # because search_traces hydrates the kept page afterward.
+        page = [_to_wire(t, [], []) for t in traces]
+        original_summaries = [_to_wire(t, [], []) for t in originals]
+        representative_of = _cluster_representatives(page + original_summaries)
         harmful_units = {representative_of.get(t.id, t.id): t.id for t in originals}
         kept: list[Trace] = []
         for trace in traces:
@@ -674,22 +681,21 @@ async def _withdraw_from_page(
                 kept.append(trace)
         traces = kept
 
-    titles = (
-        {
-            row_key: row_value
-            for row_key, row_value in (
-                await session.execute(
-                    select(Trace.id, Trace.title).where(
-                        Trace.org_id == org_id, Trace.id.in_([w["id"] for w in withdrawn])
+    missing_title_ids = [str(w["id"]) for w in withdrawn if str(w["id"]) not in known_titles]
+    titles: dict[str, str] = dict(known_titles)
+    if missing_title_ids:
+        titles.update(
+            {
+                row_key: row_value
+                for row_key, row_value in (
+                    await session.execute(
+                        select(Trace.id, Trace.title).where(Trace.org_id == org_id, Trace.id.in_(missing_title_ids))
                     )
-                )
-            ).all()
-        }
-        if withdrawn
-        else {}
-    )
+                ).all()
+            }
+        )
     for entry in withdrawn:
-        entry["title"] = titles.get(entry["id"], "")
+        entry["title"] = titles.get(str(entry["id"]), "")
     return traces, withdrawn
 
 
@@ -851,6 +857,24 @@ async def _possible_duplicates(
     return []
 
 
+def _should_redact_pii(config: HubConfig | None = None) -> bool:
+    return bool((config is not None and config.redact_pii) or memory_guard.privacy_redaction_enabled())
+
+
+def _redact_pii_only(value: Any) -> Any:
+    """Mask PII/PHI recursively without stripping secrets (suspicion checks handle secrets)."""
+    if isinstance(value, str):
+        clean, _ = memory_guard.redact_pii(value)
+        return clean
+    if isinstance(value, dict):
+        return {k: _redact_pii_only(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_pii_only(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_pii_only(item) for item in value)
+    return value
+
+
 async def contribute_trace(
     session: AsyncSession,
     org_id: str,
@@ -907,6 +931,14 @@ async def contribute_trace(
         raise TraceRejected(f"agent_id exceeds 128 chars ({len(agent_id)})")
 
     outcome = outcomes.validate_outcome(outcome)
+    if _should_redact_pii(config):
+        title = _redact_pii_only(title)
+        context_text = _redact_pii_only(context_text)
+        solution_text = _redact_pii_only(solution_text)
+        tags = _redact_pii_only(tags)
+        profile = _redact_pii_only(profile)
+        agent_id = _redact_pii_only(agent_id)
+        outcome = _redact_pii_only(outcome)
 
     if idempotency_key is not None:
         existing = (
@@ -1266,15 +1298,26 @@ async def tag_trace_subjects(
     return {"id": trace.id, "subject_ids": cleaned}
 
 
-async def find_traces_by_subject(session: AsyncSession, org_id: str, subject_id: str) -> list[dict]:
+async def find_traces_by_subject(
+    session: AsyncSession,
+    org_id: str,
+    subject_id: str,
+    *,
+    limit: int = 1000,
+    offset: int = 0,
+) -> list[dict]:
     subject_id = str(subject_id or "").strip()
     if not subject_id:
         return []
     reject_unstorable_text(subject_id, "subject_id")
+    bounded_limit = max(1, min(int(limit), 5000))
+    bounded_offset = max(0, int(offset))
     stmt = (
         select(Trace.id, Trace.title, Trace.created_at, Trace.quarantined, Trace.subject_ids)
         .where(Trace.org_id == org_id, Trace.subject_ids.any_() == subject_id)
-        .order_by(Trace.created_at)
+        .order_by(Trace.created_at, Trace.id)
+        .limit(bounded_limit)
+        .offset(bounded_offset)
     )
     rows = (await session.execute(stmt)).all()
     return [
@@ -1287,6 +1330,137 @@ async def find_traces_by_subject(session: AsyncSession, org_id: str, subject_id:
         }
         for row in rows
     ]
+
+
+async def export_subject_data(
+    session: AsyncSession,
+    org_id: str,
+    subject_id: str,
+    *,
+    actor: str = AUDIT_ACTOR_UNKNOWN,
+    limit: int = 1000,
+    offset: int = 0,
+) -> dict:
+    """Complete data-subject export (GDPR Art. 15(3) / Art. 20; HIPAA §164.524).
+
+    Returns every trace explicitly tagged with ``subject_id`` (including full
+    payloads, votes, relations, annotations/comments, and assignments) plus
+    a deterministic SHA-256 integrity digest of the exported bundle.
+    """
+    subject_id = str(subject_id or "").strip()
+    if not subject_id:
+        raise ValueError("subject_id must be a non-empty string")
+    reject_unstorable_text(subject_id, "subject_id")
+    bounded_limit = max(1, min(int(limit), 5000))
+    bounded_offset = max(0, int(offset))
+    traces = list(
+        (
+            await session.execute(
+                select(Trace)
+                .where(Trace.org_id == org_id, Trace.subject_ids.any_() == subject_id)
+                .order_by(Trace.created_at, Trace.id)
+                .limit(bounded_limit)
+                .offset(bounded_offset)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    hydrated = await _hydrate(session, traces, brief=False)
+    trace_ids = [t.id for t in traces]
+    comments_by_trace: dict[str, list[dict]] = {}
+    assignments_by_trace: dict[str, list[dict]] = {}
+    if trace_ids:
+        comment_rows = (
+            (
+                await session.execute(
+                    select(Comment)
+                    .where(
+                        Comment.org_id == org_id,
+                        Comment.target_type == "trace",
+                        Comment.target_id.in_(trace_ids),
+                    )
+                    .order_by(Comment.created_at, Comment.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for comment in comment_rows:
+            comments_by_trace.setdefault(comment.target_id, []).append(
+                {
+                    "id": comment.id,
+                    "author_user_id": comment.author_user_id,
+                    "body": comment.body,
+                    "created_at": comment.created_at.isoformat(),
+                }
+            )
+        assignment_rows = (
+            (
+                await session.execute(
+                    select(Assignment)
+                    .where(
+                        Assignment.org_id == org_id,
+                        Assignment.target_type == "trace",
+                        Assignment.target_id.in_(trace_ids),
+                    )
+                    .order_by(Assignment.created_at, Assignment.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for assignment in assignment_rows:
+            assignments_by_trace.setdefault(assignment.target_id, []).append(
+                {
+                    "id": assignment.id,
+                    "assignee_user_id": assignment.assignee_user_id,
+                    "assigned_by_user_id": assignment.assigned_by_user_id,
+                    "created_at": assignment.created_at.isoformat(),
+                }
+            )
+
+    records: list[dict] = []
+    for trace, item in zip(traces, hydrated, strict=True):
+        records.append(
+            {
+                **item,
+                "agent_id": trace.agent_id,
+                "profile": trace.profile,
+                "subject_ids": list(trace.subject_ids or []),
+                "quarantined": trace.quarantined,
+                "quarantine_reason": trace.quarantine_reason,
+                "superseded_at": trace.superseded_at.isoformat() if trace.superseded_at else None,
+                "supersedes_trace_id": trace.supersedes_trace_id,
+                "superseded_by_trace_id": trace.superseded_by_trace_id,
+                "comments": comments_by_trace.get(trace.id, []),
+                "assignments": assignments_by_trace.get(trace.id, []),
+            }
+        )
+
+    subject_hash = hashlib.sha256(subject_id.encode("utf-8")).hexdigest()
+    bundle_core = {
+        "schema": "unimem.dsar-export.v1",
+        "org_id": org_id,
+        "subject_sha256": subject_hash,
+        "count": len(records),
+        "traces": records,
+    }
+    digest = hashlib.sha256(json.dumps(bundle_core, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    await audit.record(
+        session,
+        actor=actor,
+        action="export_subject_data",
+        org_id=org_id,
+        target_type="subject",
+        target_id=subject_hash[:32],
+        summary=f"exported {len(records)} trace(s) digest={digest[:16]}",
+    )
+    return {
+        **bundle_core,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "digest": digest,
+    }
 
 
 async def purge_traces_by_subject(
@@ -1392,6 +1566,8 @@ async def vote_trace(
     if feedback_tag not in VALID_FEEDBACK_TAGS:
         raise ValueError(f"feedback_tag must be one of {VALID_FEEDBACK_TAGS!r}, got {feedback_tag!r}")
     reject_unstorable_text(feedback_text, "feedback_text")
+    if _should_redact_pii():
+        feedback_text = _redact_pii_only(feedback_text)
     if len(feedback_text) > MAX_FEEDBACK_TEXT_CHARS:
         raise ValueError(f"feedback_text exceeds {MAX_FEEDBACK_TEXT_CHARS} chars ({len(feedback_text)})")
     if not _is_uuid(trace_id):
@@ -1513,6 +1689,30 @@ async def delete_trace(session: AsyncSession, org_id: str, trace_id: str, actor:
     await session.execute(
         delete(TraceRelation).where(
             TraceRelation.related_trace_id.in_(own_chain_ids),
+        )
+    )
+    # Polymorphic collaboration rows carry no FK cascade on traces.id; remove
+    # them alongside the erased traces so annotations/notifications cannot
+    # outlive an erasure request (GDPR Art. 17).
+    await session.execute(
+        delete(Comment).where(
+            Comment.org_id == org_id,
+            Comment.target_type == "trace",
+            Comment.target_id.in_(own_chain_ids),
+        )
+    )
+    await session.execute(
+        delete(Assignment).where(
+            Assignment.org_id == org_id,
+            Assignment.target_type == "trace",
+            Assignment.target_id.in_(own_chain_ids),
+        )
+    )
+    await session.execute(
+        delete(Notification).where(
+            Notification.org_id == org_id,
+            Notification.target_type == "trace",
+            Notification.target_id.in_(own_chain_ids),
         )
     )
     await session.execute(delete(Trace).where(Trace.id.in_(own_chain_ids)))
@@ -1689,6 +1889,16 @@ async def amend_trace(
     if idempotency_key is not None and len(idempotency_key) > 128:
         raise TraceRejected(f"idempotency_key exceeds 128 chars ({len(idempotency_key)})")
     outcome = outcomes.validate_outcome(outcome)
+    if _should_redact_pii(config):
+        if title is not None:
+            title = _redact_pii_only(title)
+        if context_text is not None:
+            context_text = _redact_pii_only(context_text)
+        if solution_text is not None:
+            solution_text = _redact_pii_only(solution_text)
+        if tags is not None:
+            tags = _redact_pii_only(tags)
+        outcome = _redact_pii_only(outcome)
 
     stmt = select(Trace).where(
         Trace.id == trace_id, Trace.org_id == org_id, delegation.trace_predicate(operation="write")
@@ -2162,7 +2372,8 @@ async def _attach_evidence(session: AsyncSession, org_id: str, result: dict) -> 
         trace["evidence"] = evidence["by_trace"].get(trace.get("id"), {"verdict": "NOT_MEASURED"})
 
 
-async def holdout_assignments(session: AsyncSession, org_id: str) -> list:
+async def holdout_assignments(session: AsyncSession, org_id: str, *, limit: int = 10_000) -> list:
+    bounded_limit = max(1, min(int(limit), 50_000))
     rows = (
         await session.execute(
             select(
@@ -2182,6 +2393,7 @@ async def holdout_assignments(session: AsyncSession, org_id: str) -> list:
                 == select(Organization.holdout_salt).where(Organization.id == org_id).scalar_subquery(),
             )
             .order_by(HoldoutObservation.created_at, HoldoutObservation.id)
+            .limit(bounded_limit)
         )
     ).all()
 
@@ -2531,7 +2743,14 @@ _WORKING_SET_ENTRY_CHARS = 320
 def _evidence_age_days(last_measured_at: str, now: datetime) -> float | None:
     if not last_measured_at:
         return None
-    return max(0.0, (now - datetime.fromisoformat(last_measured_at)).total_seconds() / 86400.0)
+    text = last_measured_at.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    ref = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now
+    return max(0.0, (ref - parsed).total_seconds() / 86400.0)
 
 
 def _working_set_entry(title: str, solution: str, trace_id: str, effect: float, n: int) -> str:

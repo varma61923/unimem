@@ -259,8 +259,6 @@ def evaluate(config: dict, assignments: list[dict]) -> dict:
         for assignment, arm in cohort:
             outcome = assignment.get("outcome")
             receipt = assignment.get("delivery")
-            if receipt is not None and sorted(receipt) != sorted(assignment["inject"]):
-                reasons.add("incomplete_delivery")
             if receipt is None:
                 waiting.add("incomplete_delivery")
                 deferred = True
@@ -269,6 +267,8 @@ def evaluate(config: dict, assignments: list[dict]) -> dict:
                 deferred = True
             if deferred:
                 continue
+            if sorted(receipt) != sorted(assignment["inject"]):
+                reasons.add("incomplete_delivery")
             rows.append(
                 integrity.Assignment(
                     lesson=key,

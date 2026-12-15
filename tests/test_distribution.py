@@ -78,9 +78,22 @@ def test_the_mcp_server_the_plugin_registers_is_the_real_command():
 def test_marketplace_metadata_uses_the_repository_license():
     with open(os.path.join(os.path.dirname(ROOT), "LICENSE"), encoding="utf-8") as stream:
         license_text = stream.read(4096)
-    assert "GNU AFFERO GENERAL PUBLIC LICENSE" in license_text
+    assert "UniMem Commercial License" in license_text
     plugin = _json(PLUGIN, ".claude-plugin", "plugin.json")
     vscode = _json(ROOT, "vscode", "package.json")
-    assert plugin["license"] == vscode["license"] == "AGPL-3.0-only"
+    assert plugin["license"] == vscode["license"] == "Apache-2.0"
     with open(os.path.join(os.path.dirname(ROOT), "pyproject.toml"), encoding="utf-8") as stream:
-        assert 'license = "AGPL-3.0-only"' in stream.read()
+        assert 'license = "LicenseRef-UniMem-Commercial"' in stream.read()
+
+
+def test_crdt_extra_only_pins_the_automerge_release_on_interpreters_that_have_wheels():
+    tomllib = pytest.importorskip("tomllib")  # Python 3.11+; the version check needs no coverage on 3.10
+    packaging_markers = pytest.importorskip("packaging.markers")
+    with open(os.path.join(os.path.dirname(ROOT), "pyproject.toml"), "rb") as stream:
+        requirements = tomllib.load(stream)["project"]["optional-dependencies"]["crdt"]
+    (pin,) = [item for item in requirements if item.startswith("automerge")]
+    marker = packaging_markers.Marker(pin.split(";", 1)[1].strip())
+    # automerge 1.0.0rc1 publishes wheels for CPython 3.8-3.12 only; elsewhere pip would try, and fail, to build it.
+    assert marker.evaluate({"python_version": "3.12"})
+    for version in ("3.13", "3.14", "3.15"):
+        assert not marker.evaluate({"python_version": version}), version

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+import os
 import statistics
-import time
+import threading
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from typing import Any, Protocol, cast
@@ -131,15 +132,39 @@ def build(
     return cast(dict[str, Any], signed["record"])
 
 
+_PROFILE_CACHE_LOCK = threading.Lock()
+_PROFILE_CACHE: dict[str, tuple[tuple[int, int, int, int], dict[tuple[str, str, str], dict[str, Any]]]] = {}
+
+
 def _latest(root: str, skill: str, embodiment: str, site: str) -> dict[str, Any]:
-    rows = [
-        row
-        for row in fp.journal(root, JOURNAL)
-        if row.get("skill") == skill and row.get("embodiment") == embodiment and row.get("site") == site
-    ]
-    if not rows:
+    path = fp.filename(root, JOURNAL)
+    real_path = os.path.realpath(path)
+    try:
+        st = os.stat(real_path)
+    except FileNotFoundError as exc:
+        raise KeyError("no proprioceptive signature profile is registered for this robot/task/site") from exc
+    stat_key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    with _PROFILE_CACHE_LOCK:
+        cached = _PROFILE_CACHE.get(real_path)
+        if cached is not None and cached[0] == stat_key:
+            cached_map = cached[1]
+            hit = cached_map.get((skill, embodiment, site))
+            if hit is None:
+                raise KeyError("no proprioceptive signature profile is registered for this robot/task/site")
+            return hit
+
+    latest_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in fp.journal(root, JOURNAL):
+        k = (str(row.get("skill") or ""), str(row.get("embodiment") or ""), str(row.get("site") or ""))
+        latest_by_key[k] = row
+    with _PROFILE_CACHE_LOCK:
+        if len(_PROFILE_CACHE) >= 64:
+            _PROFILE_CACHE.clear()
+        _PROFILE_CACHE[real_path] = (stat_key, latest_by_key)
+    hit = latest_by_key.get((skill, embodiment, site))
+    if hit is None:
         raise KeyError("no proprioceptive signature profile is registered for this robot/task/site")
-    return rows[-1]
+    return hit
 
 
 def check(
@@ -331,20 +356,3 @@ def forecast(
     result = _FORECASTERS[adapter].predict(history, covariates, levels)
     fp.wire(result)
     return result
-
-
-def evaluate_latency(samples: Sequence[dict[str, Any]], *, budget_ms: float = 20) -> dict[str, Any]:
-    """Measure bounded edge-side sample normalization cost without network I/O."""
-    fp.count(len(samples), 1, 1000)
-    budget_ms = fp.number(budget_ms, 0.1, 1000)
-    started = time.perf_counter()
-    for sample in samples:
-        _channels([sample])
-    elapsed_ms = (time.perf_counter() - started) * 1000
-    return {
-        "samples": len(samples),
-        "elapsed_ms": elapsed_ms,
-        "budget_ms": budget_ms,
-        "within_budget": elapsed_ms <= budget_ms,
-        "kind": "local normalization measurement; host-specific latency estimate",
-    }

@@ -113,7 +113,7 @@ async def _seed(session, org_id: str, n: int, start: int) -> None:
         text(
             """
             INSERT INTO traces (
-                id, org_id, title, context_text, solution_text, tags, agent_type,
+                id, org_id, title, context_text, solution_text, tags, subject_ids, agent_type,
                 agent_id, profile, extensions, watch_condition, review_after,
                 contributor, created_at, outcome, trust, retrievals, depth,
                 quarantined, quarantine_reason, shared_with_commons,
@@ -147,6 +147,7 @@ async def _seed(session, org_id: str, n: int, start: int) -> None:
                 'observed in production run ' || i || ' after a dependency degraded',
                 'bound the retry, set an explicit timeout, and record the outcome',
                 ARRAY['postgres', 'retries', 'run' || (i % 50)],
+                ARRAY[]::varchar[],
                 (ARRAY['support','code','sales'])[1 + (i % 3)],
                 'agent-' || (i % 25), '', '{}'::jsonb, '', '', '',
                 now() - (i || ' minutes')::interval,

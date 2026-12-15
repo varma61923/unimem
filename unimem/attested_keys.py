@@ -475,8 +475,9 @@ def verify_node(
 
 
 def register(root: str, build: Mapping[str, Any], *, revoke: bool = False) -> dict[str, Any]:
-    from unimem import nextwave_store, transparency_log
+    from unimem import entitlements, nextwave_store, transparency_log
 
+    entitlements.require("attested-keys")
     nextwave_store.operator()
     if type(revoke) is not bool:
         raise ValueError("UniMem measurement revocation requires a boolean")
@@ -513,8 +514,9 @@ def admitted(root: str, measurement: str) -> dict[str, Any]:
 
 
 def issue(root: str, tenant: str, measurement: str, worker_key: str, **options: Any) -> dict[str, Any]:
-    from unimem import nextwave_store
+    from unimem import entitlements, nextwave_store
 
+    entitlements.require("attested-keys")
     nextwave_store.operator()
     with _jsonl.locked(fp.filename(root, "attested-measurements.lock")):
         admitted(root, measurement)
@@ -532,8 +534,9 @@ def release(
     *,
     allow_simulated: bool = False,
 ) -> dict[str, Any]:
-    from unimem import nextwave_store, transparency_log
+    from unimem import entitlements, nextwave_store, transparency_log
 
+    entitlements.require("attested-keys")
     nextwave_store.operator()
     # Serialize revocation, challenge use and release. Consume before unwrapping:
     # a process crash cannot replay the challenge to obtain a second envelope.
@@ -560,8 +563,9 @@ def accept_result(
     allow_simulated: bool = False,
 ) -> dict[str, Any]:
     """Verify and consume a fresh result challenge without unwrapping any key."""
-    from unimem import nextwave_store, transparency_log
+    from unimem import entitlements, nextwave_store, transparency_log
 
+    entitlements.require("attested-keys")
     nextwave_store.operator()
     if value.get("operation") != "sealed-trial":
         raise PermissionError("UniMem sealed result appraisal requires a dedicated result challenge")

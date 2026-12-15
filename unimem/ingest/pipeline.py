@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import re
 import sys
 import time
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Iterator, Mapping, Sequence
 
@@ -928,8 +930,10 @@ class ContextHeader(Transform):
     complete: Callable | None = None
     root: str | None = None
     max_document: int = 8000
+    max_document_cache_bytes: int = 4 * 1024 * 1024
     stats: dict = field(default_factory=lambda: {"headed": 0, "model_calls": 0})
-    _documents: dict = field(default_factory=dict, init=False, repr=False)
+    _documents: OrderedDict[str, str] = field(default_factory=OrderedDict, init=False, repr=False)
+    _documents_bytes: int = field(default=0, init=False, repr=False)
 
     def apply(self, chunks: Iterable[Chunk]) -> Iterable[Chunk]:
         for chunk in chunks:
@@ -952,14 +956,26 @@ class ContextHeader(Transform):
         return (m.group(1).strip() if m else os.path.splitext(os.path.basename(chunk.source_path))[0])[:120]
 
     def _document(self, path: str) -> str:
-        if path not in self._documents:
-            try:
-                from unimem.ingest import _read_text
+        cached = self._documents.get(path)
+        if cached is not None:
+            self._documents.move_to_end(path)
+            return cached
+        try:
+            from unimem.ingest import _read_text
 
-                self._documents[path] = _read_text(path) if os.path.isfile(path) else ""
-            except (OSError, ValueError):
-                self._documents[path] = ""
-        return self._documents[path]
+            text = _read_text(path) if os.path.isfile(path) else ""
+        except (OSError, ValueError):
+            text = ""
+        text = text[: max(self.max_document, 32768)]
+        size = len(text.encode("utf-8", errors="replace"))
+        self._documents[path] = text
+        self._documents_bytes += size
+        while (len(self._documents) > 64 or self._documents_bytes > self.max_document_cache_bytes) and len(
+            self._documents
+        ) > 1:
+            _, evicted = self._documents.popitem(last=False)
+            self._documents_bytes = max(0, self._documents_bytes - len(evicted.encode("utf-8", errors="replace")))
+        return text
 
     def _header(self, chunk: Chunk) -> str:
         heuristic = " › ".join(p for p in (self._title(chunk), chunk.breadcrumb) if p)
@@ -1027,29 +1043,47 @@ class SourceFactSubmitter(Submitter):
         result = IngestionResult(source_path="pipeline", source_type=self.connector)
         self.acknowledged = False
         self.failed_sources.clear()
-        by_source: dict[str, list[Chunk]] = {}
-        for chunk in chunks:
-            by_source.setdefault(chunk.source_path, []).append(chunk)
-            result.chunks_extracted += 1
         run_id = new_run_id()
-        for source, items in by_source.items():
+        seen_sources: list[str] = []
+        seen_set: set[str] = set()
+        batch_size = 256
+        for source, group in itertools.groupby(chunks, key=lambda chunk: chunk.source_path):
+            if source not in seen_set:
+                seen_set.add(source)
+                seen_sources.append(source)
+            batch: list[Chunk] = []
             errors_before = len(result.errors)
-            record_chunks(
-                self.root,
-                items,
-                source_id=f"file:{source}",
-                scope=self.scope,
-                run_id=run_id,
-                connector=self.connector,
-                result=result,
-            )
+            for chunk in group:
+                batch.append(chunk)
+                result.chunks_extracted += 1
+                if len(batch) >= batch_size:
+                    record_chunks(
+                        self.root,
+                        batch,
+                        source_id=f"file:{source}",
+                        scope=self.scope,
+                        run_id=run_id,
+                        connector=self.connector,
+                        result=result,
+                    )
+                    batch.clear()
+            if batch:
+                record_chunks(
+                    self.root,
+                    batch,
+                    source_id=f"file:{source}",
+                    scope=self.scope,
+                    run_id=run_id,
+                    connector=self.connector,
+                    result=result,
+                )
             if len(result.errors) != errors_before:
                 self.failed_sources.add(source)
             if self.ledger is not None:
                 if source in self.failed_sources:
                     self.ledger.note(source, "error", detail={"stage": "submission"})
                 self.ledger.commit([source])
-        result.source_path = ",".join(sorted(by_source))[:500]
+        result.source_path = ",".join(sorted(seen_sources))[:500]
         self.acknowledged = True
         return result
 
@@ -1072,38 +1106,52 @@ class ConversationSubmitter(Submitter):
         result = IngestionResult(source_path="pipeline", source_type="conversation")
         self.acknowledged = False
         self.failed_sources.clear()
-        by_source: dict[str, list[Chunk]] = {}
-        for chunk in chunks:
-            by_source.setdefault(chunk.source_path, []).append(chunk)
+        batch_size = 256
         with Store(self.root, self.space) as store:
-            for source, items in by_source.items():
+            for source, group in itertools.groupby(chunks, key=lambda chunk: chunk.source_path):
                 base = os.path.basename(source)
-                key = hashlib.sha256(
-                    (os.path.abspath(source) + "\x1f" + "\x1f".join(c.content for c in items)).encode("utf-8")
-                ).hexdigest()[:12]
-                session = ("doc:" + base + "-" + key)[:200]
-                try:
-                    out = store.add(
-                        session,
-                        [
-                            {
-                                "speaker": self.speaker,
-                                "role": "document",
-                                "text": c.content,
-                                "id": c.chunk_id + ":" + hashlib.sha256(c.content.encode()).hexdigest()[:8],
-                            }
-                            for c in items
-                        ],
-                    )
-                except ConversationError as exc:
-                    self.failed_sources.add(source)
-                    result.errors.append(f"{source}: {exc}")
-                    if self.ledger is not None:
-                        self.ledger.note(source, "error", detail={"stage": "submission"})
-                        self.ledger.commit([source])
-                    continue
-                result.chunks_extracted += out["added"]
-                if self.ledger is not None:
+                part_index = 0
+                batch: list[Chunk] = []
+
+                def _flush(items: list[Chunk], part: int) -> None:
+                    if not items:
+                        return
+                    key = hashlib.sha256(
+                        (os.path.abspath(source) + f"\x1f{part}\x1f" + "\x1f".join(c.content for c in items)).encode(
+                            "utf-8"
+                        )
+                    ).hexdigest()[:12]
+                    session = ("doc:" + base + "-" + key)[:200]
+                    try:
+                        out = store.add(
+                            session,
+                            [
+                                {
+                                    "speaker": self.speaker,
+                                    "role": "document",
+                                    "text": c.content,
+                                    "id": c.chunk_id + ":" + hashlib.sha256(c.content.encode()).hexdigest()[:8],
+                                }
+                                for c in items
+                            ],
+                        )
+                    except ConversationError as exc:
+                        self.failed_sources.add(source)
+                        result.errors.append(f"{source}: {exc}")
+                        if self.ledger is not None:
+                            self.ledger.note(source, "error", detail={"stage": "submission"})
+                            self.ledger.commit([source])
+                        return
+                    result.chunks_extracted += out["added"]
+
+                for chunk in group:
+                    batch.append(chunk)
+                    if len(batch) >= batch_size:
+                        _flush(batch, part_index)
+                        batch.clear()
+                        part_index += 1
+                _flush(batch, part_index)
+                if self.ledger is not None and source not in self.failed_sources:
                     self.ledger.commit([source])
         self.acknowledged = True
         return result

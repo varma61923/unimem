@@ -179,3 +179,43 @@ class TestZeroPerMinuteAlwaysDenies:
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
             first = await c.get("/mcp")
         assert first.status_code == 429
+
+
+class TestDeleteAndPureAsgiMiddleware:
+    async def test_delete_requests_are_rate_limited_and_middleware_is_pure_asgi(self):
+        from starlette.middleware.base import BaseHTTPMiddleware
+
+        from hub import auth
+        from hub.server import IpAllowlistMiddleware
+
+        assert not issubclass(ApiKeyAuthMiddleware, BaseHTTPMiddleware)
+        assert not issubclass(IpAllowlistMiddleware, BaseHTTPMiddleware)
+
+        async def _deleted(request):
+            return PlainTextResponse("deleted")
+
+        app = Starlette(routes=[Route("/mcp", _deleted, methods=["DELETE"])])
+        app.add_middleware(
+            ApiKeyAuthMiddleware,
+            session_factory=_explode,
+            protected_path="/mcp",
+            auth_rate_limiter=RateLimiter(per_minute=60, burst=1),
+            read_rate_limiter=RateLimiter(per_minute=60, burst=1),
+        )
+        auth.set_auth_listener_live(True)
+        auth.configure_auth_cache(30)
+        key = auth._KEY_PREFIX + "cached_fast_path_key_123456"
+        auth._remember(
+            key,
+            auth.AuthenticatedKey("org-fast", "prefix", frozenset({"read", "write"})),
+        )
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+                first = await c.delete("/mcp", headers={"Authorization": f"Bearer {key}"})
+                second = await c.delete("/mcp", headers={"Authorization": f"Bearer {key}"})
+            assert first.status_code == 200
+            assert second.status_code == 429
+        finally:
+            auth.configure_auth_cache(0)
+            auth.set_auth_listener_live(False)

@@ -5,7 +5,9 @@ import contextvars
 import hashlib
 import hmac
 import secrets
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -151,9 +153,12 @@ async def rotate_api_key(session: AsyncSession, old_key_id: str) -> IssuedKey:
         raise ValueError(f"no such api key: {old_key_id}")
     if old.revoked_at is not None:
         raise ValueError(f"api key {old_key_id} is already revoked; issue a new key instead")
+    now = datetime.now(timezone.utc)
+    if old.expires_at is not None and old.expires_at <= now:
+        raise ValueError(f"api key {old_key_id} has expired; issue a new key instead")
     if not old.scopes:
         raise ValueError(f"api key {old_key_id} holds no scopes, so it has nothing to carry forward")
-    old.revoked_at = datetime.now(timezone.utc)
+    old.revoked_at = now
     await announce_auth_change(session)
     expires_days = None
     if old.expires_at is not None:
@@ -201,7 +206,8 @@ class UserPrincipal(AuthenticatedKey):
 
 _AUTH_CACHE_TTL = 0.0
 _AUTH_CACHE_MAX = 4096
-_AUTH_CACHE: dict[str, tuple[float, "AuthenticatedKey"]] = {}
+_AUTH_CACHE: OrderedDict[str, tuple[float, "AuthenticatedKey"]] = OrderedDict()
+_AUTH_CACHE_LOCK = threading.Lock()
 _AUTH_CACHE_GENERATION = 0
 _AUTH_CACHE_REQUIRES_LISTENER = False
 _AUTH_CACHE_LISTENER_LIVE = False
@@ -209,15 +215,17 @@ _AUTH_CACHE_LISTENER_LIVE = False
 
 def configure_auth_cache(seconds: float, *, require_listener: bool = False) -> None:
     global _AUTH_CACHE_TTL, _AUTH_CACHE_REQUIRES_LISTENER
-    _AUTH_CACHE_TTL = max(0.0, min(float(seconds), 60.0))
-    _AUTH_CACHE_REQUIRES_LISTENER = require_listener
+    with _AUTH_CACHE_LOCK:
+        _AUTH_CACHE_TTL = max(0.0, min(float(seconds), 60.0))
+        _AUTH_CACHE_REQUIRES_LISTENER = require_listener
     clear_auth_cache()
 
 
 def set_auth_listener_live(live: bool) -> None:
     """Called by hub/auth_invalidation.py as its connection comes and goes."""
     global _AUTH_CACHE_LISTENER_LIVE
-    _AUTH_CACHE_LISTENER_LIVE = live
+    with _AUTH_CACHE_LOCK:
+        _AUTH_CACHE_LISTENER_LIVE = live
     clear_auth_cache()
 
 
@@ -229,8 +237,9 @@ def _cache_usable() -> bool:
 
 def clear_auth_cache() -> None:
     global _AUTH_CACHE_GENERATION
-    _AUTH_CACHE_GENERATION += 1
-    _AUTH_CACHE.clear()
+    with _AUTH_CACHE_LOCK:
+        _AUTH_CACHE_GENERATION += 1
+        _AUTH_CACHE.clear()
 
 
 AUTH_INVALIDATION_CHANNEL = "unimem_auth_invalidate"
@@ -247,28 +256,36 @@ async def announce_auth_change(session: AsyncSession) -> None:
 
 def cached_key(raw_key: str) -> "AuthenticatedKey | None":
     """A verified key remembered from the last few seconds, or None. Costs no database access."""
-    if not raw_key or not _cache_usable():
+    if not raw_key:
         return None
-    entry = _AUTH_CACHE.get(_key_hmac(raw_key))
-    if entry is None:
-        return None
-    if time.monotonic() >= entry[0]:
-        _AUTH_CACHE.pop(_key_hmac(raw_key), None)
-        return None
-    return entry[1]
+    hmac_key = _key_hmac(raw_key)
+    with _AUTH_CACHE_LOCK:
+        if not _cache_usable():
+            return None
+        entry = _AUTH_CACHE.get(hmac_key)
+        if entry is None:
+            return None
+        if time.monotonic() >= entry[0]:
+            _AUTH_CACHE.pop(hmac_key, None)
+            return None
+        _AUTH_CACHE.move_to_end(hmac_key)
+        return entry[1]
 
 
 def _remember(raw_key: str, key: "AuthenticatedKey") -> None:
-    if not _cache_usable():
-        return
-    window = _AUTH_CACHE_TTL
-    if key.expires_at is not None:
-        window = min(window, (key.expires_at - datetime.now(timezone.utc)).total_seconds())
-        if window <= 0:
+    hmac_key = _key_hmac(raw_key)
+    with _AUTH_CACHE_LOCK:
+        if not _cache_usable():
             return
-    if len(_AUTH_CACHE) >= _AUTH_CACHE_MAX:
-        _AUTH_CACHE.clear()
-    _AUTH_CACHE[_key_hmac(raw_key)] = (time.monotonic() + window, key)
+        window = _AUTH_CACHE_TTL
+        if key.expires_at is not None:
+            window = min(window, (key.expires_at - datetime.now(timezone.utc)).total_seconds())
+            if window <= 0:
+                return
+        while len(_AUTH_CACHE) >= _AUTH_CACHE_MAX and hmac_key not in _AUTH_CACHE:
+            _AUTH_CACHE.popitem(last=False)
+        _AUTH_CACHE[hmac_key] = (time.monotonic() + window, key)
+        _AUTH_CACHE.move_to_end(hmac_key)
 
 
 _DEPLOYMENT_REGION = ""

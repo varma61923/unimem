@@ -254,3 +254,21 @@ class TestTheOperatorCommand:
         assert not await manage.harm_policy(org_id, "delete", session_factory=session_factory)
         async with session_scope(session_factory) as session:
             assert (await session.get(Organization, org_id)).harm_policy == "inform"
+
+
+async def test_withdraw_from_page_hydrates_only_once(session_factory, harmed, monkeypatch):
+    org_id, bad, good = harmed
+    await _set_policy(session_factory, org_id, "withdraw")
+    hydrate_calls = 0
+    real_hydrate = crud._hydrate
+
+    async def counting_hydrate(session, traces, *, brief=False):
+        nonlocal hydrate_calls
+        hydrate_calls += 1
+        return await real_hydrate(session, traces, brief=brief)
+
+    monkeypatch.setattr(crud, "_hydrate", counting_hydrate)
+    result = await _search(session_factory, org_id)
+    assert hydrate_calls == 1
+    assert good in {t["id"] for t in result["traces"]}
+    assert any(w["id"] == bad and w.get("title") for w in result["withdrawn"])

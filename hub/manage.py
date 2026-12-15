@@ -622,6 +622,44 @@ async def disable_user(
     return True
 
 
+async def erase_user(
+    user_id: str,
+    session_factory=None,
+    actor: str = audit.ACTOR_OPERATOR_CLI,
+) -> bool:
+    """Pseudonymize and revoke a user record in-place (GDPR Art. 17 erasure)."""
+    import hashlib
+
+    from hub.models import Notification, ScimGroupMembership
+
+    session_factory = session_factory or _default_session_factory()
+    async with session_scope(session_factory) as session:
+        user = await session.get(User, user_id, populate_existing=True, with_for_update=True)
+        if user is None:
+            print(f"error: no such user: {user_id}", file=sys.stderr)
+            return False
+        user_digest = hashlib.sha256(f"{user.org_id}:{user.id}".encode("utf-8")).hexdigest()[:24]
+        user.email = f"erased+{user_digest}@redacted.invalid"
+        user.display_name = ""
+        user.issuer = ""
+        user.external_subject = ""
+        if user.disabled_at is None:
+            user.disabled_at = datetime.now(timezone.utc)
+        await session.execute(delete(ScimGroupMembership).where(ScimGroupMembership.user_id == user_id))
+        await session.execute(delete(Notification).where(Notification.user_id == user_id))
+        await audit.record(
+            session,
+            actor=actor,
+            action="erase_user",
+            org_id=user.org_id,
+            target_type="user",
+            target_id=user_id,
+            summary=f"user PII erased and SSO/SCIM bindings removed (digest={user_digest})",
+        )
+    print(f"{user_id} personal data erased, SCIM group memberships and notifications cleared, and access disabled.")
+    return True
+
+
 async def enable_user(
     user_id: str,
     session_factory=None,
@@ -1789,6 +1827,22 @@ async def purge_subject_traces(org_id: str, subject_id: str, session_factory=Non
     return True
 
 
+async def export_subject_traces(org_id: str, subject_id: str, session_factory=None) -> bool:
+    """`export-subject-traces <org_id> <subject_id>` -> complete JSON DSAR bundle."""
+    import json
+
+    session_factory = session_factory or _default_session_factory()
+    async with session_scope(session_factory) as session:
+        bundle = await crud.export_subject_data(
+            session,
+            org_id,
+            subject_id,
+            actor=audit.ACTOR_OPERATOR_CLI,
+        )
+    print(json.dumps(bundle, sort_keys=True, indent=2))
+    return True
+
+
 async def purge_trace(
     trace_id: str,
     session_factory=None,
@@ -2881,6 +2935,7 @@ _COMMANDS: dict[str, tuple[Callable[..., Coroutine[object, object, object]], int
     "set-user-role": (set_user_role, 2, 2),
     "disable-user": (disable_user, 1, 1),
     "enable-user": (enable_user, 1, 1),
+    "erase-user": (erase_user, 1, 1),
     "link-sso": (link_sso, 3, 3),
     "unlink-sso": (unlink_sso, 1, 1),
     "audit-log": (audit_log, 0, 1),
@@ -2914,6 +2969,7 @@ _COMMANDS: dict[str, tuple[Callable[..., Coroutine[object, object, object]], int
     "search-content": (search_content, 2, 3),
     "tag-trace-subjects": (tag_trace_subjects, 2, 3),
     "find-subject-traces": (find_subject_traces, 2, 2),
+    "export-subject-traces": (export_subject_traces, 2, 2),
     "purge-subject-traces": (purge_subject_traces, 2, 2),
     "connector-add": (connector_add, 2, 3),
     "connector-list": (connector_list, 1, 1),
@@ -2948,6 +3004,7 @@ _COMMANDS: dict[str, tuple[Callable[..., Coroutine[object, object, object]], int
 }
 
 _DESTRUCTIVE_COMMANDS: dict[str, str] = {
+    "erase-user": "permanently pseudonymize/erase this user's PII, SCIM memberships, notifications, and SSO links",
     "purge-trace": "permanently delete this trace and its full amendment chain",
     "purge-org": "permanently delete this organization and everything scoped to it (api_keys, traces, votes)",
 }

@@ -11,21 +11,26 @@ from sqlalchemy import delete, func, select, update
 
 from hub import audit, events
 from hub.models import (
+    Assignment,
     AuditLogEntry,
+    Comment,
     HoldoutObservation,
     KnowledgeBaseSubmission,
     LegalHold,
+    Notification,
     Organization,
     RetentionPolicy,
     Trace,
     TraceRelation,
     Vote,
 )
+from unimem.configuration import getenv as _configuration_getenv
 
 _DIGEST_DOMAIN = "unimem-retention-plan-v1"
 _FIELD_SEP = "\x1f"
 
 STATUS_ANY = "any"
+HIPAA_AUDIT_LOG_FLOOR_DAYS = 2190
 
 # A century. Far beyond any real retention schedule, and well inside both the
 # Integer column and datetime arithmetic: an age past ~739,000 days made
@@ -171,6 +176,18 @@ def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
 
+def floor_days_for(kind: ObjectKind, *, compliance_profile: str | None = None) -> tuple[int, str]:
+    """Effective minimum retention days for ``kind``, enforcing HIPAA 6-year audit floor when active."""
+    profile = _configuration_getenv("HUB_COMPLIANCE_PROFILE", "") if compliance_profile is None else compliance_profile
+    regimes = {part.strip().lower() for part in str(profile).split("+") if part.strip()}
+    if "hipaa" in regimes and kind.name == "audit_log" and HIPAA_AUDIT_LOG_FLOOR_DAYS > kind.floor_days:
+        return (
+            HIPAA_AUDIT_LOG_FLOOR_DAYS,
+            "45 CFR §164.316(b)(2) requires at least 6 years (2190 days) retention for HIPAA audit logs",
+        )
+    return kind.floor_days, kind.floor_reason
+
+
 async def set_policy(
     session,
     org_id: str,
@@ -179,6 +196,7 @@ async def set_policy(
     *,
     status: str = STATUS_ANY,
     note: str = "",
+    compliance_profile: str | None = None,
 ) -> RetentionPolicy:
     """Create or update one org's policy for one (object type, status)."""
     kind = kind_or_error(object_type)
@@ -194,10 +212,10 @@ async def set_policy(
             f"a retention age may be at most {MAX_RETENTION_DAYS} days (asked for "
             f"{max_age_days}); to keep {kind.name} indefinitely, clear the policy instead"
         )
-    if max_age_days < kind.floor_days:
+    floor_days, floor_reason = floor_days_for(kind, compliance_profile=compliance_profile)
+    if max_age_days < floor_days:
         raise RetentionError(
-            f"{kind.name} cannot be retained for less than {kind.floor_days} "
-            f"days (asked for {max_age_days}): {kind.floor_reason}"
+            f"{kind.name} cannot be retained for less than {floor_days} days (asked for {max_age_days}): {floor_reason}"
         )
 
     await _lock_org(session, org_id)
@@ -522,8 +540,30 @@ async def apply(
         for offset in range(0, len(bucket.doomed), _DELETE_BATCH_SIZE):
             doomed = bucket.doomed[offset : offset + _DELETE_BATCH_SIZE]
             if model is Trace:
-                # Relations pointing at a purged trace carry no foreign key.
+                # Relations and polymorphic collaboration rows pointing at a
+                # purged trace carry no foreign key; clear them too.
                 await session.execute(delete(TraceRelation).where(TraceRelation.related_trace_id.in_(doomed)))
+                await session.execute(
+                    delete(Comment).where(
+                        Comment.org_id == org_id,
+                        Comment.target_type == "trace",
+                        Comment.target_id.in_(doomed),
+                    )
+                )
+                await session.execute(
+                    delete(Assignment).where(
+                        Assignment.org_id == org_id,
+                        Assignment.target_type == "trace",
+                        Assignment.target_id.in_(doomed),
+                    )
+                )
+                await session.execute(
+                    delete(Notification).where(
+                        Notification.org_id == org_id,
+                        Notification.target_type == "trace",
+                        Notification.target_id.in_(doomed),
+                    )
+                )
             result = await session.execute(delete(model).where(model.org_id == org_id, model.id.in_(doomed)))
             n_deleted += result.rowcount or 0
         if model is Trace and n_deleted:

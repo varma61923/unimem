@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from contextvars import ContextVar
 
 __all__ = [
     "AGENT_TYPES",
@@ -150,13 +151,30 @@ def is_within_directory(base_dir: str, candidate_path: str) -> bool:
     return candidate_real == base_real or candidate_real.startswith(base_prefix)
 
 
+BOUNDARY_MEMO: ContextVar[dict[tuple[str, str, bool], str] | None] = ContextVar("unimem_boundary_memo", default=None)
+
+
 def enforce_boundary(base_dir: str, candidate_path: str, allow_within: bool = True) -> str:
-    """Resolve a candidate path or raise PathTraversalError outside the boundary."""
+    """Resolve a candidate path or raise PathTraversalError outside the boundary.
+
+    Inside a batch scope (``BOUNDARY_MEMO`` set by a caller that snapshots one operation) a path that
+    already passed is not resolved again; failures are never memoized and nothing is cached outside a scope.
+    """
     if not base_dir:
         raise ValueError("base_dir must not be empty")
     if not candidate_path:
         raise ValueError("cannot read: candidate_path must not be empty")
+    memo = BOUNDARY_MEMO.get()
+    memo_key = (str(base_dir), str(candidate_path), allow_within)
+    if memo is not None and (known := memo.get(memo_key)) is not None:
+        return known
+    resolved = _resolve_boundary(base_dir, candidate_path, allow_within)
+    if memo is not None:
+        memo[memo_key] = resolved
+    return resolved
 
+
+def _resolve_boundary(base_dir: str, candidate_path: str, allow_within: bool) -> str:
     base_abs = os.path.abspath(str(base_dir))
     base_real = os.path.realpath(base_abs)
 

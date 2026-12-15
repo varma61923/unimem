@@ -41,17 +41,17 @@ def configure(app: Any, filename: str) -> None:
     if not filename:
         return
     path = Path(filename)
-    metadata = path.stat() if path.exists() else None
-    if (
-        not path.is_absolute()
-        or path.is_symlink()
-        or metadata is None
-        or not stat.S_ISREG(metadata.st_mode)
-        or metadata.st_uid != os.geteuid()
-        or metadata.st_mode & 0o022
-    ):
-        raise PermissionError("UniMem attestation configuration must be a deployment-owned absolute regular file")
-    with path.open("rb") as stream:
+    denied = "UniMem attestation configuration must be a deployment-owned absolute regular file"
+    if not path.is_absolute():
+        raise PermissionError(denied)
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    except OSError as exc:
+        raise PermissionError(denied) from exc
+    with os.fdopen(descriptor, "rb") as stream:
+        metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid() or metadata.st_mode & 0o022:
+            raise PermissionError(denied)
         raw = stream.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
         raise ValueError("UniMem attestation configuration exceeds 1 MiB")
@@ -149,7 +149,7 @@ def add_routes(
             body = await _body(request)
             allowed = {
                 "measurements-register": {"profile", "revoke"},
-                "measurements-list": set(),
+                "measurements-list": {"after"},
                 "challenge": {"measurement", "worker_key", "operation", "payload_digest", "participants"},
                 "key-release": {"request", "evidence"},
             }
@@ -159,11 +159,14 @@ def add_routes(
                 raise ValueError("UniMem unknown attestation fields; tenant identity comes from authentication")
             org = principal.org_id
             if operation == "measurements-list":
+                after = body.get("after", "")
+                if not isinstance(after, str) or len(after) > 256:
+                    raise ValueError("UniMem measurement cursor must be a short string")
                 async with session_scope(session_factory, org_id=org) as session:
                     rows = (
                         await session.execute(
                             select(AttestedMeasurement)
-                            .where(AttestedMeasurement.org_id == org)
+                            .where(AttestedMeasurement.org_id == org, AttestedMeasurement.measurement > after)
                             .order_by(AttestedMeasurement.measurement)
                             .limit(1025)
                         )
@@ -177,9 +180,9 @@ def add_routes(
                         }
                         for row in rows
                     ]
-                    if len(values) > 1024:
-                        raise ValueError("UniMem measurement catalog exceeds its export bound")
-                    return JSONResponse({"measurements": values})
+                    page = values[:1024]
+                    following = page[-1]["measurement"] if len(values) > 1024 else None
+                    return JSONResponse({"measurements": page, "next": following})
             if operation == "measurements-register":
                 build = keys.profile(body["profile"])
                 measurement = fp.digest(build)
@@ -277,11 +280,12 @@ def add_routes(
                     raise PermissionError("UniMem attestation nonce is missing, replayed or binds another request")
                 keys.validate_request(value)
                 challenge.consumed = True
+            # Unwrap outside any row lock so a slow KMS cannot block revocation;
+            # the release itself re-checks revocation under the measurement lock.
+            key = await asyncio.to_thread(provider.unwrap, org)
             async with session_scope(session_factory, org_id=org) as session:
-                # Revocation and actual unwrap serialize on the measurement row.
                 await enrolled(session, org, value["measurement"], options, lock=True)
                 keys.validate_request(value)
-                key = await asyncio.to_thread(provider.unwrap, org)
                 envelope = keys.seal_key(key, value)
                 anchor = await transparency.append(
                     session,

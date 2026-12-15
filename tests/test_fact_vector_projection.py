@@ -1,3 +1,4 @@
+import contextlib
 import json
 import sqlite3
 
@@ -57,7 +58,7 @@ def test_event_freshness_index_upgrades_existing_stores_and_bounds_revision_look
 
     # Model an older store whose schema predates the optional lookup index.
     fact_store.close_connections(root)
-    with sqlite3.connect(fact_store.database_path(root)) as connection:
+    with contextlib.closing(sqlite3.connect(fact_store.database_path(root))) as connection, connection:
         before = connection.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         connection.execute("DROP INDEX IF EXISTS event_fact_seq")
     fact_store.close_connections(root)

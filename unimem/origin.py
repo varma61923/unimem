@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import math
 from dataclasses import dataclass
 
 
@@ -105,23 +104,3 @@ def verify(receipt: dict, principals: dict[str, Principal], *, authority: str | 
 def corroboration(receipts: list[dict], principals: dict[str, Principal], *, digest: str) -> int:
     """Count configured independent organizations, not self-created identities."""
     return len({r["organization"] for r in receipts if r.get("digest") == digest and verify(r, principals)})
-
-
-def collusion_signals(votes: list[dict], *, agreement_threshold: float = 0.95) -> list[dict]:
-    """Descriptive co-voting flags requiring operator investigation, never guilt."""
-    if not math.isfinite(agreement_threshold) or not 0 <= agreement_threshold <= 1:
-        raise ValueError("agreement threshold must be in [0, 1]")
-    by_principal: dict[str, dict] = {}
-    for vote in votes:
-        by_principal.setdefault(vote["principal"], {})[vote["memory_id"]] = vote["value"]
-    result = []
-    names = sorted(by_principal)
-    for i, first in enumerate(names):
-        for second in names[i + 1 :]:
-            shared = set(by_principal[first]) & set(by_principal[second])
-            if len(shared) < 5:
-                continue
-            agreement = sum(by_principal[first][mid] == by_principal[second][mid] for mid in shared) / len(shared)
-            if agreement >= agreement_threshold:
-                result.append({"principals": [first, second], "shared": len(shared), "agreement": agreement})
-    return result

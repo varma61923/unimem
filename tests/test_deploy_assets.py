@@ -247,3 +247,22 @@ def test_terraform_is_formatted(cloud):
         text=True,
     )
     assert r.returncode == 0, r.stdout
+
+
+def test_helm_and_k8s_harden_migration_networkpolicy_and_service_account_tokens():
+    helm_deploy = Path(ROOT, "deploy/helm/unimem-hub/templates/deployment.yaml").read_text()
+    assert "automountServiceAccountToken: false" in helm_deploy
+
+    helm_migrate = Path(ROOT, "deploy/helm/unimem-hub/templates/migration-job.yaml").read_text()
+    assert "automountServiceAccountToken: false" in helm_migrate
+    assert "readOnlyRootFilesystem: true" in helm_migrate
+    assert "mountPath: /tmp" in helm_migrate
+    assert "limits:" in helm_migrate
+
+    netpol = Path(ROOT, "deploy/helm/unimem-hub/templates/networkpolicy.yaml").read_text()
+    assert "169.254.0.0/16" in netpol
+    assert "\n      {}\n" not in netpol
+
+    for rel in ("deploy/k8s/deployment.yaml", "deploy/k8s/migration-job.yaml"):
+        manifest = yaml.safe_load(Path(ROOT, rel).read_text())
+        assert manifest["spec"]["template"]["spec"]["automountServiceAccountToken"] is False

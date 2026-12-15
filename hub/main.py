@@ -49,6 +49,7 @@ def main() -> None:
         port=config.port,
         log_config=None,
         access_log=False,
+        server_header=False,
         timeout_graceful_shutdown=config.graceful_shutdown_seconds,
     )
 

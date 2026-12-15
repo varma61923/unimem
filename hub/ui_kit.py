@@ -735,7 +735,7 @@ d.addEventListener('keydown',function(e){
   if(typing(e.target)||e.ctrlKey||e.metaKey||e.altKey)return;
   if(e.key==='/'){var f=$('main input[type=search]')||$('main [data-filter]');if(f){e.preventDefault();f.focus();}return;}
   if(e.key==='g'){pendingG=Date.now();return;}
-  if(pendingG&&Date.now()-pendingG<1200){pendingG=0;var a=$('.side nav a[data-key="g '+e.key.toLowerCase()+'"]');
+  if(pendingG&&Date.now()-pendingG<1200){pendingG=0;var a=$('.side nav a[data-key="g '+CSS.escape(e.key.toLowerCase())+'"]');
     if(a){e.preventDefault();location.href=a.getAttribute('href');}}
 });
 })();</script>"""
@@ -761,7 +761,7 @@ def _as_datetime(value: object) -> datetime | None:
 def time_html(value: object, *, empty: str = "—") -> str:
     dt = _as_datetime(value)
     if dt is None:
-        return f'<span class="faint">{h(value) if value not in (None, "") else empty}</span>'
+        return f'<span class="faint">{h(value) if value not in (None, "") else h(empty)}</span>'
     label = f"{dt:%b} {dt.day}, {dt:%Y} {dt:%H:%M} UTC"
     return f'<time datetime="{dt.isoformat(timespec="seconds")}" title="{label}" data-rel>{label}</time>'
 
@@ -777,9 +777,9 @@ def meter(used: object, limit: object, *, quota: bool = True) -> str:
         used_f, limit_f = float(used or 0), float(limit or 0)
     except (TypeError, ValueError, OverflowError):
         return ""
-    if limit_f <= 0:
+    if not limit_f > 0 or not math.isfinite(used_f):
         return ""
-    share = used_f / limit_f
+    share = max(0.0, used_f / limit_f)
     tone = "" if not quota else (" bad" if share >= 1 else (" warn" if share >= 0.8 else ""))
     return (
         f'<div class="meter{tone}" role="img" aria-label="{share:.0%} of the limit used">'
@@ -821,6 +821,7 @@ def _table_view(caption: str, header: list[str], rows: list[list[str]]) -> str:
 
 def bar_chart(chart_id: str, weeks: list[str], values: list[int], *, title: str, unit: str) -> str:
     """Weekly counts as bars; one series, so no legend -- the title names it."""
+    chart_id = h(chart_id)
     width, height, left, right, top, bottom = 760, 200, 34, 8, 10, 26
     plot_w, plot_h = width - left - right, height - top - bottom
     peak, tick = _count_axis(max(values or [0]))
@@ -877,6 +878,7 @@ MIN_POINT_N = 5
 
 def rate_chart(chart_id: str, weeks: list[str], treated: list, control: list, *, title: str) -> str:
     """Weekly success rate with memory and without it, one shared 0-100% axis."""
+    chart_id = h(chart_id)
     width, height, left, right, top, bottom = 760, 220, 40, 112, 12, 26
     plot_w, plot_h = width - left - right, height - top - bottom
     n = max(1, len(weeks))
@@ -982,14 +984,25 @@ def rate_chart(chart_id: str, weeks: list[str], treated: list, control: list, *,
     return f'<div class="chart">{legend}<div class="plot">{"".join(parts)}</div>{table}</div>'
 
 
+def _finite(value: object) -> bool:
+    return isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _interval(effect: dict) -> tuple[float, float] | None:
+    ci = effect.get("ci_95")
+    if isinstance(ci, (list, tuple)) and len(ci) == 2 and all(_finite(v) for v in ci):
+        return float(ci[0]), float(ci[1])
+    return None
+
+
 def forest_plot(effects: list[dict]) -> str:
-    rows = [e for e in effects if isinstance(e.get("effect"), (int, float))]
+    rows = [e for e in effects if isinstance(e, dict) and _finite(e.get("effect"))]
     if not rows:
         return ""
     lows, highs = [0.0], [0.0]
     for e in rows:
-        ci = e.get("ci_95")
-        if isinstance(ci, (list, tuple)) and len(ci) == 2 and all(isinstance(v, (int, float)) for v in ci):
+        ci = _interval(e)
+        if ci:
             lows.append(float(ci[0]))
             highs.append(float(ci[1]))
         lows.append(float(e["effect"]))
@@ -1008,10 +1021,14 @@ def forest_plot(effects: list[dict]) -> str:
         '<div class="fh ft-h" role="columnheader">Effect on success rate, 95% interval</div>'
         '<div class="fh" role="columnheader" style="text-align:right">Estimate</div></div>'
     ]
+
+    def rate(value: object) -> float:
+        return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else 0.0
+
     zero = pos(0.0)
     for e in rows:
         effect = float(e["effect"])
-        ci = e.get("ci_95") if isinstance(e.get("ci_95"), (list, tuple)) else None
+        ci = _interval(e)
         verdict = str(e.get("verdict") or "")
         significant = bool(e.get("significant"))
         if verdict == "HURTS" or (significant and effect < 0):
@@ -1024,8 +1041,8 @@ def forest_plot(effects: list[dict]) -> str:
         ci_text = f"[{ci[0]:+.1%}, {ci[1]:+.1%}]" if ci else ""
         tip = (
             f"{name}\nEffect {effect:+.1%} {ci_text}\n"
-            f"With: {e.get('rate_injected', 0):.0%} (n={e.get('n_injected', 0)}) · "
-            f"Without: {e.get('rate_withheld', 0):.0%} (n={e.get('n_withheld', 0)})"
+            f"With: {rate(e.get('rate_injected')):.0%} (n={e.get('n_injected', 0)}) · "
+            f"Without: {rate(e.get('rate_withheld')):.0%} (n={e.get('n_withheld', 0)})"
         )
         track = [
             f'<svg class="{tone}" viewBox="0 0 100 22" preserveAspectRatio="none" aria-hidden="true">'

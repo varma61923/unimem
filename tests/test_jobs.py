@@ -1,6 +1,7 @@
 """The durable job queue: enqueue, dedupe, claim with lease, retries with backoff,
 dead jobs, handlers, the daemon hook, the CLI, and the batch API's fallback."""
 
+import contextlib
 import json
 import sqlite3
 import subprocess
@@ -203,7 +204,7 @@ def test_live_worker_renews_lease_and_stops_heartbeat(root, monkeypatch):
 
 
 def test_queue_migrates_legacy_schema_without_losing_jobs(root, flaky):
-    with sqlite3.connect(jobs.db_path(root)) as db:
+    with contextlib.closing(sqlite3.connect(jobs.db_path(root))) as db, db:
         db.executescript(jobs._SCHEMA.replace("    lease_token TEXT,\n", ""))
         db.execute(
             "INSERT INTO jobs (id, kind, payload, run_after, created, updated) VALUES (?, ?, ?, 0, 0, 0)",

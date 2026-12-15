@@ -216,9 +216,44 @@ class HubConfig:
 
     log_level: str = "INFO"
 
+    compliance_profile: str = ""
+    redact_pii: bool = False
+    console_idle_timeout_seconds: int = 900
+    audit_read_access: bool = False
+    deployment_mode: str = "onprem"
+
+    @property
+    def compliance_regimes(self) -> frozenset[str]:
+        if not self.compliance_profile:
+            return frozenset()
+        return frozenset(part.strip().lower() for part in self.compliance_profile.split("+") if part.strip())
+
+    @property
+    def hipaa_active(self) -> bool:
+        return "hipaa" in self.compliance_regimes
+
+    @property
+    def gdpr_active(self) -> bool:
+        return "gdpr" in self.compliance_regimes
+
     def __post_init__(self) -> None:
+        if self.deployment_mode not in ("onprem", "saas", "sovereign-airgapped"):
+            raise ValueError(
+                f"HUB_DEPLOYMENT_MODE must be 'onprem', 'saas', or 'sovereign-airgapped', got {self.deployment_mode!r}"
+            )
         if self.rate_limit_backend not in ("memory", "postgres"):
             raise ValueError(f"HUB_RATE_LIMIT_BACKEND must be 'memory' or 'postgres', got {self.rate_limit_backend!r}")
+        if self.compliance_profile:
+            parts = {part.strip().lower() for part in self.compliance_profile.split("+") if part.strip()}
+            if not parts or not parts <= {"gdpr", "hipaa"}:
+                raise ValueError(
+                    "HUB_COMPLIANCE_PROFILE must be '', 'gdpr', 'hipaa', or 'gdpr+hipaa', "
+                    f"got {self.compliance_profile!r}"
+                )
+        if self.hipaa_active and (self.console_idle_timeout_seconds <= 0 or self.console_idle_timeout_seconds > 3600):
+            raise ValueError(
+                "HIPAA compliance profile requires HUB_CONSOLE_IDLE_TIMEOUT_SECONDS between 1 and 3600 seconds"
+            )
         if self.commons_signing_key and len(self.commons_signing_key.encode("utf-8")) < 32:
             raise ValueError("HUB_COMMONS_SIGNING_KEY must contain at least 32 bytes")
         if not self.commons_signing_key_id or len(self.commons_signing_key_id) > 128:
@@ -283,6 +318,12 @@ class HubConfig:
 
         kms_options = {name: _configuration_getenv(name, "") for name in ("HUB_KMS_KEY_ID", "HUB_KMS_REGION")}
         encryption_key, encryption_key_previous = kms.resolve(kms_options, env_secret)
+        compliance_profile = _configuration_getenv("HUB_COMPLIANCE_PROFILE", "").strip().lower()
+        regimes = {part.strip() for part in compliance_profile.split("+") if part.strip()}
+        default_redact_pii = bool(regimes & {"gdpr", "hipaa"}) or (
+            _configuration_getenv("UNIMEM_REDACT_PII", "").strip().lower() in {"1", "true", "yes", "on"}
+        )
+        default_audit_reads = "hipaa" in regimes
         return cls(
             database_url=database_url,
             host=_configuration_getenv("HUB_HOST", "127.0.0.1"),
@@ -360,4 +401,9 @@ class HubConfig:
             ),
             webhook_scheduler_batch_size=_env_int_in_range("HUB_WEBHOOK_SCHEDULER_BATCH_SIZE", 100, 1, 10_000),
             log_level=_configuration_getenv("HUB_LOG_LEVEL", "INFO"),
+            compliance_profile=compliance_profile,
+            redact_pii=_env_bool("HUB_REDACT_PII", default_redact_pii),
+            console_idle_timeout_seconds=_env_int_in_range("HUB_CONSOLE_IDLE_TIMEOUT_SECONDS", 900, 0, 86_400),
+            audit_read_access=_env_bool("HUB_AUDIT_READ_ACCESS", default_audit_reads),
+            deployment_mode=(_configuration_getenv("HUB_DEPLOYMENT_MODE", "") or "").strip() or "onprem",
         )

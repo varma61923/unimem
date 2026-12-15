@@ -952,7 +952,7 @@ def search(
     if limit <= 0 or (selected == "bm25-v1" and not terms):
         return []
     with transaction(root) as facts:
-        lineage_blocked = memory_authority.lineage_checker(root)
+        admitted = memory_authority.fact_read_checker(root, include_forgotten=include_forgotten)
 
         def eligible(fact):
             return (
@@ -966,7 +966,7 @@ def search(
                     else h._known_at(fact, known) and (not as_of or h._valid_at(fact, moment))
                 )
                 and (show_expired or not h._is_expired(fact, moment))
-                and (include_forgotten or not lineage_blocked(fact.id))
+                and admitted(fact)
             )
 
         candidates: set[str] = set()
@@ -1107,6 +1107,7 @@ def fts_candidates(
         parameters.append(max(1000, min(10000, limit * 10)))
         rows = facts.connection.execute(statement, parameters)
         resolver = EvidenceResolver(root, facts, as_of=as_of)
+        admitted = memory_authority.fact_read_checker(root)
         result = []
         for identity, score in rows:
             fact = facts[identity]
@@ -1119,7 +1120,7 @@ def fts_candidates(
                 or not h._valid_at(fact, moment)
                 or h._is_expired(fact, moment)
                 or not memory_control.matches(fact.scopes, context or [])
-                or not memory_authority.permits(root, fact)
+                or not admitted(fact)
                 or fact.evidence_bound
                 and not resolver.assess(identity).eligible
             ):

@@ -218,7 +218,8 @@ def _print_withdrawn(slugs: list[str], harmful: dict[str, dict]) -> None:
     for slug in slugs:
         ev = harmful.get(slug, {})
         effect = ev.get("effect")
-        lo, hi = (ev.get("ci_95") or [None, None])[:2]
+        ci_vals = ev.get("ci_95")
+        lo, hi = (ci_vals[0], ci_vals[1]) if ci_vals and len(ci_vals) >= 2 else (None, None)
         figure = f"effect {effect:+.1%}" if isinstance(effect, (int, float)) else "HURTS"
         if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
             figure += f", 95% CI {lo:+.1%} to {hi:+.1%}"

@@ -117,10 +117,10 @@ def test_response_limit_is_enforced_without_silent_truncation(monkeypatch, size,
     response.headers = {"Content-Type": "text/plain"}
     monkeypatch.setattr(web_crawler._OPENER, "open", lambda *args, **kwargs: response)
     if accepted:
-        assert web_crawler._get("http://localhost/page", "bot", 1, 10)[1] == b"x" * size
+        assert web_crawler._get("https://93.184.216.34/page", "bot", 1, 10)[1] == b"x" * size
     else:
         with pytest.raises(ValueError, match="size limit"):
-            web_crawler._get("http://localhost/page", "bot", 1, 10)
+            web_crawler._get("https://93.184.216.34/page", "bot", 1, 10)
 
 
 def test_oversized_robots_fails_closed(monkeypatch):
@@ -170,3 +170,10 @@ class TestHtmlConversionIsLinear:
         # would drift and cut the page in the wrong places.
         page = "İ" * 50 + "<script>hidden</script><h1>Kept</h1>"
         assert _html_to_markdown_text(page) == "İ" * 50 + "\n\n# Kept"
+
+
+@pytest.mark.parametrize("target", ["http://localhost./secret", "http://sub.localhost./secret"])
+def test_trailing_dot_localhost_redirect_is_refused(target):
+    request = urllib.request.Request("https://docs.example.com/start")
+    with pytest.raises(ValueError, match="non-public"):
+        web_crawler._HttpOnlyRedirects().redirect_request(request, None, 302, "Found", {}, target)

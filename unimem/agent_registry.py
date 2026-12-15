@@ -61,6 +61,9 @@ def signup(root: str, agent_id: str, *, labels: list[str] | None = None) -> dict
         agents = load(root)
         if agent_id in agents:
             raise ValueError("agent already registered; credentials cannot be replayed")
+        from unimem import entitlements
+
+        entitlements.assert_agent_quota(sum(1 for row in agents.values() if not row.get("revoked", False)))
         token = "cta_" + secrets.token_urlsafe(32)
         row = {
             "id": agent_id,

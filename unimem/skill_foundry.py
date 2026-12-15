@@ -29,7 +29,8 @@ class Sandbox(Protocol):
 def metadata(name: str, description: str) -> dict[str, str]:
     if not isinstance(name, str) or re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) is None or len(name) > 64:
         raise ValueError("UniMem Agent Skills names require a lowercase, single-hyphen-separated slug")
-    fp.text(description, "Agent Skills description", 1024)
+    if not fp.text(description, "Agent Skills description", 1024).strip():
+        raise ValueError("UniMem Agent Skills descriptions must not be blank")
     return {"name": name, "description": description}
 
 
@@ -63,7 +64,7 @@ def candidate(
     fields = metadata(name, description)
     value = (inducer or template)(trajectories, name=name)
     fp.wire(value)
-    if set(value) != {"format", "body"} or value["format"] not in ("prose", "program"):
+    if not isinstance(value, dict) or set(value) != {"format", "body"} or value["format"] not in ("prose", "program"):
         raise ValueError("UniMem inducer must return format and body only")
     body = fp.text(value["body"], "candidate skill body", 48000)
     return {

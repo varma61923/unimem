@@ -275,16 +275,18 @@ class TestReason:
         assert late.id in out["followups"][0]["found"]
         assert "untrusted reference data" in calls[1]
 
-    def test_an_invalid_model_follow_up_is_refused(self, root):
-        corpus(root)
+    @pytest.mark.parametrize("reply", [json.dumps({"answerable": "maybe"}), "not json", "[1]"])
+    def test_an_invalid_model_follow_up_is_refused(self, root, reply):
+        facts = corpus(root)
 
         def complete(prompt):
             if "sub-questions" in prompt:
                 return json.dumps({"subquestions": ["x?"]}), {}
-            return json.dumps({"answerable": "maybe"}), {}
+            return reply, {}
 
-        with pytest.raises(ValueError):
-            multihop.reason(root, QUESTION, complete=complete)
+        out = multihop.reason(root, QUESTION, complete=complete)
+        assert out["followups"] == [{"round": 1, "answerable": None, "query": None, "error": "unusable reply"}]
+        assert facts["answer"].id in {row["id"] for row in out["results"]}
 
 
 class TestPprRetriever:

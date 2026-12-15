@@ -3,7 +3,6 @@ from __future__ import annotations
 import urllib.parse
 import uuid
 
-import httpx
 import pytest
 import pytest_asyncio
 from starlette.applications import Starlette
@@ -12,6 +11,7 @@ from hub import alerts as alerts_module
 from hub import auth, console, events, incidents, rbac
 from hub.db import session_scope
 from hub.models import AlertRule, ApiKey, IncidentSnapshot, LegalHold, Organization, User, WebhookEndpoint
+from hub.tests.test_console import _client as _console_client
 from unimem import frontier_protocol as fp
 
 pytestmark = pytest.mark.asyncio
@@ -139,7 +139,7 @@ async def test_org_a_cannot_touch_org_b_through_any_id_route(session_factory, co
     app = _app(session_factory, config)
     before = await _snapshot(session_factory, tenants)
     attempted = 0
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with _console_client(app, secret=SECRET) as client:
         signed = await client.post(f"{console.CONSOLE_PATH}/signin", data={"api_key": tenants["a_raw_key"]})
         assert signed.status_code in (200, 303)
         for method, template, params in _param_routes(app):
@@ -178,7 +178,7 @@ async def test_no_admin_route_returns_5xx_for_a_malformed_id(session_factory, co
     headers = {"Authorization": "Basic " + base64.b64encode(b"op:s3cret").decode()}
     routes = _param_routes(app)
     assert routes
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with _console_client(app, secret=SECRET) as client:
         for method, template, params in routes:
             for value in HOSTILE_IDS[1:]:
                 path = template.replace("{" + params[0] + "}", urllib.parse.quote(value, safe=""))
@@ -200,7 +200,7 @@ async def test_rotating_a_revoked_key_from_the_console_changes_nothing(session_f
         issued = await auth.issue_api_key(session, a_org)
         await auth.revoke_api_key(session, issued.key_id)
     app = _app(session_factory, config)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with _console_client(app, secret=SECRET) as client:
         await client.post(f"{console.CONSOLE_PATH}/signin", data={"api_key": tenants["a_raw_key"]})
         async with session_scope(session_factory) as session:
             before = (await session.execute(select(func.count()).select_from(ApiKey))).scalar_one()
@@ -226,7 +226,7 @@ async def test_no_scim_route_returns_5xx_for_a_malformed_id(session_factory, con
     headers = {"Authorization": f"Bearer {issued.raw_key}", "Content-Type": "application/scim+json"}
     routes = _param_routes(app)
     assert {t for _m, t, _p in routes} == {"/scim/v2/Users/{user_id}", "/scim/v2/Groups/{group_id}"}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with _console_client(app, secret=SECRET) as client:
         for method, template, params in routes:
             for value in HOSTILE_IDS[1:]:
                 path = template.replace("{" + params[0] + "}", urllib.parse.quote(value, safe=""))

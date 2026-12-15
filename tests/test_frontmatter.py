@@ -203,6 +203,14 @@ class TestFrontmatterMalformedInput:
         with pytest.raises(frontmatter.FrontmatterError):
             frontmatter.read(str(path))
 
+    def test_deeply_nested_flow_yaml_is_a_frontmatter_error(self, tmp_path):
+        from unimem import frontmatter
+
+        path = tmp_path / "deep.md"
+        path.write_text("---\nkey: " + "[" * 600 + "]" * 600 + "\n---\nbody\n", encoding="utf-8")
+        with pytest.raises(frontmatter.FrontmatterError):
+            frontmatter.read(str(path))
+
     def test_frontmatter_error_is_a_value_error(self, tmp_path):
         from unimem import frontmatter
 
@@ -296,6 +304,27 @@ class TestFrontmatterRejectsYamlAnchorsAndAliases:
         )
         fm, body = frontmatter.read(str(path))
         assert fm == {"title": "Something", "tags": ["a", "b", "c"], "status": "active"}
+
+    def test_the_writer_never_emits_anchors_for_shared_objects(self, tmp_path):
+        from unimem import frontmatter
+
+        shared = ["a", "b"]
+        nested = {"tags": shared}
+        path = tmp_path / "shared.md"
+        frontmatter.write(
+            str(path),
+            {"first": shared, "second": shared, "nested": nested, "again": nested},
+            "body\n",
+        )
+        assert "&id" not in path.read_text(encoding="utf-8")
+        fm, body = frontmatter.read(str(path))
+        assert fm == {
+            "first": ["a", "b"],
+            "second": ["a", "b"],
+            "nested": {"tags": ["a", "b"]},
+            "again": {"tags": ["a", "b"]},
+        }
+        assert body == "body\n"
 
 
 class TestFrontmatterYaml11BoolCoercion:

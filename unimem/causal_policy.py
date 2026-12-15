@@ -7,11 +7,10 @@ estimate. These experimental estimates are never accepted as billing proof.
 
 from __future__ import annotations
 
-import hashlib
 import math
 import os
 import random
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 
 from unimem import _jsonl, paths
 
@@ -155,31 +154,6 @@ def read(root: str) -> list[dict]:
         else:
             rows[key] = row
     return list(rows.values())
-
-
-def ablation_probe(
-    memory: Sequence[str], answer: Callable[[Sequence[str]], float], *, seed: int, probes: int = 8
-) -> list[dict]:
-    """Offline deletion-and-reanswer credits, paired with their raw baseline.
-
-    The evaluator must score externally; these local probes are sensitivity
-    evidence, not a replacement for randomised live-outcome measurement.
-    """
-    rng = random.Random(seed)
-    full = float(answer(memory))
-    results = []
-    for idx in rng.sample(range(len(memory)), min(max(0, probes), len(memory))):
-        score = float(answer([text for i, text in enumerate(memory) if i != idx]))
-        results.append(
-            {
-                "index": idx,
-                "credit": full - score,
-                "full": full,
-                "ablated": score,
-                "memory_digest": hashlib.sha256(memory[idx].encode()).hexdigest(),
-            }
-        )
-    return results
 
 
 def attribute_failure(*, plan_valid: bool | None, execution_valid: bool | None) -> str:

@@ -359,3 +359,35 @@ async def test_a_rolled_back_revocation_notifies_no_one(session_factory, config,
         assert await _until(lambda: bool(received))
     finally:
         await conn.close()
+
+
+async def test_auth_cache_lru_evicts_oldest_used_entry(monkeypatch):
+    auth.configure_auth_cache(30)
+    monkeypatch.setattr(auth, "_AUTH_CACHE_MAX", 2)
+    try:
+        auth._remember("unimem_live_1", auth.AuthenticatedKey(org_id="o1", key_prefix="p1"))
+        auth._remember("unimem_live_2", auth.AuthenticatedKey(org_id="o2", key_prefix="p2"))
+        assert auth.cached_key("unimem_live_1") is not None
+        auth._remember("unimem_live_3", auth.AuthenticatedKey(org_id="o3", key_prefix="p3"))
+        assert auth.cached_key("unimem_live_1") is not None
+        assert auth.cached_key("unimem_live_2") is None
+        assert auth.cached_key("unimem_live_3") is not None
+    finally:
+        auth.configure_auth_cache(0)
+
+
+async def test_auth_cache_is_thread_safe():
+    from concurrent.futures import ThreadPoolExecutor
+
+    auth.configure_auth_cache(30)
+    try:
+
+        def worker(i: int) -> None:
+            raw = f"unimem_live_t{i % 16}"
+            auth._remember(raw, auth.AuthenticatedKey(org_id=f"o{i % 4}", key_prefix=f"p{i % 4}"))
+            auth.cached_key(raw)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(worker, range(200)))
+    finally:
+        auth.configure_auth_cache(0)

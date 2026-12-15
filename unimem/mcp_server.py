@@ -214,13 +214,18 @@ async def _run_cli_async(command: str, argv: list[str]) -> tuple[int, str, str]:
     """
 
     def invoke() -> tuple[int, str, str]:
-        completed = subprocess.run(
-            [sys.executable, "-m", "unimem.cli", command, *argv],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return completed.returncode, completed.stdout, completed.stderr
+        timeout = 60.0
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-m", "unimem.cli", command, *argv],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout,
+            )
+            return completed.returncode, (completed.stdout or "")[:256_000], (completed.stderr or "")[:256_000]
+        except subprocess.TimeoutExpired:
+            return 124, "", f"command {command} timed out after {timeout:.0f}s"
 
     return await STORE_WORKERS.run(invoke)
 
@@ -551,7 +556,7 @@ def build_server(root: str, *, allow_approval: bool = True):
                 "not include. Install it with:  pip install 'unimem[serve]'"
             ) from exc
 
-    from unimem import telemetry
+    from unimem import entitlements, telemetry
 
     _register_tool = mcp.tool
 
@@ -559,6 +564,9 @@ def build_server(root: str, *, allow_approval: bool = True):
         decorate = _register_tool(*args, **kwargs)
 
         def register(func):
+            feature = entitlements.tool_feature(func.__name__)
+            if feature:
+                func = _entitled(func, feature)
             # Resolve the optional SDK's Context class only while constructing
             # the server. Its annotation tells the SDK to inject request state
             # and omit ctx from the public tool argument schema.
@@ -568,15 +576,45 @@ def build_server(root: str, *, allow_approval: bool = True):
                     # tools without exposing request context. Keep progress
                     # disabled and hide the optional internal argument there.
                     wrapped = telemetry.wrap_tool(func)
-                    signature = inspect.signature(func)
-                    wrapped.__signature__ = signature.replace(
-                        parameters=[p for name, p in signature.parameters.items() if name != "ctx"]
-                    )
+                    try:
+                        signature = inspect.signature(func)
+                        wrapped.__signature__ = signature.replace(
+                            parameters=[p for name, p in signature.parameters.items() if name != "ctx"]
+                        )
+                    except (ValueError, TypeError):
+                        pass
                     return decorate(_capacity_guard(wrapped))
                 func.__annotations__["ctx"] = MCPContext
-            return decorate(_capacity_guard(telemetry.wrap_tool(func)))
+            registered = _capacity_guard(telemetry.wrap_tool(func))
+            # Python 3.14's functools.wraps copies the lazy `__annotate__`, not the
+            # (mutated) `__annotations__` dict, so wrappers would re-derive `ctx: "Any"`
+            # and the SDK would publish ctx as a tool argument. Pin the real annotations.
+            registered.__annotations__ = dict(func.__annotations__)
+            return decorate(registered)
 
         return register
+
+    def _entitled(func, feature):
+        def locked():
+            try:
+                entitlements.require(feature)
+            except entitlements.FeatureLocked as exc:
+                return _err(str(exc), code="upgrade_required", feature=feature, plan=exc.plan)
+            return None
+
+        if inspect.iscoroutinefunction(func):
+
+            @functools.wraps(func)
+            async def gated_async(*args, **kwargs):
+                return locked() or await func(*args, **kwargs)
+
+            return gated_async
+
+        @functools.wraps(func)
+        def gated(*args, **kwargs):
+            return locked() or func(*args, **kwargs)
+
+        return gated
 
     def _capacity_guard(func):
         @functools.wraps(func)
@@ -1241,9 +1279,16 @@ def build_server(root: str, *, allow_approval: bool = True):
         if rc != 0:
             return _err(err.strip() or "capture refused this trace.")
         path = out.strip().splitlines()[-1] if out.strip() else ""
-        if not path or not os.path.exists(path):
+
+        def _read_trace_info() -> dict | None:
+            if not path or not os.path.exists(path):
+                return None
+            instance, _ = trace_io.read(path)
+            return instance
+
+        instance = await STORE_WORKERS.run(_read_trace_info)
+        if instance is None:
             return _err(f"capture reported success but wrote no readable trace: {out!r}")
-        instance, _ = trace_io.read(path)
         recorded = dict(instance.get("outcome") or {})
         return _ok(
             trace_id=instance.get("id"),
@@ -1288,7 +1333,7 @@ def build_server(root: str, *, allow_approval: bool = True):
         Traces already covered by an existing lesson are skipped, so running
         this repeatedly does not re-propose what is already curated.
         """
-        before = set(glob.glob(os.path.join(paths.lessons_dir(root), "lesson_*.md")))
+        before = await STORE_WORKERS.run(lambda: set(glob.glob(os.path.join(paths.lessons_dir(root), "lesson_*.md"))))
         argv = [
             "--dest",
             root,
@@ -1312,23 +1357,25 @@ def build_server(root: str, *, allow_approval: bool = True):
         if rc != 0:
             return _err(err.strip() or out.strip() or "distill failed.")
 
-        written = []
-        for path in sorted(set(glob.glob(os.path.join(paths.lessons_dir(root), "lesson_*.md"))) - before):
-            try:
-                fm, body = frontmatter.read(path)
-            except Exception:  # noqa: BLE001
-                continue
-            written.append(
-                {
-                    "slug": fm.get("name"),
-                    "description": fm.get("description"),
-                    "from_traces": len(fm.get("source_traces") or []),
-                    "tags": list(fm.get("tags") or []),
-                    "unfilled": templates.unfilled_placeholders(fm, body),
-                }
-            )
+        def _collect_written() -> tuple[list[dict], int]:
+            items = []
+            for path in sorted(set(glob.glob(os.path.join(paths.lessons_dir(root), "lesson_*.md"))) - before):
+                try:
+                    fm, body = frontmatter.read(path)
+                except Exception:  # noqa: BLE001
+                    continue
+                items.append(
+                    {
+                        "slug": fm.get("name"),
+                        "description": fm.get("description"),
+                        "from_traces": len(fm.get("source_traces") or []),
+                        "tags": list(fm.get("tags") or []),
+                        "unfilled": templates.unfilled_placeholders(fm, body),
+                    }
+                )
+            return items, len(load_trace_candidates(root, None))
 
-        n_traces = len(load_trace_candidates(root, None))
+        written, n_traces = await STORE_WORKERS.run(_collect_written)
         if not written:
             return _ok(
                 candidates=[], n_traces=n_traces, note=(out.strip().splitlines() or ["No repeated pattern yet."])[-1]
@@ -1894,24 +1941,29 @@ def build_server(root: str, *, allow_approval: bool = True):
 
         try:
             labels = context or []
-            change_stream.subscribe(
-                root,
-                identity,
-                context=labels,
-                namespace=namespace,
-                entity=entity,
-                predicate=predicate,
-                ack_seconds=ack_seconds,
-            )
-            result = change_stream.poll(root, identity, cursor=cursor, context=labels)
-            store.put(
-                root,
-                "stream-views",
-                identity,
-                {"cursor": cursor},
-                scopes=labels,
-                sources=[store.reference("stream-subscriptions", identity)],
-            )
+
+            def _subscribe_and_poll() -> dict:
+                change_stream.subscribe(
+                    root,
+                    identity,
+                    context=labels,
+                    namespace=namespace,
+                    entity=entity,
+                    predicate=predicate,
+                    ack_seconds=ack_seconds,
+                )
+                polled = change_stream.poll(root, identity, cursor=cursor, context=labels)
+                store.put(
+                    root,
+                    "stream-views",
+                    identity,
+                    {"cursor": cursor},
+                    scopes=labels,
+                    sources=[store.reference("stream-subscriptions", identity)],
+                )
+                return polled
+
+            result = await STORE_WORKERS.run(_subscribe_and_poll)
             try:
                 connection = getattr(ctx, "connection", None) or getattr(ctx, "session", None)
             except (RuntimeError, ValueError):
@@ -3583,8 +3635,8 @@ def build_server(root: str, *, allow_approval: bool = True):
         )
 
     if hasattr(mcp, "resource"):
+        from unimem import _mcp_resource_callable
 
-        @mcp.resource("unimem://beliefs/{identity}")
         def belief_diff(identity: str) -> str:
             """Current admitted diff for the registered subscription cursor."""
             from unimem import change_stream
@@ -3600,6 +3652,8 @@ def build_server(root: str, *, allow_approval: bool = True):
                 allow_nan=False,
                 separators=(",", ":"),
             )
+
+        mcp.resource("unimem://beliefs/{identity}")(_mcp_resource_callable(belief_diff))
 
         lowlevel = getattr(mcp, "_lowlevel_server", None) or getattr(mcp, "_mcp_server", None)
         if lowlevel is not None and hasattr(lowlevel, "add_request_handler"):
@@ -3627,12 +3681,12 @@ def build_server(root: str, *, allow_approval: bool = True):
                 return identity, metadata["scopes"], view["cursor"]
 
             async def native_belief_subscribe(ctx, params):
-                identity, labels, cursor = subscribed_identity(params.uri)
+                identity, labels, cursor = await STORE_WORKERS.run(subscribed_identity, params.uri)
                 start_belief_watch(identity, ctx.session, cursor, labels)
                 return mcp_types.EmptyResult()
 
             async def native_belief_unsubscribe(ctx, params):
-                identity, _labels, _cursor = subscribed_identity(params.uri)
+                identity, _labels, _cursor = await STORE_WORKERS.run(subscribed_identity, params.uri)
                 task = belief_watchers.pop(identity, None)
                 if task is not None:
                     task.cancel()
@@ -3645,7 +3699,6 @@ def build_server(root: str, *, allow_approval: bool = True):
                 "resources/unsubscribe", mcp_types.UnsubscribeRequestParams, native_belief_unsubscribe
             )
 
-        @mcp.resource("unimem://profile")
         def active_space_profile() -> str:
             """Synthesized active space profile combining working memory blocks,
             high-confidence facts, and fleet status.
@@ -3679,14 +3732,20 @@ def build_server(root: str, *, allow_approval: bool = True):
             lines.append(f"- Raw Traces: {status.traces}")
             return "\n".join(lines)
 
-        @mcp.resource("unimem://graph")
+        mcp.resource("unimem://profile")(_mcp_resource_callable(active_space_profile))
+
         def active_knowledge_graph() -> str:
             """Active knowledge graph rendered as Mermaid diagram and entity edges."""
             return graph_mod.export_mermaid(root)
 
+        mcp.resource("unimem://graph")(_mcp_resource_callable(active_knowledge_graph))
+
     if hasattr(mcp, "call_tool"):
         _orig_call_tool = mcp.call_tool
-        _accepts_context = "context" in inspect.signature(_orig_call_tool).parameters
+        try:
+            _accepts_context = "context" in inspect.signature(_orig_call_tool).parameters
+        except (ValueError, TypeError):
+            _accepts_context = False
 
         async def _call_tool_compat(name: str, arguments: dict | None = None, *args: Any, **kwargs: Any):
             # SDK v2 passes a request-scoped Context; forwarding it preserves
@@ -3712,18 +3771,24 @@ def build_server(root: str, *, allow_approval: bool = True):
 
 
 _SECTION_PATTERNS: dict[str, re.Pattern] = {}
+_SECTION_PATTERNS_LOCK = threading.Lock()
 
 
 def _section_pattern(name: str) -> re.Pattern:
     """Compiled `## <name>` matcher, cached: one compile per section name."""
-    pattern = _SECTION_PATTERNS.get(name)
+    with _SECTION_PATTERNS_LOCK:
+        pattern = _SECTION_PATTERNS.get(name)
     if pattern is None:
         pattern = re.compile(
             rf"^(##\s*{re.escape(name)}\s*\n)(.*?)(?=\n##\s|\Z)",
             re.DOTALL | re.MULTILINE | re.IGNORECASE,
         )
-        if len(_SECTION_PATTERNS) < 64:
-            _SECTION_PATTERNS[name] = pattern
+        with _SECTION_PATTERNS_LOCK:
+            existing = _SECTION_PATTERNS.get(name)
+            if existing is not None:
+                return existing
+            if len(_SECTION_PATTERNS) < 64:
+                _SECTION_PATTERNS[name] = pattern
     return pattern
 
 

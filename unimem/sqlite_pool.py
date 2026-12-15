@@ -102,17 +102,30 @@ class ConnectionPool:
 
     def borrow(self, path: str) -> tuple[Key, Connection, int]:
         canonical = os.path.realpath(path)
-        stamp = os.stat(canonical)
+        connection: Connection | None = None
+        try:
+            stamp = os.stat(canonical)
+        except FileNotFoundError:
+            connection = self.open_connection(canonical)
+            stamp = os.stat(canonical)
         key = (canonical, stamp.st_dev, stamp.st_ino)
         with self.lock:
             for old in list(self.idle):
                 if old[0] == canonical and old != key:
                     self.idle.pop(old).close()
-            connection = self.idle.pop(key, None)
+            if connection is None:
+                connection = self.idle.pop(key, None)
             generation = self.generation
         return key, connection if connection is not None else self.open_connection(canonical), generation
 
     def release(self, key: Key, connection: Connection, generation: int) -> None:
+        try:
+            if connection.in_transaction:
+                connection.rollback()
+            connection.close_cursors()
+        except sqlite3.Error:
+            connection.close()
+            return
         try:
             stamp = os.stat(key[0])
             unchanged = (stamp.st_dev, stamp.st_ino) == key[1:]

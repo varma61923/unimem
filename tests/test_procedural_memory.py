@@ -102,8 +102,9 @@ def test_format_procedural_memory_budget_constraint():
     assert len(unbounded) > 4000
 
     # With tight budget
-    constrained = format_procedural_memory(mem, token_budget=200)
+    constrained = format_procedural_memory(mem, token_budget=300)
     assert "(budget-constrained)" in constrained
+    assert len(constrained) <= 300 * 4
     assert "[truncated for token budget]" in constrained
     # Recent steps should still have full output
     assert "A" * 500 in constrained
