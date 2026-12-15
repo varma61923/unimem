@@ -23,7 +23,12 @@ export interface UniMemCredentials {
 }
 
 export function normalizeBaseUrl(rawUrl: string): string {
-	const trimmed = rawUrl.trim().replace(/\/+$/, '');
+	const raw = rawUrl.trim();
+	let end = raw.length;
+	while (end > 0 && raw.charCodeAt(end - 1) === 47) {
+		end -= 1;
+	}
+	const trimmed = raw.slice(0, end);
 	if (!trimmed) {
 		throw new Error('UniMem Base URL must not be empty');
 	}

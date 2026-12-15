@@ -1,5 +1,10 @@
 const normalizeBaseUrl = (raw) => {
-  const url = String(raw || '').trim().replace(/\/+$/, '');
+  const trimmed = String(raw || '').trim();
+  let end = trimmed.length;
+  while (end > 0 && trimmed.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  const url = trimmed.slice(0, end);
   if (!url) {
     throw new Error('UniMem Base URL is required');
   }
