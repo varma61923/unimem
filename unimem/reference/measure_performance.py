@@ -971,12 +971,6 @@ def _extract_metric(report, path):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def _new_file_mode(target_dir):
-    current_umask = os.umask(0)
-    os.umask(current_umask)
-    return 0o666 & ~current_umask
-
-
 def _atomic_write_text(path, content, out_dir, suffix):
     import stat
     import tempfile
@@ -984,7 +978,7 @@ def _atomic_write_text(path, content, out_dir, suffix):
     try:
         want_mode = stat.S_IMODE(os.stat(path).st_mode)
     except FileNotFoundError:
-        want_mode = _new_file_mode(out_dir)
+        want_mode = 0o600
 
     tmp_fd, tmp_path = tempfile.mkstemp(dir=out_dir, suffix=suffix)
     try:

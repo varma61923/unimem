@@ -25,9 +25,10 @@ function verifyUniMemSignature(secret: string, header: string, rawBody: string):
 			parts[piece.slice(0, idx).trim()] = piece.slice(idx + 1).trim();
 		}
 	}
-	const timestamp = Number.parseInt(parts.t ?? '', 10);
+	const rawTimestamp = parts.t ?? '';
+	const timestamp = /^\d+$/.test(rawTimestamp) ? Number.parseInt(rawTimestamp, 10) : Number.NaN;
 	const signature = parts.v1 ?? '';
-	if (!Number.isFinite(timestamp) || !signature) {
+	if (!Number.isSafeInteger(timestamp) || !signature) {
 		return false;
 	}
 	const nowSeconds = Math.floor(Date.now() / 1000);

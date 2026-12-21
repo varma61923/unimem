@@ -249,30 +249,6 @@ def validate_expires(value: object) -> str:
         raise FrontmatterError(f"invalid lesson `expires` value {value!r}: {exc}") from exc
 
 
-def _new_file_mode(target_dir: str) -> int:
-    # Never interrogate umask by mutating it: umask is process-wide, and doing
-    # so can briefly strip restrictions from files created by unrelated
-    # threads. A tiny exclusively-created probe lets the kernel apply the
-    # current umask atomically instead; it is removed before returning.
-    import secrets
-
-    for _ in range(100):
-        probe = os.path.join(target_dir, f".unimem-umask-probe-{os.getpid()}-{secrets.token_hex(8)}")
-        try:
-            fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-        except FileExistsError:
-            continue
-        try:
-            return stat.S_IMODE(os.fstat(fd).st_mode)
-        finally:
-            os.close(fd)
-            try:
-                os.unlink(probe)
-            except OSError:
-                pass
-    raise FileExistsError("could not create a umask probe in the target directory")
-
-
 def write(path: str, frontmatter: dict[str, Any], body: str) -> None:
     fm_text = yaml.dump(frontmatter, Dumper=_NoAliasDumper, sort_keys=False, allow_unicode=True)
     target_dir = os.path.dirname(os.path.abspath(path))
@@ -281,7 +257,7 @@ def write(path: str, frontmatter: dict[str, Any], body: str) -> None:
     try:
         want_mode = stat.S_IMODE(os.stat(path).st_mode)
     except FileNotFoundError:
-        want_mode = _new_file_mode(target_dir)
+        want_mode = 0o600
 
     temp_file = tempfile.NamedTemporaryFile(
         dir=target_dir,

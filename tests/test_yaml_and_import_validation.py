@@ -1270,13 +1270,13 @@ class TestFrontmatterWritePreservesPermissions:
 
         assert oct(os.stat(p).st_mode & 0o777) == "0o664"
 
-    def test_a_brand_new_file_respects_the_process_umask(self, tmp_path, monkeypatch):
+    def test_a_brand_new_file_is_owner_only_despite_a_permissive_umask(self, tmp_path, monkeypatch):
         from unimem import frontmatter
 
         old_umask = os.umask(0o022)
         try:
             p = tmp_path / "new.md"
             frontmatter.write(str(p), {"a": 1}, "body\n")
-            assert oct(os.stat(p).st_mode & 0o777) == "0o644"
+            assert oct(os.stat(p).st_mode & 0o777) == "0o600"
         finally:
             os.umask(old_umask)

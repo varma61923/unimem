@@ -13,7 +13,9 @@ def main() -> int:
     if not os.path.isdir(os.path.join(root, "memory")):
         subprocess.run([cli, "init", "--dest", root], stdout=subprocess.DEVNULL, check=True)
     args = sys.argv[1:]
-    if args and args[0] in {"gateway", "serve"}:
+    has_dest = any(arg == "--dest" or arg.startswith("--dest=") for arg in args)
+    is_help = any(arg in {"-h", "--help"} for arg in args)
+    if args and args[0] in {"gateway", "serve"} and not has_dest and not is_help:
         args = [*args, "--dest", root]
     os.execv(cli, [cli, *args])
     return 1

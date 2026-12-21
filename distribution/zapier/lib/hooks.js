@@ -38,12 +38,17 @@ const verifyWebhookSignature = (bundle) => {
     throw new Error('UniMem webhook signature cannot be verified because the exact raw request body is unavailable');
   }
   const header = headerValue(rawRequest.headers || (bundle.cleanedRequest || {}).headers, 'x-unimem-signature');
-  const parts = Object.fromEntries(
-    header.split(',').filter((piece) => piece.includes('=')).map((piece) => piece.split('=', 2)),
-  );
-  const timestamp = Number.parseInt(parts.t || '', 10);
+  const parts = {};
+  for (const piece of header.split(',')) {
+    const idx = piece.indexOf('=');
+    if (idx > 0) {
+      parts[piece.slice(0, idx).trim()] = piece.slice(idx + 1).trim();
+    }
+  }
+  const rawTimestamp = parts.t || '';
+  const timestamp = /^\d+$/.test(rawTimestamp) ? Number.parseInt(rawTimestamp, 10) : Number.NaN;
   const sent = parts.v1 || '';
-  if (!Number.isFinite(timestamp) || Math.abs(Math.floor(Date.now() / 1000) - timestamp) > SIGNATURE_TOLERANCE_SECONDS) {
+  if (!Number.isSafeInteger(timestamp) || Math.abs(Math.floor(Date.now() / 1000) - timestamp) > SIGNATURE_TOLERANCE_SECONDS) {
     throw new Error('UniMem webhook signature timestamp is missing or outside the replay tolerance');
   }
   const expected = crypto

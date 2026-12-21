@@ -621,4 +621,51 @@ describe('UniMemMemory AI node (@n8n/ai-node-sdk)', () => {
 		const deleteCall = calls.find((c) => c.options.url?.endsWith('/v1/conversation/delete'));
 		expect((deleteCall?.options.body as Record<string, unknown>).session).toBe('chat-gateway');
 	});
+
+	it('strips multiple trailing slashes from base URLs and rejects malformed webhook timestamps', async () => {
+		expect(normalizeBaseUrl('https://hub.example.test///')).toBe('https://hub.example.test');
+		expect(normalizeBaseUrl('https://hub.example.test/api///')).toBe('https://hub.example.test/api');
+
+		const trigger = new UniMemTrigger();
+		const { ctx, staticData } = makeFakeContext({ options: { verifySignature: true, hydrateTrace: false } }, () => ({}));
+		staticData.webhookSecret = 'secret-123';
+		const rawBody = JSON.stringify({ event_id: 'evt-1' });
+		const ts = Math.floor(Date.now() / 1000);
+		const sig = createHmac('sha256', 'secret-123').update(`${ts}.${rawBody}`).digest('hex');
+		let statusCode = 200;
+		const webhookCtx = {
+			...ctx,
+			getRequestObject: () => ({
+				headers: { 'x-unimem-signature': `t=${ts}abc, v1=${sig}` },
+				rawBody,
+			}),
+			getResponseObject: () => ({
+				status: (code: number) => {
+					statusCode = code;
+					return { json: () => undefined };
+				},
+			}),
+			getBodyData: () => ({ event_id: 'evt-1' }),
+		};
+		const result = await trigger.webhook.call(webhookCtx as unknown as IWebhookFunctions);
+		expect(result).toEqual({ noWebhookResponse: true });
+		expect(statusCode).toBe(401);
+	});
+
+	it('rejects non-object JSON in optional object fields instead of dropping it silently', async () => {
+		const node = new UniMem();
+		const { ctx } = makeFakeContext(
+			{
+				resource: 'memory',
+				operation: 'turn',
+				sessionId: 's1',
+				query: 'hello',
+				memoryOptions: { payloadJson: '[1, 2, 3]' },
+			},
+			() => ({}),
+		);
+		await expect(node.execute.call(ctx as unknown as IExecuteFunctions)).rejects.toThrow(
+			'Payload must be a JSON object',
+		);
+	});
 });

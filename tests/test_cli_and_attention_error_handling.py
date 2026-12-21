@@ -324,26 +324,29 @@ def test_overlap_estimate_jaccard():
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX file permission semantics")
-def test_frontmatter_new_file_permissions_follow_changed_umask(tmp_path):
+def test_frontmatter_new_files_are_owner_only_and_rewrites_preserve_mode(tmp_path):
     original_umask = os.umask(0o022)
     try:
         first = tmp_path / "first.md"
         frontmatter.write(str(first), {"name": "first"}, "body")
-        assert first.stat().st_mode & 0o777 == 0o644
+        assert first.stat().st_mode & 0o777 == 0o600
         os.umask(0o077)
         second = tmp_path / "second.md"
         frontmatter.write(str(second), {"name": "second"}, "body")
         assert second.stat().st_mode & 0o777 == 0o600
+        os.umask(0o000)
+        permissive = tmp_path / "permissive.md"
+        frontmatter.write(str(permissive), {"name": "permissive"}, "body")
+        assert permissive.stat().st_mode & 0o777 == 0o600
         # Replacing a preexisting file must preserve its explicit permissions.
         first.chmod(0o640)
         frontmatter.write(str(first), {"name": "updated"}, "body")
         assert first.stat().st_mode & 0o777 == 0o640
-        assert list(tmp_path.glob(".unimem-umask-probe-*")) == []
     finally:
         os.umask(original_umask)
 
 
-def test_frontmatter_new_file_mode_never_mutates_process_umask(tmp_path, monkeypatch):
+def test_frontmatter_new_file_mode_never_interrogates_process_umask(tmp_path, monkeypatch):
     def forbidden_umask(*_args):
         raise AssertionError("frontmatter interrogated umask by mutating the process")
 
@@ -351,7 +354,6 @@ def test_frontmatter_new_file_mode_never_mutates_process_umask(tmp_path, monkeyp
     target = tmp_path / "new.md"
     frontmatter.write(str(target), {"name": "new"}, "body")
     assert target.exists()
-    assert list(tmp_path.glob(".unimem-umask-probe-*")) == []
 
 
 def test_serve_http_does_not_advertise_the_uvicorn_server_header(tmp_path, monkeypatch):

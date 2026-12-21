@@ -106,7 +106,12 @@ const assertSafeBaseUrlResolution = async (parsed) => {
 };
 
 const formatBaseUrl = (parsed) => {
-  const path = parsed.pathname.replace(/\/+$/, '');
+  let path = parsed.pathname;
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  path = end === path.length ? path : path.slice(0, end);
   return `${parsed.origin}${path}`;
 };
 

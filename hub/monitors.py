@@ -58,10 +58,13 @@ async def _set_state(
     value: str,
     payload: dict,
     moment: datetime,
-) -> bool:
-    row = await _state(session, org_id, key)
+    *,
+    existing: EventMonitorState | None = None,
+) -> tuple[bool, EventMonitorState | None]:
+    row = existing if existing is not None else await _state(session, org_id, key)
+    previous = row
     if row is not None and row.state_value == value:
-        return False
+        return False, previous
     if row is None:
         row = EventMonitorState(org_id=org_id, state_key=key, state_value=value, payload=payload, updated_at=moment)
         session.add(row)
@@ -70,7 +73,7 @@ async def _set_state(
         row.payload = payload
         row.updated_at = moment
     await session.flush()
-    return True
+    return True, previous
 
 
 def _round_metric(value: object) -> float | None:
@@ -120,14 +123,14 @@ async def scan_experiment_verdicts(
             "n_control": int(effect.get("n_withheld") or 0),
             "underpowered": verdict == experiment.VERDICT_UNDERPOWERED,
         }
-        key = f"experiment-verdict:{org.holdout_salt}:{trace_id}"[:160]
-        row = await _state(session, org.id, key)
-        if row is not None and row.state_value == verdict:
+        verdict_digest = hashlib.sha256(f"{org.holdout_salt}:{trace_id}".encode("utf-8")).hexdigest()
+        key = f"experiment-verdict:{verdict_digest}"
+        changed, _ = await _set_state(session, org.id, key, verdict, payload, moment)
+        if not changed:
             continue
-        await _set_state(session, org.id, key, verdict, payload, moment)
         await events.emit(session, org.id, "experiment.verdict", payload, now=moment)
         emitted += 1
-    await _set_state(session, org.id, scan_key, fingerprint, {}, moment)
+    await _set_state(session, org.id, scan_key, fingerprint, {}, moment, existing=scan_state)
     return emitted
 
 
@@ -157,12 +160,11 @@ async def scan_usage_limits(
         state_value = "at_limit" if exhausted else "below_limit"
         payload = {"metric": metric, "limit": limit, "used": used}
         key = f"usage-limit:{metric}"
-        row = await _state(session, org.id, key)
-        if row is not None and row.state_value == state_value:
+        changed, row = await _set_state(session, org.id, key, state_value, payload, moment)
+        if not changed:
             continue
-        crossed = row is not None and row.state_value != state_value and exhausted
+        crossed = row is not None and exhausted
         first_observed_exhausted = row is None and exhausted
-        await _set_state(session, org.id, key, state_value, payload, moment)
         if crossed or first_observed_exhausted:
             await events.emit(session, org.id, "usage.limit_reached", payload, now=moment)
             emitted += 1

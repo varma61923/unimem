@@ -36,7 +36,7 @@ def test_repeated_identical_content_lengths_remain_valid():
     assert not response.closed
 
 
-@pytest.mark.parametrize("values", [("2", "3"), ("2, 3",), ("2", "+2"), ("2", "abc")])
+@pytest.mark.parametrize("values", [("2", "3"), ("2, 3",), ("2", "+2"), ("2", "abc"), ("²",), ("١٢٣",)])
 def test_conflicting_or_malformed_content_lengths_close_before_consumption(values):
     response = _Response(_headers(*values))
     with pytest.raises(ValueError, match="Content-Length"):

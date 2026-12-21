@@ -84,7 +84,13 @@ export function parseBaseUrl(rawUrl: string): URL {
 }
 
 export function formatBaseUrl(parsed: URL): string {
-	return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+	let path = parsed.pathname;
+	let end = path.length;
+	while (end > 0 && path.charCodeAt(end - 1) === 47) {
+		end -= 1;
+	}
+	path = end === path.length ? path : path.slice(0, end);
+	return `${parsed.origin}${path}`;
 }
 
 export function normalizeBaseUrl(rawUrl: string): string {

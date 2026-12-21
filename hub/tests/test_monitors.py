@@ -283,3 +283,31 @@ def test_holdout_revision_trigger_ddl_matches_create_all():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert module.TRIGGER_DDL == HOLDOUT_EVIDENCE_TRIGGER_DDL
+
+
+@pytest.mark.asyncio
+async def test_long_trace_ids_with_shared_prefix_do_not_collide(session_factory, monkeypatch):
+    org_id = await _org_with_endpoint(session_factory, ["experiment.verdict"])
+    prefix = "t" * 165
+    trace_a = f"{prefix}-a"
+    trace_b = f"{prefix}-b"
+
+    async def fake_evidence_key(_session, _org_id):
+        return ("evidence-long-prefix",)
+
+    async def fake_causal_effects(_session, _org_id):
+        return {
+            "integrity": {"effects_readable": True},
+            "effects": [
+                {"trace_id": trace_a, "verdict": experiment.VERDICT_HELPS, "n_injected": 10, "n_withheld": 10},
+                {"trace_id": trace_b, "verdict": experiment.VERDICT_HELPS, "n_injected": 10, "n_withheld": 10},
+            ],
+        }
+
+    monkeypatch.setattr(crud, "_evidence_key", fake_evidence_key)
+    monkeypatch.setattr(crud, "causal_effects", fake_causal_effects)
+
+    result = await monitors.scan_due(session_factory, now=NOW)
+    assert result["experiment_verdicts"] == 2
+    rows = await _delivery_rows(session_factory, org_id, "experiment.verdict")
+    assert {row.payload["trace_id"] for row in rows} == {trace_a, trace_b}

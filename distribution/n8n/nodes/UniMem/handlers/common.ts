@@ -59,10 +59,15 @@ export function optionalJsonObject(
 	itemIndex: number,
 ): IDataObject | undefined {
 	const parsed = parseJsonInput(context, raw, fieldName, itemIndex);
-	if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
-		return parsed as IDataObject;
+	if (parsed === undefined) {
+		return undefined;
 	}
-	return undefined;
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		throw new NodeOperationError(context.getNode(), `${fieldName} must be a JSON object`, {
+			itemIndex,
+		});
+	}
+	return Object.keys(parsed).length > 0 ? (parsed as IDataObject) : undefined;
 }
 
 export function setIfTruthy(

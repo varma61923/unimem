@@ -412,4 +412,26 @@ describe('zapier-unimem integration', () => {
   it('preserves empty input values instead of letting the platform silently drop them', () => {
     expect(App.flags).toMatchObject({ cleanInputData: false });
   });
+
+  it('accepts whitespace-padded signature headers and rejects trailing timestamp garbage', () => {
+    const { verifyWebhookSignature } = require('../lib/hooks');
+    const secret = 'whsec_test';
+    const content = JSON.stringify({ event_id: 'evt-1' });
+    const ts = Math.floor(Date.now() / 1000);
+    const sig = crypto.createHmac('sha256', secret).update(`${ts}.${content}`).digest('hex');
+
+    expect(() =>
+      verifyWebhookSignature({
+        subscribeData: { secret },
+        rawRequest: { content, headers: { 'X-UniMem-Signature': `t=${ts}, v1=${sig}` } },
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      verifyWebhookSignature({
+        subscribeData: { secret },
+        rawRequest: { content, headers: { 'X-UniMem-Signature': `t=${ts}abc, v1=${sig}` } },
+      }),
+    ).toThrow('timestamp');
+  });
 });

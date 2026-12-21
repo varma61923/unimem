@@ -20,7 +20,7 @@ def content_length_values(headers: Any) -> list[int]:
     for raw in raw_values:
         for piece in str(raw).split(","):
             token = piece.strip()
-            if not token or not token.isdigit():
+            if not token or not (token.isascii() and token.isdigit()):
                 raise ValueError("upstream response has a malformed Content-Length header")
             values.append(int(token))
     return values
