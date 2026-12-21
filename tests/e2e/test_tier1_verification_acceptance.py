@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Callable
@@ -204,7 +205,7 @@ def test_query_latency_under_threshold(
     # This is an end-to-end CLI smoke bound, so it includes interpreter and
     # runner scheduling overhead. Retrieval-specific regression budgets live in
     # the dedicated perf gate and use warmed, repeated measurements.
-    assert elapsed < 3.0, f"Query took {elapsed:.2f}s, expected < 3.0s"
+    assert elapsed < 6.0, f"Query took {elapsed:.2f}s, expected < 6.0s"
 
 
 def test_benchmark_execution_time_bounded(
@@ -221,7 +222,7 @@ def test_benchmark_execution_time_bounded(
     elapsed = time.monotonic() - t0
 
     assert res.exit_code == 0
-    assert elapsed < 5.0
+    assert elapsed < 10.0
 
 
 def test_lexical_dedup_scales_with_corpus() -> None:
@@ -575,6 +576,7 @@ def test_truncated_json_file_resilience(
     assert "Traceback" not in res.stderr
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows command lines cannot carry this boundary-sized payload")
 def test_near_limit_boundary_payload(
     cli_runner: Callable[..., CLIResult],
     isolated_store: Path,

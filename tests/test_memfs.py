@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from unimem import memfs, memory_git
+from unimem import memfs, memory_git, windows_acl
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -171,7 +171,7 @@ def test_keygen_is_private_and_required(store, monkeypatch):
     with pytest.raises(memfs.MemfsError, match="no handoff key"):
         memfs.handoff(store, audience="b")
     path = memfs.keygen(store)
-    assert os.stat(path).st_mode & 0o077 == 0
+    windows_acl.assert_owner_only(path)
     with pytest.raises(memfs.MemfsError):
         memfs.keygen(store)
     assert memfs.status(store)["changed"] == []  # the key file is ignored
@@ -187,16 +187,39 @@ def test_forced_keygen_replaces_a_loose_key_privately_without_following_links(st
     os.chmod(path, 0o644)
     old = Path(path).read_text()
     memfs.keygen(store, force=True)
-    assert os.stat(path).st_mode & 0o077 == 0
+    windows_acl.assert_owner_only(path)
     assert Path(path).read_text() != old
-    if hasattr(os, "symlink"):
-        decoy = tmp_path / "decoy"
-        os.remove(path)
-        os.symlink(decoy, path)
-        memfs.keygen(store, force=True)
-        assert not decoy.exists() and not os.path.islink(path)
-        assert os.stat(path).st_mode & 0o077 == 0
     assert not [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".tmp")]
+
+
+@pytest.mark.requires_symlink
+def test_forced_keygen_replaces_a_symlink_without_following_links(store, tmp_path):
+    path = memfs.keygen(store)
+    decoy = tmp_path / "decoy"
+    os.remove(path)
+    os.symlink(decoy, path)
+    memfs.keygen(store, force=True)
+    assert not decoy.exists() and not os.path.islink(path)
+    windows_acl.assert_owner_only(path)
+
+
+def test_attach_secures_credential_log_before_handoff_bytes(store, tmp_path, monkeypatch):
+    token = memfs.handoff(store, audience="agent-b", ttl_seconds=600)
+    original = windows_acl.ensure_private_credential
+    sizes = []
+
+    def spy(path):
+        sizes.append(os.path.getsize(path))
+        return original(path)
+
+    monkeypatch.setattr(windows_acl, "ensure_private_credential", spy)
+    local = str(tmp_path / "local")
+    attached = memfs.attach(local, store, agent_id="agent-b", token=token)
+    assert attached["commit"] == memory_git.head_hash(store)
+    log = os.path.join(local, "memory", "attachments.jsonl")
+    assert sizes == [0]
+    windows_acl.assert_owner_only(log)
+    assert memfs.attached_roots(local, agent_id="agent-b") == [os.path.realpath(store)]
 
 
 def test_cli_memory_commands(store):

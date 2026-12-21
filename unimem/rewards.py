@@ -251,11 +251,13 @@ def committed_outcome(root: str, occasion: str) -> bool | None:
 def _load(path: str) -> dict[str, dict[str, Any]]:
     try:
         st = os.stat(path)
+        identity = paths.file_cache_identity(path, st)
     except FileNotFoundError:
         _INDEX.pop(path, None)
         return {}
     cached = _INDEX.get(path)
-    stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    # Preserve the historical dev/inode/size/mtime/change tuple layout.
+    stamp = (identity[0], identity[1], identity[4], identity[2], identity[3])
     if cached is not None and cached[0][:2] == stamp[:2] and (cached[0] == stamp or cached[0][2] < st.st_size):
         offset, out = cached[1], cached[2]
     else:
@@ -386,6 +388,20 @@ class Audit:
     problems: tuple[str, ...]
 
 
+def _load_authoritative(path: str) -> dict[str, dict[str, Any]]:
+    """Read every committed reward row, bypassing the append-optimized cache.
+
+    Integrity audit is not a hot path. It must not trust an incremental cache
+    whose very purpose is to avoid rereading the prefix it is auditing.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for row in _jsonl.iter_rows(path):
+        occasion = row.get("occasion_id") if isinstance(row, dict) else None
+        if isinstance(occasion, str) and occasion not in out:
+            out[occasion] = row
+    return out
+
+
 def audit(root: str) -> Audit:
     """Recompute every rounding draw under the current salt and check it against the outcomes log."""
     salt = holdout_io.load_config(root).salt
@@ -395,7 +411,9 @@ def audit(root: str) -> Audit:
     interrupted: list[str] = []
     digests: set[str] = set()
     checked = unverifiable = 0
-    for occasion, row in sorted(load(root).items()):
+    with _INDEX_LOCK:
+        reward_rows = _load_authoritative(rewards_path(root))
+    for occasion, row in sorted(reward_rows.items()):
         if row.get("salt_digest") != current:
             unverifiable += 1
             continue

@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Generator, Iterable, Iterator
 from typing import Any, TextIO
 
@@ -70,14 +71,23 @@ def read_rows(path: str) -> list[dict[str, Any]]:
 
 def _replace(path: str, write: Callable[[TextIO], None]) -> None:
     directory = os.path.dirname(os.path.abspath(path))
-    os.makedirs(directory, exist_ok=True)
+    if not os.path.isdir(directory):
+        os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix="." + os.path.basename(path) + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             write(fh)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        deadline = time.monotonic() + 5.0
+        while True:
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if os.name != "nt" or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.005)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
@@ -152,15 +162,15 @@ def discard_unterminated_tail(path: str) -> None:
         fh.truncate(0)
 
 
-def append_row(path: str, row: dict[str, Any], *, fsync: bool = False, nofollow: bool = False) -> None:
-    """Append one JSON object line to *path* in a single write.
-
-    ``fsync`` flushes through the same descriptor that wrote, so durability costs
-    no second open. ``nofollow`` refuses a symlink at *path* before writing.
-    """
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    data = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+def append_rows(path: str, rows: Iterable[dict[str, Any]], *, fsync: bool = False, nofollow: bool = False) -> None:
+    """Append JSON object lines to *path* through one durable descriptor."""
+    directory = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(directory):
+        os.makedirs(directory, exist_ok=True)
+    data = b"".join((json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8") for row in rows)
+    if not data:
+        return
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
     if nofollow:
         flags |= getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
@@ -193,3 +203,12 @@ def append_row(path: str, row: dict[str, Any], *, fsync: bool = False, nofollow:
             os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def append_row(path: str, row: dict[str, Any], *, fsync: bool = False, nofollow: bool = False) -> None:
+    """Append one JSON object line to *path* in a single write.
+
+    ``fsync`` flushes through the same descriptor that wrote, so durability costs
+    no second open. ``nofollow`` refuses a symlink at *path* before writing.
+    """
+    append_rows(path, (row,), fsync=fsync, nofollow=nofollow)

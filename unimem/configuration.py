@@ -460,7 +460,7 @@ def migrate_environment(root: str, *, write=False) -> dict:
                 stream.write(serialized)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, filename)
+            paths.replace_file(temporary, filename)
         finally:
             if os.path.exists(temporary):
                 os.remove(temporary)

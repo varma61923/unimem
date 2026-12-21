@@ -13,7 +13,10 @@ import json
 import math
 import os
 import threading
+import time
 from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -24,6 +27,10 @@ from unimem import _jsonl, frontmatter, origin, paths
 MAX_BYTES = 1_048_576
 MAX_ROWS = 100_000
 Stamp = tuple[int, int, int, int, int] | None
+
+
+class _JournalIdentityChanged(ValueError):
+    """The journal or signing identity changed while verification was in progress."""
 
 
 @dataclass
@@ -52,7 +59,7 @@ if hasattr(os, "register_at_fork"):
 def _stamp(path: str) -> Stamp:
     try:
         info = os.stat(path)
-        return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+        return paths.file_cache_identity(path, info)
     except FileNotFoundError:
         return None
 
@@ -71,8 +78,8 @@ def _remember(path: str, state: _Journal) -> None:
         _CACHE.popitem(last=False)
 
 
-def _state(root: str, name: str) -> _Journal:
-    """Caller holds the journal file lock and _GUARD; external edits reverify."""
+def _state_once(root: str, name: str) -> _Journal:
+    """Verify and load one journal generation; callers hold _GUARD."""
     path = filename(root, name)
     stamp, pins = _stamp(path), _pins(root)
     cached = _CACHE.get(path)
@@ -87,7 +94,7 @@ def _state(root: str, name: str) -> _Journal:
             raise ValueError(f"invalid {name} chain at row {index}")
         previous = digest(signed)
     if _stamp(path) != stamp or _pins(root) != pins:
-        raise ValueError("journal or signing identity changed during verification; retry")
+        raise _JournalIdentityChanged("journal or signing identity changed during verification; retry")
     if cached is not None and cached.signed:
         link = signed_rows[0].get("record", {}) if signed_rows else {}
         rotation_accepted = (
@@ -104,6 +111,25 @@ def _state(root: str, name: str) -> _Journal:
     state = _Journal(stamp, pins, signed_rows, previous, frontmatter._retained_size(signed_rows, set()))
     _remember(path, state)
     return state
+
+
+def _state(root: str, name: str) -> _Journal:
+    """Return a consistently verified generation, retrying only explicit identity races.
+
+    First-use signing-key creation and operator key rotation intentionally happen
+    outside individual journal locks. A verification can therefore legitimately
+    observe an identity transition even while the journal file itself is locked.
+    Retry that exact transient a small bounded number of times; corruption and
+    truncation errors are never retried or hidden.
+    """
+    for attempt in range(3):
+        try:
+            return _state_once(root, name)
+        except _JournalIdentityChanged:
+            if attempt == 2:
+                raise
+            time.sleep(0.005 * (attempt + 1))
+    raise _JournalIdentityChanged("journal or signing identity changed during verification; retry")
 
 
 def validate_json_tree(value: Any) -> None:
@@ -244,6 +270,17 @@ def moment(value: str) -> str:
 FILENAME_MEMO: ContextVar[dict[tuple[str, str], str] | None] = ContextVar("unimem_journal_filename_memo", default=None)
 
 
+@contextmanager
+def memoized_paths() -> Iterator[None]:
+    boundary_token = paths.BOUNDARY_MEMO.set({})
+    filename_token = FILENAME_MEMO.set({})
+    try:
+        yield
+    finally:
+        FILENAME_MEMO.reset(filename_token)
+        paths.BOUNDARY_MEMO.reset(boundary_token)
+
+
 def filename(root: str, name: str) -> str:
     memo = FILENAME_MEMO.get()
     if memo is not None and (known := memo.get((root, name))) is not None:
@@ -342,6 +379,38 @@ def append(root: str, name: str, record: dict[str, Any], *, durable: bool = True
         state.weight += frontmatter._retained_size(signed, set()) + 64
         _remember(path, state)
     return copy.deepcopy(signed)
+
+
+def append_many(root: str, name: str, records: list[dict[str, Any]], *, durable: bool = True) -> list[dict[str, Any]]:
+    path = filename(root, name)
+    with _jsonl.locked(path), _GUARD:
+        state = _state(root, name)
+        count(len(records), 0, MAX_ROWS - len(state.signed), "journal append batch")
+        if not records:
+            return []
+        sequence = len(state.signed)
+        previous = state.tip
+        total = state.stamp[-1] if state.stamp else 0
+        signed_rows: list[dict[str, Any]] = []
+        for record in records:
+            body = {**record, "sequence": sequence, "previous": previous, "recorded_at": now()}
+            signed = sign(root, body, durable=durable)
+            wire(signed)
+            encoded = json.dumps(signed, ensure_ascii=False, allow_nan=False).encode()
+            if len(encoded) > MAX_BYTES:
+                raise ValueError("serialized journal record exceeds 1 MiB")
+            total += len(encoded) + 1
+            if total > 64 * MAX_BYTES:
+                raise ValueError("journal exceeds 64 MiB; rotate it")
+            signed_rows.append(signed)
+            sequence += 1
+            previous = digest(signed)
+        _jsonl.append_rows(path, signed_rows, fsync=durable, nofollow=True)
+        state.signed.extend(signed_rows)
+        state.tip, state.stamp, state.pins = previous, _stamp(path), _pins(root)
+        state.weight += sum(frontmatter._retained_size(row, set()) + 64 for row in signed_rows)
+        _remember(path, state)
+        return copy.deepcopy(signed_rows)
 
 
 def rotate(root: str, name: str, carry: list[dict[str, Any]], *, durable: bool = True) -> None:

@@ -139,10 +139,38 @@ def _put_blob(root: str, text: str) -> str:
     fd, staging = tempfile.mkstemp(prefix=".rewrite-", suffix=".tmp", dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "wb") as stream:
+            from unimem import windows_acl
+
+            windows_acl.make_owner_only(staging)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(staging, path)
+        installed = False
+        for attempt in range(5):
+            try:
+                os.replace(staging, path)
+                installed = True
+                break
+            except PermissionError:
+                # Windows serializes simultaneous replacements of the same
+                # content-addressed name less forgivingly than POSIX. The
+                # winner's exact bytes are just as valid; a missing or busy
+                # target is retried briefly before surfacing a real error.
+                if os.path.isfile(path) and not os.path.islink(path):
+                    try:
+                        with open(path, "rb") as committed:
+                            if committed.read(len(data) + 1) == data:
+                                installed = True
+                                break
+                    except OSError:
+                        pass
+                if attempt == 4:
+                    raise
+                import time
+
+                time.sleep(0.001 * (attempt + 1))
+        if installed and os.path.exists(staging):
+            os.unlink(staging)
     except BaseException:
         with suppress(OSError):
             os.unlink(staging)

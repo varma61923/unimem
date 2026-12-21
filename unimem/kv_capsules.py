@@ -154,12 +154,14 @@ class DiskPool:
         os.makedirs(self.directory, mode=0o700, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=".capsule-", suffix=".tmp", dir=self.directory)
         try:
-            os.fchmod(fd, 0o600)
+            from unimem import windows_acl
+
+            windows_acl.make_owner_only(temporary)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(value)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, target)
+            paths.replace_file(temporary, target)
         except BaseException:
             try:
                 os.unlink(temporary)

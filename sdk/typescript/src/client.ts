@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 
 import { HubConfigurationError, HubConnectionError, HubToolError } from "./errors.js";
+import { isLinkLocalOrMetadataHost, pinnedFetch } from "./transport.js";
 import type {
   AccountUsage,
   AmendTraceArgs,
@@ -29,6 +30,9 @@ import type {
  * which would hand the key to the host's own credential service.
  */
 export function checkHubUrl(url: string): URL {
+  if (/\s/.test(url)) {
+    throw new HubConfigurationError(`refusing to use Hub URL ${JSON.stringify(url)}: whitespace is not allowed`);
+  }
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -57,7 +61,7 @@ export function checkHubUrl(url: string): URL {
     : host;
   const linkLocalV4 = /^169\.254\.\d{1,3}\.\d{1,3}$/.test(v4);
   const linkLocalV6 = /^fe[89ab][0-9a-f]:/.test(host);
-  if (linkLocalV4 || linkLocalV6 || host === "fd00:ec2::254") {
+  if (isLinkLocalOrMetadataHost(host) || linkLocalV4 || linkLocalV6 || host === "fd00:ec2::254") {
     throw new HubConfigurationError(
       `refusing to use Hub URL ${JSON.stringify(url)}: ${host} is a link-local or cloud-metadata ` +
         "address -- refusing to send the Hub API key there.",
@@ -178,7 +182,7 @@ export function clampRetryAfter(retryAfter?: unknown): number {
  * wants the Python CLI for that specific job.
  */
 export class HubClient {
-  readonly learning = new LearningClient((operation, body) => this.call("learning_" + operation, body));
+  readonly learning = new LearningClient((operation, body) => this.call("learning_" + operation, body), 60_000);
   private readonly caller: ToolCaller;
   private readonly maxAttempts: number;
   private closed = false;
@@ -200,7 +204,7 @@ export class HubClient {
     const mcpClient = new Client({ name: "unimem-hub-client-ts", version: "0.1.0" });
     const transport = new StreamableHTTPClientTransport(hubUrl, {
       requestInit: { headers: { Authorization: `Bearer ${apiKey}` } },
-      fetch: options.fetch,
+      fetch: options.fetch ?? pinnedFetch,
     });
     try {
       await mcpClient.connect(transport);

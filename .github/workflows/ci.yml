@@ -53,13 +53,13 @@ jobs:
 
   test-core:
     # Core install on the oldest and the newest supported interpreters; the dev job covers the middle.
-    # 3.14 reports unclosed sockets, responses and SQLite handles as warnings, which -W error enforces.
+    # 3.15 reports unclosed sockets, responses and SQLite handles as warnings, which -W error enforces.
     name: test (core install, py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.14"]
+        python-version: ["3.10", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -72,7 +72,7 @@ jobs:
         run: python -m pip install -e .
 
       - name: Install test runner
-        run: python -m pip install pytest pytest-xdist
+        run: python -m pip install "pytest>=9.2.0,<10.0" "pytest-xdist>=3.9.0,<4.0"
 
       - name: Run tests
         run: make test PYTEST_ARGS="-q -n auto -W error"
@@ -110,16 +110,16 @@ jobs:
           python-version: "3.12"
 
       - name: Install console test dependencies
-        run: python -m pip install -e ".[dev]" -r hub/requirements.txt "playwright==1.62.0"
+        run: python -m pip install -e ".[dev]" -r hub/requirements.txt "playwright>=1.62.0,<2.0"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
-      - name: Install pinned accessibility checks without package scripts
-        run: npm install --prefix "$RUNNER_TEMP/console-a11y" --ignore-scripts --no-audit --no-fund --save-exact "axe-core@4.14.0"
+      - name: Install bounded accessibility checks without package scripts
+        run: npm install --prefix "$RUNNER_TEMP/console-a11y" --ignore-scripts --no-audit --no-fund "axe-core@^4.14.0"
 
-      - name: Install pinned Chromium and system dependencies
+      - name: Install Chromium and system dependencies
         run: python -m playwright install --with-deps chromium --only-shell
 
       - name: Exercise both consoles and command-palette accessibility
@@ -218,7 +218,7 @@ jobs:
         run: python -m benchmarks.robot_memory --check
 
       - name: Install focused coverage tooling
-        run: python -m pip install "pytest>=9.0.3,<10.0" "pytest-cov>=7.0,<8.0"
+        run: python -m pip install "pytest>=9.2.0,<10.0" "pytest-cov>=7.0,<8.0"
 
       - name: Ratchet branch-inclusive coverage on the governed fact index
         run: |
@@ -243,7 +243,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install core and measurement verification tooling
-        run: python -m pip install -e . "mypy>=1.15,<2.0" "pytest>=9.0.3,<10.0"
+        run: python -m pip install -e . "mypy>=1.15,<2.0" "pytest>=9.2.0,<10.0"
 
       - name: Verify typed measurement contracts
         run: |
@@ -338,6 +338,75 @@ jobs:
       - name: Type-check and run the plugin tests
         run: npm test
 
+  n8n-node:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: n8n community node
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: distribution/n8n
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: distribution/n8n/package-lock.json
+
+      - name: Install (from the committed lockfile)
+        run: npm ci
+
+      - name: Verify zero runtime dependencies
+        run: |
+          node -e "
+          const pkg = require('./package.json');
+          if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+            throw new Error('Runtime dependencies are forbidden: ' + JSON.stringify(pkg.dependencies));
+          }
+          "
+
+      - name: Lint with @n8n/node-cli
+        run: npm run lint
+
+      - name: Build TypeScript and copy icons
+        run: npm run build
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Verify tarball contents
+        run: npm pack --dry-run
+
+  zapier-integration:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: zapier integration
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: distribution/zapier
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: distribution/zapier/package-lock.json
+
+      - name: Install (from the committed lockfile)
+        run: npm ci
+
+      - name: Validate Zapier app schema
+        run: npm run validate
+
+      - name: Run integration test suite
+        run: npm test
+
   sdk-typescript:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -362,11 +431,11 @@ jobs:
       - name: Build and run the test suite
         run: npm test
 
-      - name: Install pinned native TypeScript framework factories outside the checkout (transitive releases at least a week old)
+      - name: Install bounded native TypeScript framework factories outside the checkout (transitive releases at least a week old)
         run: >-
           npm install --prefix "$RUNNER_TEMP/unimem-frameworks" --no-audit --no-fund
           --before "$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
-          ai@7.0.136 @mastra/core@1.75.0 zod@4.6.5
+          "ai@^7.0.136" "@mastra/core@^1.75.0" "zod@^4.6.5"
 
       - name: Exercise real Vercel and Mastra tools without model calls
         env:
@@ -426,7 +495,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12"]
+        python-version: ["3.15"]
     services:
       postgres:
         image: postgres:16
@@ -455,7 +524,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install Hub server dependencies and the client package
-        run: python -m pip install -e . -r hub/requirements.txt pytest pytest-asyncio pytest-xdist
+        run: python -m pip install -e . -r hub/requirements.txt -c hub/requirements-lock.txt "pytest>=9.2.0,<10.0" "pytest-asyncio>=1.5.0,<2.0" "pytest-xdist>=3.9.0,<4.0"
 
       - name: Verify migrations apply from scratch
         env:
@@ -572,7 +641,7 @@ jobs:
         run: |
           python -m pip install -e ".[attention,hub-sync,dev]"
           python -m pip install -r hub/requirements.txt
-          python -m pip install bandit pip-audit mypy
+          python -m pip install "bandit>=1.9.0,<2.0" "pip-audit>=2.9.0,<3.0" "mypy>=1.15,<2.0"
 
       - name: Injector poison fixtures fail closed
         run: |
@@ -600,8 +669,11 @@ jobs:
           PY
           pip-audit -r /tmp/unimem-audit-requirements.txt
 
-      - name: pip-audit -- the Hub server's pinned dependencies
+      - name: pip-audit -- the Hub server's bounded direct dependencies
         run: pip-audit -r hub/requirements.txt
+
+      - name: pip-audit -- the Hub image's locked transitive dependencies
+        run: pip-audit -r hub/requirements-lock.txt
 
       - name: Strict types for memory boundaries and async runtime
         run: |
@@ -720,7 +792,7 @@ jobs:
         # Compiled Hub images refuse to start without a license from the pinned authority,
         # exactly as shipped. CI exercises that path with a throwaway key pair.
         run: |
-          python -m pip install --quiet "cryptography>=50.0.2,<51" PyYAML
+          python -m pip install --quiet "cryptography>=50.0.2,<51" "PyYAML>=6.0,<7.0"
           python scripts/license_admin.py keygen --out "$RUNNER_TEMP/ci-license.key" > "$RUNNER_TEMP/ci-license.pub"
           python scripts/license_admin.py embed-key --public-key "$(cat "$RUNNER_TEMP/ci-license.pub")"
           license=$(python scripts/license_admin.py issue --key "$RUNNER_TEMP/ci-license.key" --org ci --plan enterprise --days 1 --mode onprem)
@@ -799,7 +871,7 @@ jobs:
         # Compiled Hub images refuse to start without a license from the pinned authority,
         # exactly as shipped. CI exercises that path with a throwaway key pair.
         run: |
-          python -m pip install --quiet "cryptography>=50.0.2,<51" PyYAML
+          python -m pip install --quiet "cryptography>=50.0.2,<51" "PyYAML>=6.0,<7.0"
           python scripts/license_admin.py keygen --out "$RUNNER_TEMP/ci-license.key" > "$RUNNER_TEMP/ci-license.pub"
           python scripts/license_admin.py embed-key --public-key "$(cat "$RUNNER_TEMP/ci-license.pub")"
           license=$(python scripts/license_admin.py issue --key "$RUNNER_TEMP/ci-license.key" --org ci --plan enterprise --days 1 --mode onprem)
@@ -997,7 +1069,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
-      - run: python -m pip install -e '.[graph,vector-lance]' pytest
+      - run: python -m pip install -e '.[graph,vector-lance]' "pytest>=9.2.0,<10.0"
       - run: python -m pytest tests/test_optional_memory_backends.py tests/test_vector_scale_lance.py -q
 
   sdk-rust:
@@ -1033,16 +1105,16 @@ jobs:
       matrix:
         include:
           - sdk: OpenAI Agents
-            dependency: openai-agents==0.23.1
+            dependency: openai-agents>=0.23.1,<1.0
             tests: tests/test_openai_agents_middleware.py tests/test_optional_sdk_live_contracts.py
           - sdk: Pydantic AI
-            dependency: pydantic-ai==2.55.0
+            dependency: pydantic-ai>=2.55.0,<3.0
             tests: tests/test_pydantic_ai_capabilities.py tests/test_optional_sdk_live_contracts.py
           - sdk: Microsoft Agent Framework
-            dependency: agent-framework-core==1.21.0
+            dependency: agent-framework-core>=1.21.0,<2.0
             tests: tests/test_microsoft_agent_framework.py tests/test_optional_microsoft_agent_framework_lifecycle.py
           - sdk: LangGraph
-            dependency: langgraph==1.2.1
+            dependency: langgraph>=1.2.1,<2.0
             tests: tests/test_integrations_langgraph.py tests/test_langgraph_premodel_hook.py tests/test_optional_langgraph_lifecycle.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1050,7 +1122,7 @@ jobs:
         with:
           python-version: '3.12'
       # Client SDKs use MCP 1.x; keep them separate from the Hub's MCP 2.x environment.
-      - run: python -m pip install -e . pytest pytest-asyncio '${{ matrix.dependency }}'
+      - run: python -m pip install -e . "pytest>=9.2.0,<10.0" "pytest-asyncio>=1.5.0,<2.0" '${{ matrix.dependency }}'
       # Deterministic models exercise actual SDK runners without provider keys.
       - run: python -m pytest tests/test_runtime_turn.py tests/test_integrations_agents.py ${{ matrix.tests }} -q
 
@@ -1064,5 +1136,5 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
-      - run: python -m pip install -e . pytest google-adk==2.11.0 strands-agents==1.59.0 ag2==1.1.2
+      - run: python -m pip install -e . "pytest>=9.2.0,<10.0" "google-adk>=2.11.0,<3.0" "strands-agents>=1.59.0,<2.0" "ag2>=1.1.2,<2.0"
       - run: python -m pytest tests/test_new_framework_sdks.py -q

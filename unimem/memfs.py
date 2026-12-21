@@ -101,7 +101,7 @@ def install_hook(root: str) -> str:
     if not getattr(sys, "frozen", False):
         prefix += " -m unimem.cli"
         package_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env_line = f'export PYTHONPATH="${{PYTHONPATH:+$PYTHONPATH:}}"{shlex.quote(package_root)}\n'
+        env_line = f'export PYTHONPATH="${{PYTHONPATH:+${{PYTHONPATH}}{os.pathsep}}}"{shlex.quote(package_root)}\n'
     script = (
         "#!/bin/sh\n# installed by unimem: validate memory before it is committed\n"
         f"{env_line}"
@@ -438,11 +438,16 @@ def keygen(root: str, *, force: bool = False) -> str:
     # looser mode from the old file, and a symlink at *path* is replaced, not followed.
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="." + KEY_FILE + ".", suffix=".tmp")
     try:
+        from unimem import windows_acl
+
+        # Restrict the empty temporary file before secret bytes enter it; on
+        # Windows the mode argument does not express a DACL.
+        windows_acl.make_owner_only(tmp)
         with os.fdopen(fd, "w") as fh:
             fh.write(secrets.token_urlsafe(48))
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        paths.replace_file(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
@@ -591,9 +596,24 @@ def attach(root: str, shared_root: str, *, agent_id: str, token: str) -> dict:
         raise MemfsError("shared memory changed; create a fresh handoff")
     path = os.path.join(paths.memory_dir(root), "attachments.jsonl")
     row = {"shared_root": shared_root, "agent_id": agent_id, "handoff": token, "commit": claims["commit"]}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with _jsonl.locked(path):
+        if os.path.islink(path):
+            raise MemfsError("attachments credential log must not be a symlink")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
+        from unimem import windows_acl
+
+        # Validate/tighten the empty-or-existing credential log before this
+        # handoff is appended. Unlike a silent repair on every read, an ACE for
+        # an unexpected principal fails closed because the stored tokens may
+        # already have been copied.
+        windows_acl.ensure_private_credential(path)
         _jsonl.append_row(path, row, nofollow=True)
-    os.chmod(path, 0o600)
     return {k: v for k, v in row.items() if k != "handoff"}
 
 

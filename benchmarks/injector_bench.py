@@ -9,6 +9,7 @@ named-model run uses actual embeddings; the safety harness is separate.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib.metadata
 import json
@@ -86,7 +87,10 @@ def _event_summary(rows: list[dict], samples: list[float]) -> dict:
 
 def poison_check() -> dict:
     rows = []
-    with tempfile.TemporaryDirectory(prefix="unimem-injector-poison-") as root:
+    with tempfile.TemporaryDirectory(prefix="unimem-injector-poison-") as root, contextlib.ExitStack() as cleanup:
+        from unimem import memory_journal
+
+        cleanup.callback(memory_journal.close_connections, root)
         holdout_io.configure(root, rate=0)
         kit = HookKit(root, "fixture", embedder=AdversarialAgreement())
         for event in SEMANTIC_EVENTS:
@@ -149,7 +153,10 @@ def measure(*, fixture_path: str, model="bge-small", repetitions=5) -> dict:
     provider = embeddings.provider(model)
     provider.embed(["embedding warmup"], query=True)
     samples, rows, samples_by_event, rows_by_event, cold_by_event, cold_ms_by_event = [], [], {}, {}, {}, {}
-    with tempfile.TemporaryDirectory(prefix="unimem-injector-labelled-") as root:
+    with tempfile.TemporaryDirectory(prefix="unimem-injector-labelled-") as root, contextlib.ExitStack() as cleanup:
+        from unimem import memory_journal
+
+        cleanup.callback(memory_journal.close_connections, root)
         holdout_io.configure(root, rate=0)
         kit = HookKit(root, "fixture", embedder=provider)
         for lesson in fixture["lessons"]:

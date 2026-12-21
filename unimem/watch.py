@@ -47,12 +47,17 @@ def _snapshot(root: str) -> dict[str, list[int]]:
     root = os.path.abspath(root)
     snap: dict[str, list[int]] = {}
     for path in _watched_files(root):
+        from unimem import paths
+
         try:
             st = os.stat(path)
+            ident = paths.file_cache_identity(path, st)
         except OSError:
             continue
         rel = os.path.relpath(path, root)
-        snap[rel] = [st.st_mtime_ns, st.st_size]
+        if os.sep != "/":
+            rel = rel.replace(os.sep, "/")
+        snap[rel] = list(ident)
     return snap
 
 
@@ -64,6 +69,10 @@ def load_state(state_file: str) -> dict:
         return {}
     if not isinstance(raw, dict):
         return {}
+    if os.sep != "/":
+        # States written by older Windows builds used backslash keys for the
+        # same portable relative-path contract.
+        return {str(key).replace(os.sep, "/"): value for key, value in raw.items()}
     return raw
 
 

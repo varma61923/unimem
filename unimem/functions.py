@@ -392,8 +392,8 @@ def is_demo_store(root: str) -> bool:
 
 def seed_demo(root: str, kit: FunctionKit, *, seed: int = 0, occasions: int = DEMO_OCCASIONS) -> list[str]:
     """Fill `root` with synthetic, labelled holdout data in this kit's terms."""
-    existing = holdout_io.holdout_log_path(root)
-    if os.path.isfile(existing) and os.path.getsize(existing) > 0 and not is_demo_store(root):
+    existing_log = holdout_io.holdout_log_path(root)
+    if os.path.isfile(existing_log) and os.path.getsize(existing_log) > 0 and not is_demo_store(root):
         raise KitError(f"{root} already holds real holdout data; demo data goes in an empty store")
     config = holdout_io.configure(
         root,
@@ -406,16 +406,46 @@ def seed_demo(root: str, kit: FunctionKit, *, seed: int = 0, occasions: int = DE
     slugs = [s for s, _ in DEMO_LESSONS]
     effects = dict(DEMO_LESSONS)
     revisions = {slug: f"demo-{slug}-r1" for slug in slugs}
+    assignment_lines: list[str] = []
+    outcome_lines: list[str] = []
+    anchors: list[tuple[str, dict]] = []
+    from unimem import _jsonl, frontmatter, transparency_log
+    from unimem import frontier_protocol as fp
+
+    existing_outcomes = holdout_io.read_outcomes(root)
     for i in range(occasions):
         slug = slugs[i % len(slugs)]
-        withheld = holdout_io.assign_and_log(
+        occasion_id = f"DEMO-{kit.key}-{i:05d}"
+        withheld, rows = holdout_io.plan_assignments(
             root,
             [slug],
-            occasion_id=f"DEMO-{kit.key}-{i:05d}",
+            occasion_id=occasion_id,
             rate=kit.planning.holdout_rate,
             salt=config.salt,
             revisions={slug: revisions[slug]},
         )
+        if rows:
+            assignment_lines.extend(json.dumps(row) for row in rows)
+            anchors.append(
+                (
+                    "holdout-assignment",
+                    {"occasion_id": occasion_id, "assignments": {row["lesson"]: fp.digest(row) for row in rows}},
+                )
+            )
         p = kit.planning.baseline + (effects[slug] if slug not in withheld else 0.0)
-        holdout_io.record_outcome(root, f"DEMO-{kit.key}-{i:05d}", rng.random() < min(max(p, 0.02), 0.98))
+        succeeded = rng.random() < min(max(p, 0.02), 0.98)
+        existing = existing_outcomes.get(occasion_id)
+        if existing is not None and existing != succeeded:
+            raise holdout_io.ConflictingOutcome(f"occasion {occasion_id!r} already has a committed outcome")
+        if existing is None:
+            outcome_lines.append(json.dumps({"occasion_id": occasion_id, "succeeded": succeeded, "at": fp.now()}))
+            anchors.append(("holdout-outcome", {"occasion_id": occasion_id, "succeeded": succeeded}))
+    assignment_path = holdout_io.holdout_log_path(root)
+    outcome_path = holdout_io.outcomes_log_path(root)
+    os.makedirs(os.path.dirname(assignment_path), exist_ok=True)
+    with frontmatter.locked(assignment_path):
+        holdout_io._append_lines(assignment_path, assignment_lines)
+    with _jsonl.locked(outcome_path):
+        holdout_io._append_lines(outcome_path, outcome_lines)
+    transparency_log.append_many(root, anchors)
     return slugs

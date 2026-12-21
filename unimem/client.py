@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import copy
+import http.client
+import ipaddress
 import json
+import socket
+import threading
+import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
-from typing import overload
+from collections.abc import Callable, Sequence
+from typing import Any, overload
 
 from unimem import additive_extract, memory_control
 from unimem.configuration import configured
@@ -17,6 +22,113 @@ LEARNING_SCHEMA = "unimem.learning.v1"
 LEARNING_OPERATIONS = frozenset(
     {"capabilities", "configure", "assign", "delivery", "outcome", "run", "status", "rollback"}
 )
+CAPABILITIES_TTL_SECONDS = 60.0
+REQUEST_TIMEOUT_SECONDS = 30.0
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_AWS_V6_METADATA = ipaddress.ip_address("fd00:ec2::254")
+
+
+def _check_gateway_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, url: str) -> None:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if addr.is_link_local or addr == _AWS_V6_METADATA:
+        raise ValueError(f"gateway URL {url!r} points to a link-local or cloud-metadata address")
+
+
+def _validate_gateway_url(url: str) -> urllib.parse.SplitResult:
+    cleaned = url.strip()
+    if any(char.isspace() for char in cleaned):
+        raise ValueError("url must not contain whitespace")
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+        raise ValueError("url must be an http:// or https:// base URL")
+    if parsed.username or parsed.password:
+        raise ValueError("url must not contain credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("url must not contain a query string or fragment")
+    host = parsed.hostname.lower().strip("[]")
+    if parsed.scheme == "http" and host not in _LOOPBACK_HOSTS:
+        raise ValueError("remote gateway URLs must use https:// (plaintext http:// is restricted to loopback hosts)")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        _check_gateway_ip(ip, url)
+    return parsed
+
+
+def _validate_resolved_gateway_url(url: str):
+    parsed = _validate_gateway_url(url)
+    host = (parsed.hostname or "").lower().strip("[]")
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    addrinfo = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    for _family, _type, _proto, _canon, sockaddr in addrinfo:
+        _check_gateway_ip(ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0]), url)
+    return parsed, addrinfo
+
+
+def _pinned_create_connection(addrinfo: Sequence[Any], timeout: float, source_address: Any = None) -> socket.socket:
+    last_error: OSError | None = None
+    for family, socktype, proto, _canon, sockaddr in addrinfo:
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if source_address is not None:
+                sock.bind(source_address)
+            sock.settimeout(timeout)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            try:
+                sock.close()
+            except OSError:
+                pass
+    if last_error is not None:
+        raise last_error
+    raise OSError("gateway hostname resolved no usable addresses")
+
+
+def _pin_connection(conn, addrinfo: Sequence[Any] | None = None, *, url: str = "") -> None:
+    if addrinfo is None:
+        addrinfo = socket.getaddrinfo(conn.host, conn.port, type=socket.SOCK_STREAM)
+        target = url or f"http://{conn.host}:{conn.port}"
+        for _family, _type, _proto, _canon, sockaddr in addrinfo:
+            _check_gateway_ip(ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0]), target)
+
+    def create_connection(_address: Any, timeout: float, source_address: Any = None) -> socket.socket:
+        return _pinned_create_connection(addrinfo, timeout, source_address)
+
+    conn._create_connection = create_connection
+
+
+def _gateway_opener(url: str):
+    parsed, addrinfo = _validate_resolved_gateway_url(url)
+    origin_host = (parsed.hostname or "").lower().strip("[]")
+    origin_port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    def connection_factory(base):
+        def connect(host, **kwargs):
+            conn = base(host, **kwargs)
+            direct = (conn.host or "").lower().strip("[]") == origin_host and conn.port == origin_port
+            _pin_connection(conn, addrinfo if direct else None, url=url)
+            return conn
+
+        return connect
+
+    class PinnedHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(connection_factory(http.client.HTTPConnection), req)
+
+    class PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(connection_factory(http.client.HTTPSConnection), req, context=self._context)
+
+    return urllib.request.build_opener(NoRedirect(), PinnedHTTPHandler(), PinnedHTTPSHandler())
 
 
 def learning_reply(result: dict) -> dict:
@@ -44,20 +156,47 @@ class LearningClient:
 
     def __init__(self, client: "MemoryClient"):
         self._client = client
+        self._capabilities_cache: dict | None = None
+        self._capabilities_fetched_at = 0.0
+        self._capabilities_generation = 0
+        self._capabilities_lock = threading.Lock()
+
+    def invalidate_capabilities(self) -> None:
+        with self._capabilities_lock:
+            self._capabilities_cache = None
+            self._capabilities_fetched_at = 0.0
+            self._capabilities_generation += 1
 
     def capabilities(self) -> dict:
-        return learning_capabilities_reply(self._client._learning_request("capabilities", {}))
+        with self._capabilities_lock:
+            if (
+                self._capabilities_cache is not None
+                and time.monotonic() - self._capabilities_fetched_at < CAPABILITIES_TTL_SECONDS
+            ):
+                return copy.deepcopy(self._capabilities_cache)
+            generation = self._capabilities_generation
+        capabilities = learning_capabilities_reply(self._client._learning_request("capabilities", {}))
+        with self._capabilities_lock:
+            if self._capabilities_generation == generation:
+                self._capabilities_cache = copy.deepcopy(capabilities)
+                self._capabilities_fetched_at = time.monotonic()
+        return copy.deepcopy(capabilities)
 
     def call(self, operation: str, payload: dict | None = None) -> dict:
         if operation not in LEARNING_OPERATIONS:
             raise ValueError("unknown learning operation")
         if operation == "capabilities":
+            self.invalidate_capabilities()
             return self.capabilities()
         request = copy.deepcopy(dict(payload or {}))
         supported = self.capabilities().get("operations", [])
         if operation not in supported:
             raise RuntimeError(f"peer does not support learning {operation}")
-        return learning_reply(self._client._learning_request(operation, request))
+        try:
+            return learning_reply(self._client._learning_request(operation, request))
+        except Exception:
+            self.invalidate_capabilities()
+            raise
 
     def configure(self, mode: str, **options) -> dict:
         return self.call("configure", {**options, "mode": mode})
@@ -95,6 +234,8 @@ class MemoryClient:
         context: dict[str, str] | None = None,
         prewarm: Callable[[str], object] | None = None,
     ):
+        if url is not None:
+            _validate_gateway_url(url)
         self.root, self.url, self.token, self.agent_id = root, url, token, agent_id
         self.learning = LearningClient(self)
         self.context = memory_control.scopes({**(context or {}), **({"agent": agent_id} if agent_id else {})})
@@ -124,12 +265,9 @@ class MemoryClient:
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.token},
         )
 
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, req, fp, code, msg, headers, newurl):
-                return None  # A gateway redirect must never forward the bearer key.
-
-        with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as response:
-            data = read_within(response, 8 * 1024 * 1024, 60)
+        # A gateway redirect must never forward the bearer key.
+        with _gateway_opener(self.url).open(req, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            data = read_within(response, 8 * 1024 * 1024, REQUEST_TIMEOUT_SECONDS)
             if len(data) > 8 * 1024 * 1024:
                 raise ValueError("gateway response exceeds 8 MiB")
             result = json.loads(data)
@@ -159,12 +297,8 @@ class MemoryClient:
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.token},
         )
 
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, req, fp, code, msg, headers, newurl):
-                return None
-
-        with urllib.request.build_opener(NoRedirect()).open(request, timeout=60) as response:
-            raw = read_within(response, 8 * 1024 * 1024, 60)
+        with _gateway_opener(self.url).open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            raw = read_within(response, 8 * 1024 * 1024, REQUEST_TIMEOUT_SECONDS)
             if len(raw) > 8 * 1024 * 1024:
                 raise ValueError("learning response exceeds 8 MiB")
             return learning_reply(json.loads(raw))
@@ -172,8 +306,11 @@ class MemoryClient:
     def put_record(self, record) -> dict:
         return self._record_operation("record-put", {"record": record.to_dict()})
 
-    def search_records(self, query: str = "", *, limit: int = 20) -> list[dict]:
-        return self._record_operation("record-search", {"query": query, "limit": limit})["results"]
+    def search_records(self, query: str = "", *, limit: int = 20, tail: bool = False) -> list[dict]:
+        payload = {"query": query, "limit": limit}
+        if tail:
+            payload["tail"] = True
+        return self._record_operation("record-search", payload)["results"]
 
     def forget_record(self, identity: str, *, reason: str) -> dict:
         return self._record_operation("record-forget", {"id": identity, "reason": reason})

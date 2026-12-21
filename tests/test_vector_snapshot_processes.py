@@ -10,9 +10,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import select
+import queue
 import subprocess
 import sys
+import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -94,10 +95,14 @@ def _send(process: subprocess.Popen[str], value: object) -> None:
 
 
 def _receive(process: subprocess.Popen[str]) -> dict[str, Any]:
-    assert process.stdout is not None
-    assert select.select([process.stdout], [], [], 30)[0], "child did not answer within 30 seconds"
-    message = process.stdout.readline()
-    assert message, "child exited before its contract response"
+    # select() accepts only sockets on Windows. A per-child reader thread gives
+    # the same timeout contract for anonymous pipes on every supported platform.
+    messages = process._contract_messages  # type: ignore[attr-defined]
+    try:
+        message = messages.get(timeout=30)
+    except queue.Empty:
+        raise AssertionError("child did not answer within 30 seconds") from None
+    assert message is not None, "child exited before its contract response"
     result = json.loads(message)
     assert isinstance(result, dict) and "error" not in result, result
     return result
@@ -115,6 +120,16 @@ def _child(settings: dict[str, Any], role: str, **kwargs: object) -> Iterator[su
         text=True,
         env=environment,
     )
+    assert process.stdout is not None
+    messages = queue.Queue()
+    process._contract_messages = messages  # type: ignore[attr-defined]
+
+    def forward_stdout():
+        for line in iter(process.stdout.readline, ""):
+            messages.put(line)
+        messages.put(None)
+
+    threading.Thread(target=forward_stdout, daemon=True).start()
     try:
         _send(process, {"settings": settings, "role": role, **kwargs})
         yield process

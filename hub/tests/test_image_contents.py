@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import ast
+import os
 import pathlib
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 HUB_DIR = REPO_ROOT / "hub"
 DOCKERIGNORE = REPO_ROOT / ".dockerignore"
+
+_DIR_LISTINGS: dict[str, set[str]] = {}
+_MODULE_PATHS: dict[tuple[str, str], pathlib.Path | None] = {}
+_CLIENT_IMPORTS: dict[tuple[str, str], frozenset[str]] = {}
+_IMPORTED_MODULES: dict[tuple[str, str], dict[str, str]] = {}
 
 
 def _allowlisted_modules() -> set[str]:
@@ -21,13 +27,29 @@ def _allowlisted_modules() -> set[str]:
     return allowed
 
 
+def _case_exact_file(path: pathlib.Path) -> bool:
+    # Windows resolves Store.py to store.py, but the Linux image and import
+    # system do not. Static image-closure checks must model the deployment fs.
+    if not path.is_file():
+        return False
+    parent = os.fspath(path.parent)
+    if parent not in _DIR_LISTINGS:
+        _DIR_LISTINGS[parent] = set(os.listdir(path.parent))
+    return path.name in _DIR_LISTINGS[parent]
+
+
 def _module_path(name: str) -> pathlib.Path | None:
+    key = (os.fspath(REPO_ROOT), name)
+    if key in _MODULE_PATHS:
+        return _MODULE_PATHS[key]
     path = REPO_ROOT / "unimem" / pathlib.Path(*name.split("."))
-    if path.with_suffix(".py").is_file():
-        return path.with_suffix(".py")
-    if (path / "__init__.py").is_file():
-        return path / "__init__.py"
-    return None
+    resolved = None
+    if _case_exact_file(path.with_suffix(".py")):
+        resolved = path.with_suffix(".py")
+    elif _case_exact_file(path / "__init__.py"):
+        resolved = path / "__init__.py"
+    _MODULE_PATHS[key] = resolved
+    return resolved
 
 
 def _is_submodule(name: str) -> bool:
@@ -35,6 +57,9 @@ def _is_submodule(name: str) -> bool:
 
 
 def _client_imports_in(path: pathlib.Path) -> set[str]:
+    key = (os.fspath(REPO_ROOT), os.fspath(path))
+    if key in _CLIENT_IMPORTS:
+        return set(_CLIENT_IMPORTS[key])
     found: set[str] = set()
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     package = path.parent.relative_to(REPO_ROOT).parts
@@ -67,10 +92,14 @@ def _client_imports_in(path: pathlib.Path) -> set[str]:
             if node.func.attr == "import_module" and node.args and isinstance(node.args[0], ast.Constant):
                 if isinstance(node.args[0].value, str):
                     add(node.args[0].value)
+    _CLIENT_IMPORTS[key] = frozenset(found)
     return found
 
 
 def _imported_modules() -> dict[str, str]:
+    key = (os.fspath(REPO_ROOT), os.fspath(HUB_DIR))
+    if key in _IMPORTED_MODULES:
+        return dict(_IMPORTED_MODULES[key])
     found: dict[str, str] = {}
     frontier: list[str] = []
     for path in sorted(HUB_DIR.rglob("*.py")):
@@ -91,6 +120,7 @@ def _imported_modules() -> dict[str, str]:
             if dep not in found and _is_submodule(dep):
                 found[dep] = f"needed by {module_path.relative_to(REPO_ROOT)}"
                 frontier.append(dep)
+    _IMPORTED_MODULES[key] = dict(found)
     return found
 
 
@@ -285,6 +315,7 @@ def test_image_telemetry_runs_with_no_optional_packages(tmp_path):
         "configuration.schema.json",
         "offline.py",
         "exceptions.py",
+        "windows_acl.py",
     ):
         shutil.copyfile(REPO_ROOT / "unimem" / name, package / name)
     code = (
@@ -348,3 +379,25 @@ def test_hub_image_compiles_extensions_and_audits_zero_source():
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
     assert "compile_extensions.py compile" in dockerfile and "--strip-sources" in dockerfile
     assert "compile_extensions.py check-no-source" in dockerfile
+    assert "python -m venv --without-pip /venv" in dockerfile
+    assert "cgr.dev/chainguard/python:latest@sha256:" in dockerfile
+    runnable = []
+    for path in sorted(HUB_DIR.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in tree.body:
+            test = node.test if isinstance(node, ast.If) else None
+            if (
+                isinstance(test, ast.Compare)
+                and isinstance(test.left, ast.Name)
+                and test.left.id == "__name__"
+                and len(test.ops) == 1
+                and isinstance(test.ops[0], ast.Eq)
+                and len(test.comparators) == 1
+                and isinstance(test.comparators[0], ast.Constant)
+                and test.comparators[0].value == "__main__"
+            ):
+                runnable.append(path.name)
+                break
+    assert runnable
+    missing = [name for name in runnable if f"--keep-trampoline {name}" not in dockerfile]
+    assert not missing, f"compiled Hub image cannot execute runnable modules: {missing}"

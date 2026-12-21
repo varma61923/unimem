@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable, Iterator, Mapping, Sequence
 
 from unimem import fingerprints as _fingerprints
-from unimem.ingest import Chunk, IngestionResult
+from unimem.ingest.core import Chunk, IngestionResult
 
 LAZY_HASH_BYTES = 256 * 1024 * 1024
 SAMPLE_BYTES = 1024 * 1024
@@ -172,7 +172,7 @@ class LLMContextualizer(Transform):
     max_len: int = 2000
 
     def apply(self, chunks: Iterable[Chunk]) -> Iterable[Chunk]:
-        from unimem.ingest import contextualize_for_llm
+        from unimem.ingest.core import contextualize_for_llm
 
         for chunk in chunks:
             contextualized = contextualize_for_llm(chunk.content, max_len=self.max_len)
@@ -484,7 +484,7 @@ class FileLoader(Loader):
     chunk_type: str = "text"
 
     def load(self) -> Iterable[Chunk]:
-        from unimem.ingest import _read_text, _redact_secrets, short_fingerprint
+        from unimem.ingest.core import _read_text, _redact_secrets, short_fingerprint
 
         try:
             content = _read_text(self.path)
@@ -510,7 +510,7 @@ class MemorySubmitter(Submitter):
     def submit(self, chunks: Iterable[Chunk]) -> IngestionResult:
         from unimem import graph as graph_mod
         from unimem.hierarchical import extract_entities
-        from unimem.ingest import _screened_statement, _write_facts
+        from unimem.ingest.core import _screened_statement, _write_facts
 
         result = IngestionResult(source_path="pipeline", source_type="pipeline")
         facts: list[dict] = []
@@ -554,13 +554,28 @@ def file_fingerprint(path: str, *, known_sizes: frozenset[int] = frozenset()) ->
     """sha256 of a file's bytes (see unimem.fingerprints.file_fingerprint).
 
     LAZY_HASH_BYTES/SAMPLE_BYTES stay module-level so existing callers can tune them."""
-    from unimem.ingest import _open_regular
+    from unimem.ingest.core import _open_regular
 
     with _open_regular(path, sys.maxsize) as fh:
         size = os.fstat(fh.fileno()).st_size
         return _fingerprints.stream_fingerprint(
             fh, size, known_sizes=known_sizes, lazy_hash_bytes=LAZY_HASH_BYTES, sample_bytes=SAMPLE_BYTES
         )
+
+
+def _metadata_change_time_ns(handle, info) -> int:
+    """Metadata-change generation for an open regular file."""
+    if os.name == "nt":
+        import msvcrt
+
+        from unimem import paths
+
+        change_time = paths.windows_handle_change_time_ns(
+            msvcrt.get_osfhandle(handle.fileno())  # type: ignore[attr-defined]
+        )
+        if change_time is not None:
+            return change_time
+    return info.st_ctime_ns
 
 
 class Ledger:
@@ -593,10 +608,11 @@ class Ledger:
     def changed(self, path: str, *, max_bytes: int = sys.maxsize) -> bool:
         """Whether `path` must be read again; remembers its new fingerprint if so."""
         key = os.path.abspath(path)
-        from unimem.ingest import _open_regular
+        from unimem.ingest.core import _open_regular
 
         with _open_regular(path, max_bytes) as fh:
             st = os.fstat(fh.fileno())
+            change_time_ns = _metadata_change_time_ns(fh, st)
             known = self.rows.get(key)
             if (
                 known
@@ -604,7 +620,7 @@ class Ledger:
                 and known.get("mtime_ns") == st.st_mtime_ns
                 and known.get("dev") == st.st_dev
                 and known.get("inode") == st.st_ino
-                and known.get("ctime_ns") == st.st_ctime_ns
+                and known.get("ctime_ns") == change_time_ns
                 and known.get("status") != "error"
             ):
                 return False
@@ -617,12 +633,12 @@ class Ledger:
             "fingerprint": fingerprint,
             "dev": st.st_dev,
             "inode": st.st_ino,
-            "ctime_ns": st.st_ctime_ns,
+            "ctime_ns": change_time_ns,
             "status": (known.get("status") if known else "pending"),
             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         if known and known.get("fingerprint") == fingerprint and not was_error:
-            self.pending[key] = row
+            self.pending[key] = {**row, "status": "unchanged"}
             return False
         self.pending[key] = row
         return True
@@ -643,21 +659,27 @@ class Ledger:
             self.pending[key] = staged_row
             return
         try:
+            from unimem import paths
+
             st = os.stat(path)
             size, mtime_ns = st.st_size, st.st_mtime_ns
-            identity = {"dev": st.st_dev, "inode": st.st_ino, "ctime_ns": st.st_ctime_ns}
+            identity = {
+                "dev": st.st_dev,
+                "inode": st.st_ino,
+                "ctime_ns": paths.file_cache_identity(path, st)[3],
+            }
         except OSError:
             size, mtime_ns = -1, -1
             identity = {}
         fingerprint = prev.get("fingerprint", "")
         if status == "ingested" and size >= 0:
             try:
-                from unimem.ingest import _open_regular
+                from unimem.ingest.core import _open_regular
 
                 with _open_regular(path, sys.maxsize) as fh:
                     st = os.fstat(fh.fileno())
                     size, mtime_ns = st.st_size, st.st_mtime_ns
-                    identity = {"dev": st.st_dev, "inode": st.st_ino, "ctime_ns": st.st_ctime_ns}
+                    identity = {"dev": st.st_dev, "inode": st.st_ino, "ctime_ns": _metadata_change_time_ns(fh, st)}
                     fingerprint = _fingerprints.stream_fingerprint(fh, size, known_sizes=self.sizes())
             except (OSError, ValueError):
                 fingerprint = ""
@@ -733,7 +755,7 @@ class DirectoryLoader(Loader):
     failed_sources: set[str] = field(default_factory=set, init=False)
 
     def _failed(self, path: str, stage: str, error: Exception) -> None:
-        from unimem.ingest import _redact_secrets
+        from unimem.ingest.core import _redact_secrets
 
         self.stats["unreadable"] += 1
         self.failed_sources.add(os.path.abspath(path))
@@ -742,8 +764,8 @@ class DirectoryLoader(Loader):
         )
 
     def load(self) -> Iterable[Chunk]:
-        from unimem.ingest import MAX_TEXT_FILE_BYTES, _read_text, _redact_secrets, _walk_files
         from unimem.ingest import multimodal as mm
+        from unimem.ingest.core import MAX_TEXT_FILE_BYTES, _read_text, _redact_secrets, _walk_files
 
         self.errors.clear()
         self.failed_sources.clear()
@@ -851,7 +873,7 @@ class TextLoader(Loader):
     name: str = "text"
 
     def load(self) -> Iterable[Chunk]:
-        from unimem.ingest import _redact_secrets
+        from unimem.ingest.core import _redact_secrets
 
         yield Chunk(
             content=_redact_secrets(self.text),
@@ -961,7 +983,7 @@ class ContextHeader(Transform):
             self._documents.move_to_end(path)
             return cached
         try:
-            from unimem.ingest import _read_text
+            from unimem.ingest.core import _read_text
 
             text = _read_text(path) if os.path.isfile(path) else ""
         except (OSError, ValueError):
@@ -991,7 +1013,7 @@ class ContextHeader(Transform):
         except Exception:  # noqa: BLE001 - a model that fails leaves the heuristic header
             return heuristic
         self.stats["model_calls"] += 1
-        from unimem.ingest import contextualize_for_llm
+        from unimem.ingest.core import contextualize_for_llm
 
         sentence = contextualize_for_llm(" ".join(text.split()), max_len=300) or heuristic
         self._remember(key, sentence)

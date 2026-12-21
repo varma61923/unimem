@@ -162,6 +162,18 @@ class TestTheCache:
             await _search(session_factory, org)
         assert calls["n"] == 1
 
+    async def test_the_first_unresolved_assignment_invalidates_once(self, session_factory, org, monkeypatch):
+        [trace] = await _lessons(session_factory, org, ["opening lesson"])
+        calls = await self._counting(monkeypatch)
+        await _search(session_factory, org)
+        assert calls["n"] == 0
+        await _assign(session_factory, org, [trace], "opening-1")
+        await _search(session_factory, org)
+        assert calls["n"] == 1
+        await _assign(session_factory, org, [trace], "opening-2")
+        await _search(session_factory, org)
+        assert calls["n"] == 1
+
     async def test_a_new_outcome_recomputes(self, session_factory, org, monkeypatch):
         [trace] = await _lessons(session_factory, org, ["moving lesson"])
         await _drive(session_factory, org, trace, 40, 0.8, 0.4, "d")

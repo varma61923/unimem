@@ -32,6 +32,26 @@ from unimem.record_visibility import now, scope_from_labels, visible
 
 logger = logging.getLogger(__name__)
 _ADMIN = frozenset(("configure", "run", "rollback"))
+_SCOPE_DIMENSIONS = frozenset(("tenant", "user", "agent", "session", "repo"))
+
+
+def _trace_scope_visible(trace_scopes: list[str], context: dict) -> bool:
+    """Whether legacy trace scope labels are visible in one parsed memory scope.
+
+    Trace scopes predate structured MemoryRecord scopes, but both use the same
+    principal-dimension syntax. `scope_from_labels` moves `user:alice` out of
+    the free-label list, so comparing every trace entry only with that list
+    makes principal-scoped evidence permanently unavailable.
+    """
+    labels = set(context.get("labels", []))
+    for entry in trace_scopes:
+        key, separator, value = entry.partition(":")
+        if separator and key in _SCOPE_DIMENSIONS and value:
+            if context.get(key) != value:
+                return False
+        elif entry not in labels:
+            return False
+    return True
 
 
 def _error(message, *, status=409, code="conflict"):
@@ -86,10 +106,9 @@ async def _sources(session, session_factory, org_id, identities, scope, *, allow
     if lock:
         trace_stmt = trace_stmt.with_for_update()
     traces = (await session.execute(trace_stmt)).scalars().all() if trace_ids else []
-    labels = set(context.get("labels", []))
     result = {}
     for row in traces:
-        if row.scopes and not set(row.scopes) <= labels:
+        if row.scopes and not _trace_scope_visible(row.scopes, context):
             continue
         result[row.id] = {
             "id": row.id,
@@ -707,7 +726,7 @@ def add_routes(app, session_factory, *, authenticate, require_scope):
             scopes.SCOPE_ADMIN
             if operation in _ADMIN
             else scopes.SCOPE_READ
-            if operation in ("status", "capabilities", "assign")
+            if operation in ("status", "capabilities")
             else scopes.SCOPE_WRITE
         )
         capability = (
@@ -833,7 +852,7 @@ def register_mcp(scoped_tool, session_factory):
             "configure", {"mode": mode, "utility": utility, "holdout_rate": holdout_rate, "min_arm": min_arm}
         )
 
-    @scoped_tool(scopes.SCOPE_READ)
+    @scoped_tool(scopes.SCOPE_WRITE)
     async def learning_assign(
         occasion_id: str, memory_ids: list[str], task_context: str = "", experiment_id: str | None = None
     ) -> dict:

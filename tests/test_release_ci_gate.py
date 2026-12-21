@@ -2,6 +2,9 @@
 
 import io
 import json
+import os
+import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -107,6 +110,151 @@ def test_both_publish_jobs_require_the_ci_gate_and_the_wheel_journey_is_wired():
     assert jobs["verify-ci"]["permissions"] == {"contents": "read", "actions": "read"}
     assert any("git rev-parse HEAD" in step.get("run", "") for step in jobs["verify-ci"]["steps"])
     assert any("first_recall_smoke.py" in step.get("run", "") for step in jobs["build"]["steps"])
+
+
+def test_shell_sources_use_lf_line_endings():
+    root = Path(__file__).resolve().parents[1]
+    offenders = []
+    for path in [*root.glob("*.sh"), *(root / "scripts").glob("*.sh"), *(root / "deploy").glob("**/*.sh")]:
+        if b"\r" in path.read_bytes():
+            offenders.append(str(path.relative_to(root)))
+    assert not offenders
+
+
+def test_dependency_sources_use_bounded_ranges_instead_of_exact_pins():
+    root = Path(__file__).resolve().parents[1]
+    exact_pin = re.compile(r"[\"']?[A-Za-z0-9_.-]+(?:\[[^]]+\])?==\d")
+    exact_npm_install = re.compile(r"npm\s+install[^\n]*[\"']?@?[A-Za-z0-9_./-]+@\d")
+    lower_bounded_requirement = re.compile(
+        r"[\"']([A-Za-z0-9_.-]+(?:\[[^]]+\])?>=\d[^\"']*)[\"']|(?:^|\s)([A-Za-z0-9_.-]+(?:\[[^]]+\])?>=\d[^\s#]*)"
+    )
+    python_sources = [*(root / ".github" / "workflows").glob("*.yml")]
+    python_sources.extend(root.glob("*.sh"))
+    python_sources.extend((root / "scripts").glob("*.sh"))
+    python_sources.extend(root.glob("Dockerfile*"))
+    python_sources.extend((root / "deploy").glob("**/Dockerfile*"))
+    python_sources.extend((root / "docs").glob("*.md"))
+    python_sources.append(root / "README.md")
+    package_manifests = []
+    skipped_dirs = {".git", ".hub-lock-venv", ".pytest_cache", ".venv", "__pycache__", "node_modules", "target"}
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in skipped_dirs]
+        for filename in files:
+            path = Path(base) / filename
+            if filename == "pyproject.toml" or (filename.startswith("requirements") and filename.endswith(".txt")):
+                if filename != "requirements-lock.txt":
+                    python_sources.append(path)
+            elif filename == "package.json":
+                package_manifests.append(path)
+
+    offenders = []
+    unbounded_python_offenders = []
+    # setuptools is a compile-time bootstrap tool, never shipped in the runtime
+    # images. It deliberately floats forward so future Python/compiler releases
+    # are not blocked by an artificial ceiling; runtime dependencies stay bounded.
+    forward_compatible_bootstrap = {"setuptools"}
+    for path in python_sources:
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if exact_pin.search(line) or exact_npm_install.search(line):
+                offenders.append(f"{path.relative_to(root)}:{number}")
+            for match in lower_bounded_requirement.finditer(line):
+                requirement = (match.group(1) or match.group(2)).split(";", 1)[0]
+                requirement_name = re.split(r"[>=<~!\[]", requirement, maxsplit=1)[0].lower()
+                if "<" not in requirement and requirement_name not in forward_compatible_bootstrap:
+                    unbounded_python_offenders.append(f"{path.relative_to(root)}:{number}:{requirement}")
+    assert not offenders
+    assert not unbounded_python_offenders
+
+    manifest_names = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "overrides")
+    resolved_manifest_names = ("dependencies", "devDependencies", "optionalDependencies", "overrides")
+    platform_enforced_exact_versions = {("distribution/zapier/package.json", "dependencies", "zapier-platform-core")}
+    npm_offenders = []
+    unbounded_npm_offenders = []
+    for path in package_manifests:
+        relative = path.relative_to(root)
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        for section in manifest_names:
+            for name, spec in manifest.get(section, {}).items():
+                if (
+                    isinstance(spec, str)
+                    and spec[:1].isdigit()
+                    and (relative.as_posix(), section, name) not in platform_enforced_exact_versions
+                ):
+                    npm_offenders.append(f"{relative}:{section}:{name}@{spec}")
+                if (
+                    section in resolved_manifest_names
+                    and isinstance(spec, str)
+                    and (spec in {"*", "latest"} or (spec.startswith(">=") and "<" not in spec))
+                ):
+                    unbounded_npm_offenders.append(f"{relative}:{section}:{name}@{spec}")
+    assert not npm_offenders
+    assert not unbounded_npm_offenders
+
+
+def test_jvm_gradle_and_rust_dependency_sources_use_forward_compatible_ranges():
+    root = Path(__file__).resolve().parents[1]
+
+    cargo_exact = re.compile(r"version\s*=\s*\"=|^\s*[A-Za-z0-9_-]+\s*=\s*\"=", re.M)
+    cargo_offenders = []
+    for path in root.rglob("Cargo.toml"):
+        if any(part in {"target", ".git"} for part in path.parts):
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if cargo_exact.search(line):
+                cargo_offenders.append(f"{path.relative_to(root)}:{number}")
+    assert not cargo_offenders
+
+    pom = root / "sdk" / "jvm" / "pom.xml"
+    namespace = {"m": "http://maven.apache.org/POM/4.0.0"}
+    document = ET.parse(pom)
+    dependency_offenders = []
+    for dependency in document.findall(".//m:dependencies/m:dependency", namespace):
+        artifact = dependency.findtext("m:artifactId", default="", namespaces=namespace)
+        version = (dependency.findtext("m:version", default="", namespaces=namespace) or "").strip()
+        if version[:1].isdigit():
+            dependency_offenders.append(f"sdk/jvm/pom.xml:{artifact}@{version}")
+    assert not dependency_offenders
+
+    # Maven cannot resolve version ranges for build plugins (MNG-6351). Those
+    # three plugin pins are therefore platform-enforced; Dependabot moves them.
+    # All library/test dependencies above still use bounded ranges.
+    properties = {
+        element.tag.rsplit("}", 1)[-1]: (element.text or "").strip()
+        for element in document.findall(".//m:properties/*", namespace)
+    }
+    allowed_exact_plugins = {
+        "maven-compiler-plugin",
+        "maven-surefire-plugin",
+        "kotlin-maven-plugin",
+    }
+    exact_plugins = set()
+    plugin_offenders = []
+    for plugin in document.findall(".//m:build/m:plugins/m:plugin", namespace):
+        artifact = plugin.findtext("m:artifactId", default="", namespaces=namespace)
+        version = (plugin.findtext("m:version", default="", namespaces=namespace) or "").strip()
+        if version.startswith("${") and version.endswith("}"):
+            version = properties.get(version[2:-1], "")
+        if version[:1].isdigit():
+            exact_plugins.add(artifact)
+            if artifact not in allowed_exact_plugins:
+                plugin_offenders.append(f"sdk/jvm/pom.xml:{artifact}@{version}")
+    assert not plugin_offenders
+    assert exact_plugins == allowed_exact_plugins
+    assert (properties.get("kotlin.version") or "").startswith("[")
+    assert not (properties.get("kotlin.plugin.version") or "").startswith("[")
+
+    gradle = root / "distribution" / "jetbrains" / "build.gradle.kts"
+    gradle_offenders = []
+    exact_dependency = re.compile(r"[\"'][A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:\d")
+    exact_plugin = re.compile(r"\bversion\s+[\"']\d")
+    for number, line in enumerate(gradle.read_text(encoding="utf-8").splitlines(), 1):
+        if exact_dependency.search(line) or exact_plugin.search(line):
+            gradle_offenders.append(f"distribution/jetbrains/build.gradle.kts:{number}")
+        # intellijIdea("2025.3.3") is the one IDE compatibility target the
+        # plugin is compiled/tested against, not a floating dependency spec.
+        if "intellijIdea" in line and not re.search(r"intellijIdea\([\"']\d", line):
+            gradle_offenders.append(f"distribution/jetbrains/build.gradle.kts:{number}:intellijIdea")
+    assert not gradle_offenders
 
 
 def test_smoke_uses_one_decreasing_deadline_and_checks_real_recall_content(monkeypatch):

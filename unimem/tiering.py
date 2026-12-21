@@ -202,10 +202,9 @@ def put(
 
 
 def get(root: str, namespace: str, identity: str, *, region: str, context: Sequence[str] = ()) -> dict[str, Any]:
-    config = _namespace(root, namespace, region, context)
-    with access(root, namespace, region=region, context=context):
+    with access(root, namespace, region=region, context=context) as config:
         value = store.get(root, config["kind"], identity, context=context)
-    store.event(root, "tier-access", namespace, {"at": fp.now()})
+        store.event(root, "tier-access", namespace, {"at": fp.now()})
     return value
 
 
@@ -279,6 +278,10 @@ def warm(root: str, namespace: str, *, region: str, context: Sequence[str] = ())
 
     entitlements.require("managed-residency")
     config = _namespace(root, namespace, region, context)
+    return _warm(root, namespace, config, region=region, context=context)
+
+
+def _warm(root: str, namespace: str, config: dict[str, Any], *, region: str, context: Sequence[str]) -> dict[str, Any]:
     kind = config["kind"]
     with _jsonl.locked(fp.filename(root, store.journal_name(kind))):
         state = _state(root, namespace)
@@ -595,15 +598,19 @@ class GCSCold:
 
 
 @contextmanager
-def access(root: str, namespace: str, *, region: str, context: Sequence[str] = ()) -> Iterator[None]:
+def access(root: str, namespace: str, *, region: str, context: Sequence[str] = ()) -> Iterator[dict[str, Any]]:
     """Establish residency for nested governed reads, never for arbitrary namespaces."""
-    config = _namespace(root, namespace, region, context)
-    warm(root, namespace, region=region, context=context)
-    token = _ACCESS.set((os.path.realpath(root), config["kind"], region))
-    try:
-        yield
-    finally:
-        _ACCESS.reset(token)
+    with fp.memoized_paths():
+        config = _namespace(root, namespace, region, context)
+        from unimem import entitlements
+
+        entitlements.require("managed-residency")
+        _warm(root, namespace, config, region=region, context=context)
+        token = _ACCESS.set((os.path.realpath(root), config["kind"], region))
+        try:
+            yield config
+        finally:
+            _ACCESS.reset(token)
 
 
 def assert_read(root: str, kind: str) -> None:

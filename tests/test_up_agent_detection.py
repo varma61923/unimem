@@ -1,6 +1,7 @@
 """`up` discovers supported hosts without writing host-global configuration."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,9 @@ from unimem.native_hooks import install_special
 def _executable(path: Path):
     path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     path.chmod(0o700)
+    if os.name == "nt":
+        # Windows command resolution uses PATHEXT rather than the executable bit.
+        path.with_suffix(".cmd").write_text("@exit /b 0" + chr(10), encoding="utf-8")
 
 
 def test_detection_uses_path_and_known_config_roots_in_stable_order(tmp_path):
@@ -63,6 +67,7 @@ def test_setup_auto_detection_writes_project_hooks_and_skips_kimi_global_config(
     (home / ".kimi-code").mkdir()
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("KIMI_CODE_HOME", raising=False)
 
     # Existing project exports remain discoverable. A detected host's private
@@ -103,6 +108,7 @@ def test_explicit_agent_name_preserves_selection_and_kimi_is_an_opt_in(tmp_path,
     (home / ".kimi-code").mkdir()
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("KIMI_CODE_HOME", raising=False)
 
     # A named host is explicit and retains the established Kimi integration.
@@ -126,6 +132,7 @@ def test_global_config_flag_can_opt_in_to_detected_kimi(tmp_path, monkeypatch, c
     (home / ".kimi-code").mkdir()
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("KIMI_CODE_HOME", raising=False)
 
     assert (

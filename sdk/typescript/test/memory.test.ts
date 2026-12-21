@@ -18,6 +18,17 @@ test("memory API pins principal scope and refuses redirects", async () => {
   await assert.rejects(() => redirect.add("fact"), /302/);
 });
 
+test("memory gateway URLs reject credential-bearing ambiguous or metadata targets", () => {
+  for (const url of [
+    " http://127.0.0.1:9000", "http://127.0.0.1:9000 ", "http://remote.example",
+    "https://user:secret@memory.example", "https://memory.example/path?next=internal",
+    "https://memory.example/path#fragment", "https://169.254.169.254", "https://169.254.1.1",
+    "https://2852039166", "https://0xa9fea9fe", "https://[fd00:ec2::254]", "https://[fe80::1]",
+  ]) {
+    assert.throws(() => new MemoryClient({url, token: "secret"}), Error, url);
+  }
+});
+
 test("outcomes are binary, a graded reward or utility metrics, and refused when ambiguous", async () => {
   const bodies: Record<string, unknown>[] = [];
   const memory = new MemoryClient({url: "http://127.0.0.1:9000", fetch: async (url, init) => {
@@ -135,4 +146,14 @@ test("one-call turns keep the selected session and query pinned with JavaScript 
   } as never);
   assert.deepEqual(payload, {text: "captured", session_id: "selected-session", query: "selected-query",
     context: ["agent:worker", "user:owner"]});
+});
+
+test("record search can request the newest writes first", async () => {
+  let payload: Record<string, unknown> = {};
+  const memory = new MemoryClient({url: "http://127.0.0.1:8765", fetch: async (_input, init) => {
+    payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response(JSON.stringify({results: []}));
+  }});
+  await memory.searchRecords("needle", 5, true);
+  assert.deepEqual(payload, {query: "needle", limit: 5, tail: true, context: []});
 });

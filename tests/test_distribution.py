@@ -97,3 +97,27 @@ def test_crdt_extra_only_pins_the_automerge_release_on_interpreters_that_have_wh
     assert marker.evaluate({"python_version": "3.12"})
     for version in ("3.13", "3.14", "3.15"):
         assert not marker.evaluate({"python_version": version}), version
+
+
+def test_fastembed_extra_bounds_onnxruntime_to_interpreters_that_have_wheels():
+    tomllib = pytest.importorskip("tomllib")  # Python 3.11+; the version check needs no coverage on 3.10
+    packaging_markers = pytest.importorskip("packaging.markers")
+    packaging_requirements = pytest.importorskip("packaging.requirements")
+    with open(os.path.join(os.path.dirname(ROOT), "pyproject.toml"), "rb") as stream:
+        requirements = tomllib.load(stream)["project"]["optional-dependencies"]["fastembed"]
+    pins = [packaging_requirements.Requirement(item) for item in requirements if item.startswith("onnxruntime")]
+    assert len(pins) == 2
+    markers = {}
+    for requirement in pins:
+        operators = {specifier.operator for specifier in requirement.specifier}
+        assert operators == {">=", "<"}
+        floor = next(specifier.version for specifier in requirement.specifier if specifier.operator == ">=")
+        assert any(specifier.version == "2.0" for specifier in requirement.specifier if specifier.operator == "<")
+        markers[floor] = packaging_markers.Marker(str(requirement.marker))
+    for version in ("3.10", "3.11", "3.12", "3.13"):
+        assert markers["1.23.2"].evaluate({"python_version": version}), version
+    for version in ("3.14", "3.15"):
+        assert markers["1.30.0"].evaluate({"python_version": version}), version
+        assert not markers["1.23.2"].evaluate({"python_version": version}), version
+    for version in ("3.10", "3.11", "3.12", "3.13"):
+        assert not markers["1.30.0"].evaluate({"python_version": version}), version

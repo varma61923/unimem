@@ -1973,18 +1973,35 @@ def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlet
                     )
                 )
             if config.webhook_scheduler_enabled:
-                tasks.append(
-                    asyncio.create_task(
-                        scheduler.run_webhook_delivery(
-                            session_factory,
-                            interval_seconds=config.webhook_scheduler_interval_seconds,
-                            stop_event=stop_event,
-                            signing_key=config.ledger_signing_key,
-                            cipher=config.cipher(),
-                            batch_size=config.webhook_scheduler_batch_size,
+                if not config.ledger_signing_key:
+                    logger.error(
+                        "webhook scheduler requested without HUB_LEDGER_SIGNING_KEY; "
+                        "skipping monitor and delivery loops"
+                    )
+                else:
+                    tasks.append(
+                        asyncio.create_task(
+                            scheduler.run_event_monitor(
+                                session_factory,
+                                interval_seconds=config.event_monitor_interval_seconds,
+                                stop_event=stop_event,
+                            )
                         )
                     )
-                )
+                    tasks.append(
+                        asyncio.create_task(
+                            scheduler.run_webhook_delivery(
+                                session_factory,
+                                interval_seconds=config.webhook_scheduler_interval_seconds,
+                                stop_event=stop_event,
+                                signing_key=config.ledger_signing_key,
+                                cipher=config.cipher(),
+                                batch_size=config.webhook_scheduler_batch_size,
+                                allowlist=config.webhook_allowlist(),
+                                allow_insecure_http=config.webhook_allow_insecure_http,
+                            )
+                        )
+                    )
             if config.auth_cache_seconds > 0:
                 from hub import auth_invalidation
 

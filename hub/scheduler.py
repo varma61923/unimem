@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from hub import alerts, events
+from hub import alerts, events, monitors
 from hub.db import operator_session_scope as session_scope
 
 logger = logging.getLogger(__name__)
@@ -27,11 +27,20 @@ async def run(session_factory, *, interval_seconds: int, stop_event: asyncio.Eve
             pass
 
 
-async def _deliver_webhooks_once(session_factory, *, signing_key: str, cipher, batch_size: int) -> None:
+async def _deliver_webhooks_once(
+    session_factory,
+    *,
+    signing_key: str,
+    cipher,
+    batch_size: int,
+    allowlist=None,
+    allow_insecure_http: bool = False,
+) -> None:
+    transport = events.http_transport(allowlist=allowlist, allow_insecure_http=allow_insecure_http)
     if events.deliver_pending is events._ORIGINAL_DELIVER_PENDING:
         result = await events.deliver_pending_decoupled(
             session_factory,
-            events.http_transport(),
+            transport,
             signing_key=signing_key,
             limit=batch_size,
             cipher=cipher,
@@ -40,7 +49,7 @@ async def _deliver_webhooks_once(session_factory, *, signing_key: str, cipher, b
         async with session_scope(session_factory) as session:
             result = await events.deliver_pending(
                 session,
-                events.http_transport(),
+                transport,
                 signing_key=signing_key,
                 limit=batch_size,
                 cipher=cipher,
@@ -56,6 +65,21 @@ async def _deliver_webhooks_once(session_factory, *, signing_key: str, cipher, b
         )
 
 
+async def run_event_monitor(session_factory, *, interval_seconds: int, stop_event: asyncio.Event) -> None:
+    """Materialize transition-based events before the delivery loop sends them."""
+    while not stop_event.is_set():
+        try:
+            result = await monitors.scan_due(session_factory)
+            if result["scanned"] or result["failed"]:
+                logger.info("event monitor sweep: %s", result)
+        except Exception:
+            logger.exception("event monitor scheduler sweep failed")
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def run_webhook_delivery(
     session_factory,
     *,
@@ -64,6 +88,8 @@ async def run_webhook_delivery(
     signing_key: str,
     cipher,
     batch_size: int = 100,
+    allowlist=None,
+    allow_insecure_http: bool = False,
 ) -> None:
     while not stop_event.is_set():
         try:
@@ -72,6 +98,8 @@ async def run_webhook_delivery(
                 signing_key=signing_key,
                 cipher=cipher,
                 batch_size=batch_size,
+                allowlist=allowlist,
+                allow_insecure_http=allow_insecure_http,
             )
         except Exception:
             logger.exception("webhook delivery scheduler sweep failed")

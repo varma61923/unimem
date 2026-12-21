@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -151,12 +152,18 @@ def get_saga(root: str, saga_id: str) -> Saga | None:
     saga_path = _saga_file(root, clean_id)
     if not os.path.isfile(saga_path):
         return None
-    try:
-        with open(saga_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return Saga.from_dict(data)
-    except (OSError, ValueError, TypeError):
-        return None
+    for attempt in range(40):
+        try:
+            with open(saga_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return Saga.from_dict(data)
+        except PermissionError:
+            if os.name != "nt" or attempt == 39:
+                return None
+            time.sleep(0.005)
+        except (OSError, ValueError, TypeError):
+            return None
+    return None
 
 
 def list_sagas(

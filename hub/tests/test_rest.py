@@ -255,7 +255,7 @@ async def test_real_memory_and_learning_sdk_requests_authenticate_against_hub(se
             return io.BytesIO(response.content)
 
         monkeypatch.setattr(urllib.request.OpenerDirector, "open", send)
-        sdk = MemoryClient(url="http://test", token=raw_key, context={"user": "sdk-user"})
+        sdk = MemoryClient(url="https://localhost", token=raw_key, context={"user": "sdk-user"})
         identity = str(uuid.uuid4())
         await asyncio.to_thread(sdk.put_record, MemoryRecord(identity, "fact", 1, {"text": "Parser validates fields."}))
         assert (await asyncio.to_thread(sdk.search_records, "Parser"))[0]["id"] == identity

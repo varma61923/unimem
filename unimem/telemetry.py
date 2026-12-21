@@ -488,7 +488,7 @@ def configure_logging(
     if log_file:
         from logging.handlers import RotatingFileHandler
 
-        from unimem import paths
+        from unimem import paths, windows_acl
 
         safe = paths.safe_prepare_output_path(log_file, allow_unlink_leaf=False)
         # Existing symlink backups could otherwise become unintended rotation targets.
@@ -499,11 +499,11 @@ def configure_logging(
             def _open(self):
                 flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
                 fd = os.open(self.baseFilename, flags, 0o600)
-                os.chmod(self.baseFilename, 0o600)
+                windows_acl.make_owner_only(self.baseFilename)
                 return os.fdopen(fd, self.mode, encoding=self.encoding, errors=self.errors)
 
         file_handler = PrivateRotatingFileHandler(safe, maxBytes=max_bytes, backupCount=backups, encoding="utf-8")
-        os.chmod(safe, 0o600)
+        windows_acl.make_owner_only(safe)
         file_handler._unimem = True  # type: ignore[attr-defined]
         file_handler.setFormatter(JsonFormatter())
         logger.addHandler(file_handler)

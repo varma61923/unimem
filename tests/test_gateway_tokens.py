@@ -17,6 +17,18 @@ def _create(root):
     return tokens.load_or_create_token(root)
 
 
+def _assert_owner_only(path):
+    if os.name == "nt":
+        from unimem import windows_acl
+
+        sid = windows_acl.current_user_sid()
+        assert windows_acl.file_owner_sid(path) == sid
+        entries = windows_acl.file_dacl(path)
+        assert len(entries) == 1 and entries[0][0] == 0 and entries[0][2] == sid
+    else:
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
 def test_first_start_is_atomic_across_processes(tmp_path):
     root = str(tmp_path)
     ctx = multiprocessing.get_context("spawn")
@@ -24,7 +36,7 @@ def test_first_start_is_atomic_across_processes(tmp_path):
         values = list(pool.map(_create, [root] * 24))
     assert len(set(values)) == 1
     assert json.loads(Path(tokens.token_path(root)).read_text())["token"] == values[0]
-    assert stat.S_IMODE(os.stat(tokens.token_path(root)).st_mode) == 0o600
+    _assert_owner_only(tokens.token_path(root))
 
 
 def test_rotation_revocation_and_expiry_reach_an_existing_gateway(tmp_path, monkeypatch):
@@ -60,7 +72,7 @@ def test_plaintext_legacy_token_and_permission_repair(tmp_path):
         fh.write(value + "\n")
     os.chmod(path, 0o644)  # lgtm[py/overly-permissive-file] - deliberately testing permission repair
     assert tokens.load_or_create_token(root) == tokens.FileTokenProvider(root)() == value
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    _assert_owner_only(path)
 
 
 def test_identity_follows_an_injected_live_provider_without_a_static_token(tmp_path):
@@ -100,3 +112,19 @@ def test_invalid_lifetimes_do_not_write_credentials(tmp_path, ttl):
     with pytest.raises(ValueError):
         tokens.load_or_create_token(str(tmp_path), ttl=ttl)
     assert not os.path.exists(tokens.token_path(str(tmp_path)))
+
+
+def test_acl_is_applied_before_token_bytes_enter_a_replacement_file(tmp_path, monkeypatch):
+    from unimem import windows_acl
+
+    original = windows_acl.make_owner_only
+    sizes = []
+
+    def spy(path):
+        sizes.append(os.path.getsize(path))
+        return original(path)
+
+    monkeypatch.setattr(windows_acl, "make_owner_only", spy)
+    tokens.load_or_create_token(str(tmp_path))
+    assert sizes == [0]
+    _assert_owner_only(tokens.token_path(str(tmp_path)))

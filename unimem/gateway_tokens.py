@@ -25,10 +25,6 @@ def token_path(root: str) -> str:
     return os.path.join(paths.memory_dir(root), TOKEN_NAME)
 
 
-def _identity(info) -> tuple:
-    return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
-
-
 def _read(path: str) -> tuple[dict, tuple]:
     if os.path.islink(path):
         raise OSError("gateway credential file must not be a symlink")
@@ -39,7 +35,11 @@ def _read(path: str) -> tuple[dict, tuple]:
             raise ValueError("invalid gateway credential file")
         if hasattr(os, "getuid") and info.st_uid != os.getuid():
             raise ValueError("gateway credential file must belong to this user")
-        if info.st_mode & 0o077 and hasattr(os, "fchmod"):
+        if os.name == "nt":
+            from unimem import windows_acl
+
+            windows_acl.ensure_private_credential(path)
+        elif info.st_mode & 0o077 and hasattr(os, "fchmod"):
             os.fchmod(fh.fileno(), 0o600)
             info = os.fstat(fh.fileno())
         raw = fh.read(4097).strip()
@@ -62,7 +62,7 @@ def _read(path: str) -> tuple[dict, tuple]:
         isinstance(expiry, bool) or not isinstance(expiry, (int, float)) or not math.isfinite(expiry)
     ):
         raise ValueError("invalid gateway token expiry")
-    return record, _identity(info)
+    return record, paths.file_cache_identity(path)
 
 
 def _write(path: str, record: dict) -> None:
@@ -70,11 +70,16 @@ def _write(path: str, record: dict) -> None:
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".gateway-token-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            from unimem import windows_acl
+
+            # Restrict the empty temporary file before credential bytes enter it;
+            # Windows creation modes do not express DACLs.
+            windows_acl.make_owner_only(tmp)
             json.dump(record, fh, allow_nan=False)
             fh.write("\n")
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        paths.replace_file(tmp, path)
         if hasattr(os, "O_DIRECTORY"):
             dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             try:
@@ -149,7 +154,7 @@ class FileTokenProvider:
     def __call__(self) -> str | None:
         with self._lock:
             try:
-                stamp = _identity(os.stat(self.path, follow_symlinks=False))
+                stamp = paths.file_cache_identity(self.path, os.stat(self.path, follow_symlinks=False))
                 if stamp != self._stamp:
                     self._record, self._stamp = _read(self.path)
                 expiry = self._record.get("expires_at")

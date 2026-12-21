@@ -314,7 +314,7 @@ def head(root: str, *, durable: bool = True) -> dict[str, Any]:
             },
             durable=durable,
         )
-        state.head_tip = fp.checkpoint(root, HEADS)
+        state.head_tip = (state.head_tip[0] + 1, fp.digest(signed))
         _remember(os.path.realpath(root), state)
         # The node cache is disposable: verification always recomputes from leaves.
         _jsonl.write_json(
@@ -338,10 +338,10 @@ def append(
     with _jsonl.locked(fp.filename(root, LEAVES)), fp._GUARD:
         state = _tree(root)
         signed = fp.sign(root, {"event": event, "statement": statement, "created_at": fp.now()}, durable=durable)
-        fp.append(root, LEAVES, {"statement": signed}, durable=durable)
+        appended = fp.append(root, LEAVES, {"statement": signed}, durable=durable)
         state.hashes.append(leaf_hash(signed))
         state.roots.append(_range(state, 0, len(state.hashes)))
-        state.leaf_tip = fp.checkpoint(root, LEAVES)
+        state.leaf_tip = (state.leaf_tip[0] + 1, fp.digest(appended))
         _remember(os.path.realpath(root), state)
         if not receipt:
             return {"leaf": len(state.hashes) - 1, "statement": signed}
@@ -352,6 +352,32 @@ def append(
             "head": checkpoint,
             "proof": _proof(state, len(state.hashes) - 1),
         }
+
+
+def append_many(
+    root: str, entries: Sequence[tuple[str, dict[str, Any]]], *, durable: bool = True
+) -> list[dict[str, Any]]:
+    """Commit ordered leaves through one journal append, preserving one signed leaf per entry."""
+    fp.count(len(entries), 0, 10_000, "transparency append batch")
+    for event, _ in entries:
+        fp.text(event, "event", 128)
+    if not entries:
+        return []
+    with _jsonl.locked(fp.filename(root, LEAVES)), fp._GUARD:
+        state = _tree(root)
+        fp.count(len(state.hashes) + len(entries), 1, MAX_TREE_LEAVES, "transparency leaves")
+        signed_rows = [
+            fp.sign(root, {"event": event, "statement": statement, "created_at": fp.now()}, durable=durable)
+            for event, statement in entries
+        ]
+        appended_rows = fp.append_many(root, LEAVES, [{"statement": signed} for signed in signed_rows], durable=durable)
+        first = len(state.hashes)
+        for signed in signed_rows:
+            state.hashes.append(leaf_hash(signed))
+            state.roots.append(_range(state, 0, len(state.hashes)))
+        state.leaf_tip = (state.leaf_tip[0] + len(appended_rows), fp.digest(appended_rows[-1]))
+        _remember(os.path.realpath(root), state)
+        return [{"leaf": first + index, "statement": signed} for index, signed in enumerate(signed_rows)]
 
 
 def prove(root: str, leaf: int) -> dict[str, Any]:

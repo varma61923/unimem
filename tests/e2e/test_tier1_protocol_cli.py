@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
-from tests.e2e.conftest import CLIResult
+from tests.e2e.conftest import CLIResult, bash_path
 
 
 def test_init_validates_agent_type_slug(cli_runner: Callable[..., CLIResult], tmp_path: Path) -> None:
@@ -286,10 +286,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 INSTALL_SCRIPT = REPO_ROOT / "install.sh"
 
 
+INSTALL_SCRIPT_ARG = bash_path(INSTALL_SCRIPT)
+
+
 def test_install_sh_help_exits_cleanly() -> None:
     assert INSTALL_SCRIPT.exists()
     res = subprocess.run(
-        ["bash", str(INSTALL_SCRIPT), "--help"],
+        ["bash", INSTALL_SCRIPT_ARG, "--help"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -300,7 +303,7 @@ def test_install_sh_help_exits_cleanly() -> None:
 
 def test_install_sh_dest_without_arg_fails_cleanly() -> None:
     res = subprocess.run(
-        ["bash", str(INSTALL_SCRIPT), "--dest"],
+        ["bash", INSTALL_SCRIPT_ARG, "--dest"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -311,7 +314,7 @@ def test_install_sh_dest_without_arg_fails_cleanly() -> None:
 
 def test_install_sh_unknown_arg_fails_cleanly() -> None:
     res = subprocess.run(
-        ["bash", str(INSTALL_SCRIPT), "--unrecognized-option-test"],
+        ["bash", INSTALL_SCRIPT_ARG, "--unrecognized-option-test"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -322,7 +325,7 @@ def test_install_sh_unknown_arg_fails_cleanly() -> None:
 
 def test_install_sh_supports_in_place_flag() -> None:
     res = subprocess.run(
-        ["bash", str(INSTALL_SCRIPT), "--in-place", "--no-deps", "--no-index"],
+        ["bash", INSTALL_SCRIPT_ARG, "--in-place", "--no-deps", "--no-index"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

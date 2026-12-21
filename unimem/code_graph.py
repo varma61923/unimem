@@ -11,7 +11,7 @@ from pathlib import Path
 
 from unimem import graph, memory_authority, trace_io
 from unimem.exceptions import CapabilityError, DomainError
-from unimem.ingest import _open_regular
+from unimem.ingest.core import _open_regular
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_ENTITIES = 10000

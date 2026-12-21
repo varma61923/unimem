@@ -15,7 +15,7 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from unimem.ingest import Chunk, _open_regular, _redact_secrets
+from unimem.ingest.core import Chunk, _open_regular, _redact_secrets
 
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_XML_BYTES = 32 * 1024 * 1024
@@ -68,6 +68,27 @@ def _directory_guard(handle) -> None:
             or directory_at + directory_size != size - length + offset
         ):
             raise ValueError("Office archive exceeds central-directory budget or uses unsupported ZIP layout")
+        handle.seek(directory_at)
+        directory = handle.read(directory_size)
+        position = 0
+        for _ in range(entries):
+            if position + 46 > len(directory) or directory[position : position + 4] != b"PK\x01\x02":
+                raise ValueError("Office archive has an invalid central-directory member")
+            name_length, extra_length, comment_length = struct.unpack_from("<3H", directory, position + 28)
+            name_start = position + 46
+            name_end = name_start + name_length
+            position = name_end + extra_length + comment_length
+            if name_end > len(directory) or position > len(directory):
+                raise ValueError("Office archive has a truncated central-directory member")
+            raw_name = directory[name_start:name_end]
+            # Python's ZipFile normalizes backslashes to slashes on Windows,
+            # hiding an ambiguous raw member before application validation can
+            # see it. ZIP extraction tools disagree about whether that byte is
+            # a path separator, so reject it from the immutable central record.
+            if b"\x00" in raw_name or b"\\" in raw_name:
+                raise ValueError("Office archive contains ambiguous or unsupported members")
+        if position != len(directory):
+            raise ValueError("Office archive has an invalid central-directory member")
         handle.seek(0)
         return
     raise ValueError("Office archive has no valid end-of-directory record")
@@ -156,6 +177,18 @@ class _Package:
 def _package(path: str):
     with _open_regular(path, MAX_FILE_BYTES) as handle:
         initial = os.fstat(handle.fileno())
+
+        def change_time(info):
+            if os.name != "nt":
+                return info.st_ctime_ns
+            import msvcrt
+
+            from unimem import paths
+
+            os_handle = msvcrt.get_osfhandle(handle.fileno())
+            return paths.windows_handle_change_time_ns(os_handle)
+
+        initial_change = change_time(initial)
         _directory_guard(handle)
         with zipfile.ZipFile(handle) as archive:
             names = set()
@@ -175,10 +208,10 @@ def _package(path: str):
                 names.add(name)
             yield _Package(archive)
         final = os.fstat(handle.fileno())
-        if (initial.st_size, initial.st_mtime_ns, initial.st_ctime_ns) != (
+        if (initial.st_size, initial.st_mtime_ns, initial_change) != (
             final.st_size,
             final.st_mtime_ns,
-            final.st_ctime_ns,
+            change_time(final),
         ):
             raise ValueError("Office source changed during extraction; retry required")
 

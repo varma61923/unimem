@@ -1,21 +1,68 @@
 //! Scoped memory API shared by the local binary and hosted HTTP gateway.
-use reqwest::{blocking::Client as Http, redirect::Policy, Url};
+use reqwest::{blocking::Client as Http, dns::{Addrs, Name, Resolve, Resolving}, redirect::Policy, Url};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, error::Error, io::Read, time::Duration};
+use std::{collections::BTreeMap, error::Error, io::Read, net::{IpAddr, ToSocketAddrs}, sync::{Arc, Mutex}, time::{Duration, Instant}};
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
-pub struct MemoryClient { base: String, token: String, context: Vec<String>, http: Http }
+pub struct MemoryClient { base: String, token: String, context: Vec<String>, http: Http, capabilities_cache: Mutex<Option<(Instant,Value)>> }
+
+fn metadata_or_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.octets()[0] == 169 && v4.octets()[1] == 254,
+        IpAddr::V6(v6) => {
+            let segments=v6.segments();
+            if segments.iter().take(5).all(|segment| *segment==0) && segments[5]==0xffff {
+                let mapped=[(segments[6]>>8) as u8,segments[6] as u8,(segments[7]>>8) as u8,segments[7] as u8];
+                return mapped[0]==169 && mapped[1]==254;
+            }
+            (segments[0]&0xffc0)==0xfe80 || segments==[0xfd00,0x0ec2,0,0,0,0,0,0x0254]
+        }
+    }
+}
+
+fn address_text(host: &str) -> &str {
+    host.strip_prefix('[').and_then(|inner| inner.strip_suffix(']')).unwrap_or(host)
+}
+
+struct ValidatingResolver;
+impl Resolve for ValidatingResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addresses = (host.as_str(), 0).to_socket_addrs()?.collect::<Vec<_>>();
+            if addresses.is_empty() {
+                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gateway hostname resolved no usable addresses").into());
+            }
+            for address in &addresses {
+                if metadata_or_link_local(address.ip()) {
+                    return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "refusing link-local or cloud-metadata address").into());
+                }
+            }
+            let output: Addrs = Box::new(addresses.into_iter());
+            Ok(output)
+        })
+    }
+}
+
 impl MemoryClient {
     pub fn new(base: &str, token: &str, agent: &str, scopes: Vec<String>) -> Result<Self> {
         let url=Url::parse(base)?;
         let local=matches!(url.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));
-        if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
+        if base.chars().any(|character| character.is_whitespace())
+            || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
             || !(url.scheme()=="https" || (url.scheme()=="http" && local)) {
             return Err("Use HTTPS or loopback URL without credentials".into());
         }
+        if let Some(host)=url.host_str() {
+            if let Ok(ip)=address_text(host).parse::<IpAddr>() {
+                if metadata_or_link_local(ip) {return Err("Refusing link-local or cloud-metadata address".into());}
+            }
+        } else {
+            return Err("URL requires a host".into());
+        }
         let mut context=scopes;
         if !agent.is_empty() {context.push(format!("agent:{agent}"));}
-        let http=Http::builder().timeout(Duration::from_secs(30)).redirect(Policy::none()).build()?;
-        Ok(Self {base:base.trim_end_matches('/').into(),token:token.into(),context,http})
+        let http=Http::builder().timeout(Duration::from_secs(30)).redirect(Policy::none()).dns_resolver(Arc::new(ValidatingResolver)).build()?;
+        Ok(Self {base:base.trim_end_matches('/').into(),token:token.into(),context,http,capabilities_cache:Mutex::new(None)})
     }
     pub fn call(&self,operation:&str,data:Value)->Result<Value>{
         if !matches!(operation,"add"|"batch"|"search"|"profile"|"reflect"|"outcome"|"check-action"|"propose"|"turn"|"record-put"|"record-search"|"record-forget"|"record-reap-due") {
@@ -26,8 +73,8 @@ impl MemoryClient {
     fn request(&self,category:&str,operation:&str,mut data:Value)->Result<Value>{
         let map=data.as_object_mut().ok_or("Request must be a JSON object")?;
         map.insert("context".into(),json!(self.context));
-        let endpoint=format!("{}/v1/{category}/{operation}",self.base);
-        let mut request=if category=="learning" && matches!(operation,"capabilities"|"status") {
+        let endpoint = format!("{}/v1/{category}/{operation}", self.base);
+        let mut request = if category == "learning" && matches!(operation, "capabilities" | "status") {
             let query:Vec<(&str,&str)>=self.context.iter().map(|label|("context",label.as_str())).collect();
             let mut request=self.http.get(endpoint).query(&query);
             if let Some(experiment)=data.get("experiment_id") {request=request.query(&[("experiment_id",experiment.as_str().ok_or("Experiment must be a string")?)]);}
@@ -71,6 +118,10 @@ impl MemoryClient {
     pub fn search_records(&self,query:&str,limit:u32)->Result<Value>{
         self.call("record-search",json!({"query":query,"limit":limit}))
     }
+    /// Read the newest matching writes first for polling and reconciliation.
+    pub fn search_records_tail(&self,query:&str,limit:u32)->Result<Value>{
+        self.call("record-search",json!({"query":query,"limit":limit,"tail":true}))
+    }
     pub fn forget_record(&self,id:&str,reason:&str)->Result<Value>{
         self.call("record-forget",json!({"id":id,"reason":reason}))
     }
@@ -88,23 +139,43 @@ impl MemoryClient {
     }
 }
 pub const LEARNING_SCHEMA:&str="unimem.learning.v1";
+const CAPABILITIES_TTL:Duration=Duration::from_secs(60);
 pub struct LearningClient<'a> { client:&'a MemoryClient }
 impl MemoryClient { pub fn learning(&self)->LearningClient<'_>{LearningClient{client:self}} }
 impl LearningClient<'_> {
-    pub fn capabilities(&self)->Result<Value>{ self.checked("capabilities",json!({})) }
+    pub fn invalidate_capabilities(&self) {
+        *self.client.capabilities_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner())=None;
+    }
+    pub fn capabilities(&self)->Result<Value>{
+        {
+            let cached=self.client.capabilities_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((fetched,value))=cached.as_ref() {
+                if fetched.elapsed()<CAPABILITIES_TTL {return Ok(value.clone());}
+            }
+        }
+        let value=self.checked("capabilities",json!({}))?;
+        if !value["operations"].is_array() {return Err("Invalid learning capabilities".into());}
+        *self.client.capabilities_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner())=Some((Instant::now(),value.clone()));
+        Ok(value)
+    }
     fn checked(&self,operation:&str,body:Value)->Result<Value>{
         let value=self.client.request("learning",operation,body)?;
         if value["schema"]!=LEARNING_SCHEMA{return Err("Peer does not support unimem.learning.v1".into());}
         Ok(value)
     }
     pub fn call(&self,operation:&str,body:Value)->Result<Value>{
-        if operation=="capabilities"{return self.capabilities();}
+        if operation=="capabilities"{
+            self.invalidate_capabilities();
+            return self.capabilities();
+        }
         if !matches!(operation,"configure"|"assign"|"delivery"|"outcome"|"run"|"status"|"rollback"){return Err("Unknown learning operation".into());}
         let capabilities=self.capabilities()?;
         if !capabilities["operations"].as_array().is_some_and(|ops|ops.iter().any(|op|op==operation)) {
             return Err("Unsupported learning operation".into());
         }
-        self.checked(operation,body)
+        let result=self.checked(operation,body);
+        if result.is_err() {self.invalidate_capabilities();}
+        result
     }
     pub fn configure(&self,mode:&str,mut options:Value)->Result<Value>{
         options.as_object_mut().ok_or("Options must be an object")?.insert("mode".into(),json!(mode));
@@ -163,7 +234,7 @@ impl LearningClient<'_> {
                 write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",reply.len(),reply).unwrap();
             }
         });
-        let client=MemoryClient::new(&format!("http://{address}"),"secret","alice",vec!["user:u".into()]).unwrap();
+        let client=MemoryClient::new(&format!("http://localhost:{}",address.port()),"secret","alice",vec!["user:u".into()]).unwrap();
         for operation in operations {
             let mut arguments=match operation {
                 "turn"=>json!({"session_id":"session","query":"hello"}),
@@ -188,7 +259,7 @@ impl LearningClient<'_> {
         let address=listener.local_addr().unwrap();
         let (tx,rx)=mpsc::channel();
         let server=thread::spawn(move || {
-            for _ in 0..5 {
+            for _ in 0..6 {
                 let (mut stream,_)=listener.accept().unwrap();
                 let mut reader=BufReader::new(stream.try_clone().unwrap());
                 let mut first=String::new();reader.read_line(&mut first).unwrap();
@@ -213,6 +284,8 @@ impl LearningClient<'_> {
         let (first,_)=rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(first,"POST /v1/memory/record-put HTTP/1.1\r\n");
         assert_eq!(client.search_records("temporary",3).unwrap()["request"]["limit"],3);
+        let (_,request)=rx.recv_timeout(Duration::from_secs(2)).unwrap();assert_eq!(request["query"],"temporary");
+        assert_eq!(client.search_records_tail("temporary",3).unwrap()["request"]["tail"],true);
         let (_,request)=rx.recv_timeout(Duration::from_secs(2)).unwrap();assert_eq!(request["query"],"temporary");
         assert_eq!(client.forget_record("fact-1","retention").unwrap()["request"]["reason"],"retention");
         let (_,request)=rx.recv_timeout(Duration::from_secs(2)).unwrap();assert_eq!(request["id"],"fact-1");
@@ -267,8 +340,16 @@ impl LearningClient<'_> {
         assert!(rx.try_recv().is_err());
     }
     #[test] fn insecure_urls_and_non_memory_operations_fail(){
-        assert!(MemoryClient::new("http://remote.example","","a",vec![]).is_err());
-        assert!(MemoryClient::new("https://user:secret@example.com","","a",vec![]).is_err());
+        for url in [
+            "http://remote.example",
+            "https://user:secret@example.com",
+            "https://example.com/path?next=internal",
+            "https://169.254.169.254",
+            "https://169.254.1.1",
+            "https://[fd00:ec2::254]",
+            "https://[fe80::1]",
+            "https://example.com/path#fragment",
+        ] {assert!(MemoryClient::new(url,"","a",vec![]).is_err(),"accepted {url}");}
         let c=MemoryClient::new("http://127.0.0.1:9","","a",vec![]).unwrap();
         assert!(c.call("delete",json!({})).is_err());
     }

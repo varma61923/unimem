@@ -379,8 +379,12 @@ def measure(
 
     _clear_embedding_memory_cache()
     source_hashes = _implementation_hash(source)
-    with tempfile.TemporaryDirectory(prefix="unimem-hybrid-", dir=work_dir) as temp_root:
+    with (
+        tempfile.TemporaryDirectory(prefix="unimem-hybrid-", dir=work_dir) as temp_root,
+        contextlib.ExitStack() as cleanup,
+    ):
         root = os.path.abspath(temp_root)
+        cleanup.callback(fact_store.close_connections, root)
         seed_started = time.perf_counter_ns()
         if seed_mode == "public":
             identities = _seed(root, count)

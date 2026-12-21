@@ -249,12 +249,6 @@ def validate_expires(value: object) -> str:
         raise FrontmatterError(f"invalid lesson `expires` value {value!r}: {exc}") from exc
 
 
-def _new_file_mode(target_dir: str) -> int:
-    current_umask = os.umask(0)
-    os.umask(current_umask)
-    return 0o666 & ~current_umask
-
-
 def write(path: str, frontmatter: dict[str, Any], body: str) -> None:
     fm_text = yaml.dump(frontmatter, Dumper=_NoAliasDumper, sort_keys=False, allow_unicode=True)
     target_dir = os.path.dirname(os.path.abspath(path))
@@ -263,7 +257,7 @@ def write(path: str, frontmatter: dict[str, Any], body: str) -> None:
     try:
         want_mode = stat.S_IMODE(os.stat(path).st_mode)
     except FileNotFoundError:
-        want_mode = _new_file_mode(target_dir)
+        want_mode = 0o600
 
     temp_file = tempfile.NamedTemporaryFile(
         dir=target_dir,
@@ -282,7 +276,9 @@ def write(path: str, frontmatter: dict[str, Any], body: str) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(temp_path, want_mode)
-        os.replace(temp_path, path)
+        from unimem import paths
+
+        paths.replace_file(temp_path, path)
     except BaseException:
         if os.path.exists(temp_path):
             try:
@@ -370,10 +366,6 @@ def _release_lock_fd(fd: int, lock_path: str) -> None:
             _unlock(fd)
         finally:
             os.close(fd)
-        try:
-            os.unlink(lock_path)
-        except OSError:
-            pass
 
 
 @contextlib.contextmanager
@@ -398,7 +390,9 @@ def locked(path: str, *, timeout: float = _LOCK_TIMEOUT_SECONDS):
         return
 
     lock_path = path + ".lock"
-    os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
+    directory = os.path.dirname(os.path.abspath(lock_path))
+    if not os.path.isdir(directory):
+        os.makedirs(directory, exist_ok=True)
     fd = _acquire_lock_fd(lock_path, timeout)
     try:
         yield

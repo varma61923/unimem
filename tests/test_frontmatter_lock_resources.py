@@ -93,6 +93,15 @@ def test_invalid_timeout_has_no_filesystem_side_effects(tmp_path, timeout):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_windows_lock_file_is_reused_instead_of_replaced(tmp_path):
+    if frontmatter.fcntl is not None:
+        pytest.skip("Windows lock lifecycle")
+    path = str(tmp_path / "lesson.md")
+    with frontmatter.locked(path):
+        pass
+    assert os.path.isfile(path + ".lock")
+
+
 def test_windows_permanent_lock_error_is_not_retried(tmp_path, monkeypatch):
     calls = []
 

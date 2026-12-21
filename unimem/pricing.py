@@ -167,7 +167,9 @@ def write_book(directory: str, book: dict) -> None:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(book, fh, indent=2, sort_keys=True)
                 fh.write("\n")
-            os.replace(tmp, target)
+            from unimem import paths
+
+            paths.replace_file(tmp, target)
         except BaseException:
             if os.path.exists(tmp):
                 os.unlink(tmp)

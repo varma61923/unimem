@@ -188,15 +188,11 @@ def scan(
                         finally:
                             db.close()
                     before = filename.stat()
+                    before_identity = paths.file_cache_identity(str(filename), before)
                     row.update(_scan_file(filename, exact, hashed, ngram))
                     after = filename.stat()
-                    if (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_ctime_ns, before.st_size) != (
-                        after.st_dev,
-                        after.st_ino,
-                        after.st_mtime_ns,
-                        after.st_ctime_ns,
-                        after.st_size,
-                    ):
+                    after_identity = paths.file_cache_identity(str(filename), after)
+                    if before_identity != after_identity:
                         row.update(status="unverified", reason="store changed during its byte scan")
                     if row.get("opaque_encoding"):
                         row.update(status="unverified", reason="encrypted envelopes require key-destruction evidence")

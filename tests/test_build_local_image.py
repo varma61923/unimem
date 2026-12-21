@@ -23,7 +23,9 @@ def make_checkout(root: Path) -> None:
     (root / "protocol").mkdir()
     (root / "protocol" / "schema.json").write_text("{}\n", encoding="utf-8")
     (root / "deploy" / "docker").mkdir(parents=True)
-    (root / "deploy" / "docker" / "local-entrypoint.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (root / "deploy" / "docker" / "local_entrypoint.py").write_text("# python entrypoint fixture\n", encoding="utf-8")
+    (root / "hub").mkdir()
+    (root / "hub" / "requirements-lock.txt").write_text("fixture==1.0\n", encoding="utf-8")
     (root / "scripts").mkdir(parents=True)
     (root / "scripts" / "compile_extensions.py").write_text("# compiler\n", encoding="utf-8")
     (root / "scripts" / "license_admin.py").write_text("# license\n", encoding="utf-8")
@@ -51,7 +53,7 @@ class BuildLocalImageTests(unittest.TestCase):
                 self.assertEqual(os.path.basename(dockerfile), "Dockerfile.local")
                 self.assertEqual(Path(dockerfile).parent, Path(context))
                 files = {
-                    os.path.relpath(os.path.join(directory, filename), context)
+                    os.path.relpath(os.path.join(directory, filename), context).replace(os.sep, "/")
                     for directory, _, filenames in os.walk(context)
                     for filename in filenames
                 }
@@ -65,7 +67,8 @@ class BuildLocalImageTests(unittest.TestCase):
                         "unimem/__init__.py",
                         "unimem/nested/module.py",
                         "protocol/schema.json",
-                        "deploy/docker/local-entrypoint.sh",
+                        "deploy/docker/local_entrypoint.py",
+                        "hub/requirements-lock.txt",
                         "scripts/compile_extensions.py",
                         "scripts/license_admin.py",
                     },
@@ -115,12 +118,12 @@ class BuildLocalImageTests(unittest.TestCase):
             make_checkout(checkout)
             outside = root / "private"
             (checkout / "deploy" / "docker").rename(outside)
-            (outside / "local-entrypoint.sh").write_text("outside confidential fixture", encoding="utf-8")
+            (outside / "local_entrypoint.py").write_text("outside confidential fixture", encoding="utf-8")
             (checkout / "deploy" / "docker").symlink_to(outside, target_is_directory=True)
             context = root / "context"
             with self.assertRaisesRegex(ValueError, "symlinks are not allowed"):
                 copy_allowlisted_context(str(checkout), str(context))
-            self.assertFalse((context / "deploy" / "docker" / "local-entrypoint.sh").exists())
+            self.assertFalse((context / "deploy" / "docker" / "local_entrypoint.py").exists())
 
     def test_symlinked_checkout_cannot_hide_a_context_inside_source(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_root:

@@ -49,6 +49,7 @@ def test_pool_applies_deletions_without_reopening_every_request(tmp_path):
         pool.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot replace an open SQLite database file")
 def test_atomic_database_replacement_retires_old_read_handle(tmp_path):
     seed(tmp_path, text="Old confidential launch.")
     seed(tmp_path, "replacement", "New public launch.")

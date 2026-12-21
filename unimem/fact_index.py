@@ -37,7 +37,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Generic, Literal, TypeVar, cast
 
-from unimem import _jsonl, lesson_cache, retrieval
+from unimem import _jsonl, lesson_cache, paths, retrieval
 from unimem._lexical import STOPWORDS, WORD_RE
 from unimem._stem import stem
 from unimem.runtime_cache import RuntimeCache
@@ -179,12 +179,13 @@ def file_identity(path: str) -> FileIdentity | None:
         leaf, target = os.lstat(path), os.stat(path)
     except FileNotFoundError:
         return None
+    change_time_ns = paths.windows_file_change_time_ns(path)
     return FileIdentity(
         target.st_dev,
         target.st_ino,
         target.st_size,
         target.st_mtime_ns,
-        target.st_ctime_ns,
+        target.st_ctime_ns if change_time_ns is None else change_time_ns,
         (leaf.st_dev, leaf.st_ino, leaf.st_size, leaf.st_mtime_ns, leaf.st_ctime_ns),
         os.path.realpath(path),
     )

@@ -110,6 +110,9 @@ def read_within(response: Any, limit: int, seconds: float) -> bytes:
     timeout). Callers keep their own ``len(data) > limit`` check. The raised
     ``TimeoutError`` is an ``OSError``, so idempotent callers retry it.
     """
+    from unimem.http_integrity import require_consistent_content_length
+
+    require_consistent_content_length(response)
     read = getattr(response, "read1", None)
     if read is None:
         # Not an http.client response (a wrapper or test double): keep the

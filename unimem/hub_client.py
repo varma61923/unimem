@@ -18,6 +18,7 @@ import random
 import re
 import socket
 import sys
+import time
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -546,11 +547,25 @@ class HubLearningClient:
 
     def __init__(self, session: "HubSession"):
         self._session = session
+        self._capabilities_cache: dict | None = None
+        self._capabilities_fetched_at = 0.0
+
+    def invalidate_capabilities(self) -> None:
+        self._capabilities_cache = None
+        self._capabilities_fetched_at = 0.0
 
     async def capabilities(self) -> dict:
-        from unimem.client import learning_capabilities_reply
+        from unimem.client import CAPABILITIES_TTL_SECONDS, learning_capabilities_reply
 
-        return learning_capabilities_reply(await self._session.call("learning_capabilities", {}))
+        if (
+            self._capabilities_cache is not None
+            and time.monotonic() - self._capabilities_fetched_at < CAPABILITIES_TTL_SECONDS
+        ):
+            return copy.deepcopy(self._capabilities_cache)
+        capabilities = learning_capabilities_reply(await self._session.call("learning_capabilities", {}))
+        self._capabilities_cache = copy.deepcopy(capabilities)
+        self._capabilities_fetched_at = time.monotonic()
+        return copy.deepcopy(capabilities)
 
     async def call(self, operation: str, payload: dict | None = None) -> dict:
         from unimem.client import LEARNING_OPERATIONS, learning_reply
@@ -558,17 +573,22 @@ class HubLearningClient:
         if operation not in LEARNING_OPERATIONS:
             raise ValueError("unknown learning operation")
         if operation == "capabilities":
+            self.invalidate_capabilities()
             return await self.capabilities()
         request = copy.deepcopy(dict(payload or {}))
         if operation not in (await self.capabilities()).get("operations", []):
             raise RuntimeError(f"peer does not support learning {operation}")
-        return learning_reply(
-            await self._session.call(
-                "learning_" + operation,
-                request,
-                retry_transport=operation not in {"configure", "run", "rollback"},
+        try:
+            return learning_reply(
+                await self._session.call(
+                    "learning_" + operation,
+                    request,
+                    retry_transport=operation not in {"configure", "run", "rollback"},
+                )
             )
-        )
+        except Exception:
+            self.invalidate_capabilities()
+            raise
 
     async def configure(self, mode: str, **options) -> dict:
         return await self.call("configure", {**options, "mode": mode})

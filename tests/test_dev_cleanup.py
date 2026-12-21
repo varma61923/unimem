@@ -53,6 +53,8 @@ def test_clean_removes_only_ignored_outputs_and_keeps_local_state(checkout):
         ".env",
         ".venv/lib/__pycache__/dependency.pyc",
         "sdk/typescript/node_modules/pkg/__pycache__/dependency.pyc",
+        "distribution/n8n/node_modules/pkg/index.js",
+        "distribution/n8n/package-lock.json",
         "unimem.egg-info/PKG-INFO",
         "memory/.cache/index",
         "memory/facts.jsonl",

@@ -5,8 +5,11 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import socket
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import time
+import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
@@ -84,26 +87,27 @@ def test_thin_python_sdk_remote_calls_send_bearer_and_container_tag_and_block_re
     server = HTTPServer(("127.0.0.1", 0), Handler)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    client = sdk.RemoteMemoryClient(
+        f"http://127.0.0.1:{server.server_port}",
+        token="secret-token",
+        agent_id="bot-7",
+        context={"tenant": "acme"},
+        container_tag="fleet-eu",
+    )
     try:
-        client = sdk.RemoteMemoryClient(
-            f"http://127.0.0.1:{server.server_port}",
-            token="secret-token",
-            agent_id="bot-7",
-            context={"tenant": "acme"},
-            container_tag="fleet-eu",
-        )
         res = client.reflect("recover actuator", occasion_id="occ-1")
         assert res["occasion_id"] == "occ-1"
         out = client.learning.outcome("occ-1", succeeded=True)
         assert out["accepted"] is True
-        with pytest.raises(Exception):
-            client._open_json(
-                __import__("urllib.request").request.Request(
-                    f"http://127.0.0.1:{server.server_port}/v1/health/redirect",
-                    headers=client._headers(content_type=False),
-                )
+        with pytest.raises(urllib.error.HTTPError) as redirect_error:
+            client._send_request(
+                "GET",
+                f"http://127.0.0.1:{server.server_port}/v1/health/redirect",
+                client._headers(content_type=False),
             )
+        assert redirect_error.value.code == 302
     finally:
+        client.close()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
@@ -144,3 +148,145 @@ def test_outcome_validates_the_graded_result_before_sending():
             client.outcome("occ-1", bad)
     with pytest.raises(ValueError):
         client.outcome("", True)
+
+
+def test_constructor_resource_bounds_are_finite_and_positive():
+    from unimem_client import RemoteMemoryClient
+    from unimem_client.client import LearningClient
+
+    for timeout in (0, -1, float("nan"), float("inf"), 30.001, 31):
+        with pytest.raises(ValueError, match="timeout"):
+            RemoteMemoryClient("http://127.0.0.1:9", timeout=timeout)
+    assert RemoteMemoryClient("http://127.0.0.1:9").timeout == 30.0
+    for limit in (0, -1, True):
+        with pytest.raises(ValueError, match="max_response_bytes"):
+            RemoteMemoryClient("http://127.0.0.1:9", max_response_bytes=limit)
+    client = RemoteMemoryClient("http://127.0.0.1:9")
+    for ttl in (-1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="capabilities_ttl"):
+            LearningClient(client, capabilities_ttl=ttl)
+
+
+def test_hostname_connections_reuse_the_validated_dns_answers(monkeypatch):
+    sdk = _load_sdk()
+
+    import unimem_client.client as sdk_client
+
+    seen_hosts: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return None
+
+        def do_GET(self):
+            seen_hosts.append(self.headers.get("Host", ""))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    resolutions = []
+    real_getaddrinfo = socket.getaddrinfo
+
+    def counting_getaddrinfo(host, port, *args, **kwargs):
+        resolutions.append(host)
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    client = sdk.RemoteMemoryClient(f"http://localhost:{server.server_port}")
+    try:
+        monkeypatch.setattr(sdk_client.socket, "getaddrinfo", counting_getaddrinfo)
+        assert client.health_live() == {}
+        assert resolutions == ["localhost"]
+        assert seen_hosts == [f"localhost:{server.server_port}"]
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_response_body_deadline_does_not_restart_after_a_full_chunk():
+    from unimem_client import RemoteMemoryClient
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return None
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(65_537))
+            self.end_headers()
+            self.wfile.write(b"x" * 65_536)
+            self.wfile.flush()
+            try:
+                time.sleep(1.2)
+                self.wfile.write(b"x")
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = RemoteMemoryClient(f"http://127.0.0.1:{server.server_port}", timeout=0.5)
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            client.health_live()
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.85, f"response deadline restarted after progress: {elapsed:.3f}s"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_oversized_response_discards_the_pooled_connection():
+    from unimem_client import RemoteMemoryClient
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return None
+
+        def do_GET(self):
+            body = b"x" * 200 if self.path == "/v1/health/live" else b"{}"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = RemoteMemoryClient(f"http://127.0.0.1:{server.server_port}", max_response_bytes=100)
+        with pytest.raises(ValueError, match="exceeds"):
+            client.health_live()
+        assert client._conn is None
+        client.max_response_bytes = 1024
+        assert client.health_ready() == {}
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_total_request_deadline_includes_hostname_resolution(monkeypatch):
+    import unimem_client.client as sdk_client
+    from unimem_client import RemoteMemoryClient
+
+    real_getaddrinfo = socket.getaddrinfo
+
+    def slow_getaddrinfo(host, port, *args, **kwargs):
+        time.sleep(1.2)
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(sdk_client.socket, "getaddrinfo", slow_getaddrinfo)
+    client = RemoteMemoryClient("http://localhost:9", timeout=0.5)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="exceeded timeout"):
+        client.health_live()
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.9, f"DNS resolution was outside the total request deadline: {elapsed:.3f}s"

@@ -13,12 +13,30 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
     labels: ["dependencies", "hub"]
-    ignore:
-      - dependency-name: "sqlalchemy"
-        versions: [">= 2.1.0"]
+
+  - package-ecosystem: "pip"
+    directory: "/sdk/python"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "sdk"]
+
+  - package-ecosystem: "pip"
+    directory: "/distribution/hermes"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "distribution"]
 
   - package-ecosystem: "docker"
     directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "docker"]
+
+  - package-ecosystem: "docker"
+    directory: "/deploy/docker"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
@@ -31,12 +49,89 @@ updates:
     open-pull-requests-limit: 3
     labels: ["dependencies", "docker"]
 
+  - package-ecosystem: "docker-compose"
+    directory: "/deploy"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "docker"]
+
   - package-ecosystem: "npm"
     directory: "/sdk/typescript"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
     labels: ["dependencies", "sdk"]
+
+  - package-ecosystem: "npm"
+    directory: "/distribution/n8n"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "distribution"]
+
+  - package-ecosystem: "npm"
+    directory: "/distribution/zapier"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "distribution"]
+
+  - package-ecosystem: "npm"
+    directory: "/distribution/openclaw"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "distribution"]
+
+  - package-ecosystem: "gomod"
+    directory: "/sdk/go"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "sdk"]
+
+  - package-ecosystem: "cargo"
+    directory: "/sdk/rust"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "sdk"]
+
+  - package-ecosystem: "cargo"
+    directory: "/zk"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "zk"]
+
+  - package-ecosystem: "maven"
+    directory: "/sdk/jvm"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "sdk"]
+
+  - package-ecosystem: "gradle"
+    directory: "/distribution/jetbrains"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "distribution"]
+
+  - package-ecosystem: "terraform"
+    directory: "/deploy/terraform/aws"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "terraform"]
+
+  - package-ecosystem: "terraform"
+    directory: "/deploy/terraform/gcp"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "terraform"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

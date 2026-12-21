@@ -118,3 +118,14 @@ def test_knowledge_page_cli_commands(store):
     res_list = cli("page", "list", "--dest", store)
     assert res_list.returncode == 0
     assert "playbook/deploy" in res_list.stdout
+
+
+def test_a_crash_mismatched_content_and_metadata_pair_is_not_trusted(store):
+    result = knowledge_pages.update_page(store, "guide/incident", "# Incident" + chr(10) * 2 + "Use the runbook.")
+    assert result["version"] == 1
+    content_path = knowledge_pages._content_file(store, "guide/incident")
+    with open(content_path, "a", encoding="utf-8") as stream:
+        stream.write(chr(10) + "uncommitted tail" + chr(10))
+
+    assert knowledge_pages.get_page(store, "guide/incident") is None
+    assert knowledge_pages.get_page(store, "guide/incident", version=1).content.startswith("# Incident")

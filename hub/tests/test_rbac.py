@@ -39,6 +39,9 @@ class TestEveryRegisteredToolHasACapability:
     async def test_the_deploy_decision_needs_deploy(self, mcp):
         assert rbac.TOOL_CAPABILITY["holdout_assign"] == rbac.CAP_DEPLOY
 
+    async def test_experiment_assignment_is_not_a_read_only_capability(self, mcp):
+        assert rbac.TOOL_CAPABILITY["learning_assign"] == rbac.CAP_ANALYZE
+
     async def test_content_authoring_needs_curate(self, mcp):
         for tool in ("contribute_trace", "amend_trace", "submit_kb_entry"):
             assert rbac.TOOL_CAPABILITY[tool] == rbac.CAP_CURATE, tool

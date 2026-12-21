@@ -480,7 +480,7 @@ def _clear_graph_cache() -> None:
 def _file_stamp(path: str) -> tuple[int, ...]:
     try:
         st = os.stat(path)
-        return (int(st.st_dev), int(st.st_ino), int(st.st_mtime_ns), int(st.st_ctime_ns), int(st.st_size))
+        return tuple(int(value) for value in paths.file_cache_identity(path, st))
     except OSError:
         return (0, 0, 0, 0, 0)
 

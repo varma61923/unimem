@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 import tempfile
+import time
 
 FORMAT = 1
 MAX_FILES = 16
@@ -71,12 +72,11 @@ class Build:
     def __init__(self, store, tag, np, revision, count, dimensions):
         self.store, self.tag, self.np = store, tag, np
         self.revision, self.temporary, self.records = int(revision), None, None
+        self.dtype = dtype(np, dimensions)
         required = (count + 1) * dtype(np, dimensions).itemsize + 4096
         if store.read_only or not store._units_identity or required > MAX_BYTES or MAX_FILES < 1:
             return
         try:
-            import fcntl  # noqa: F401 - portable hosts without file locking stream instead
-
             fd, self.temporary = tempfile.mkstemp(
                 prefix=f".dense-{os.getpid()}-", suffix=".npy", dir=os.path.dirname(store.path)
             )
@@ -111,11 +111,12 @@ class Build:
     def publish(self):
         if self.records is None:
             return None
-        import fcntl
+        from unimem import frontmatter
 
         final = path_for(self.store, self.tag)
         try:
             self.records.flush()
+            self.records = None
             # Serialize only publication across processes; local inference and
             # bulk file writes never hold the lock or a SQLite writer lock.
             # One publication lock per cache directory also coordinates pruning
@@ -123,27 +124,36 @@ class Build:
             lock_path = os.path.join(os.path.dirname(final), ".dense.lock")
             fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
             with os.fdopen(fd, "a+b") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+                locked = False
                 try:
-                    existing = self.np.load(final, mmap_mode="r", allow_pickle=False)
-                except (OSError, ValueError, EOFError):
-                    existing = None
-                if (
-                    isinstance(existing, self.np.memmap)
-                    and existing.ndim == 1
-                    and existing.dtype == self.records.dtype
-                    and len(existing)
-                    and int(existing[0]["turn"]) == FORMAT
-                    and existing[0]["hash"] == self.store._units_identity.encode("ascii")
-                    and int(existing[0]["id"]) > self.revision
-                ):
-                    return None
-                os.replace(self.temporary, final)
-                self.temporary = None
-                _prune(os.path.dirname(final), final)
-                # Open the published inode while its publication lock is held.
-                # Another process may replace this path after lock release.
-                return self.np.load(final, mmap_mode="r", allow_pickle=False)
+                    deadline = time.monotonic() + frontmatter._LOCK_TIMEOUT_SECONDS
+                    frontmatter._lock_exclusive(lock.fileno(), deadline)
+                    locked = True
+                    try:
+                        existing = self.np.load(final, mmap_mode="r", allow_pickle=False)
+                    except (OSError, ValueError, EOFError):
+                        existing = None
+                    newer = (
+                        isinstance(existing, self.np.memmap)
+                        and existing.ndim == 1
+                        and existing.dtype == self.dtype
+                        and len(existing)
+                        and int(existing[0]["turn"]) == FORMAT
+                        and existing[0]["hash"] == self.store._units_identity.encode("ascii")
+                        and int(existing[0]["id"]) > self.revision
+                    )
+                    del existing
+                    if newer:
+                        return None
+                    os.replace(self.temporary, final)
+                    self.temporary = None
+                    _prune(os.path.dirname(final), final)
+                    # Open the published inode while its publication lock is held.
+                    # Another process may replace this path after lock release.
+                    return self.np.load(final, mmap_mode="r", allow_pickle=False)
+                finally:
+                    if locked:
+                        frontmatter._unlock(lock.fileno())
         except (OSError, ValueError, EOFError):
             return None
         finally:
@@ -164,12 +174,13 @@ def _prune(directory, keep):
         if entry.name.startswith(".dense-") and entry.name.endswith(".npy"):
             try:
                 pid = int(entry.name.split("-")[1])
-                os.kill(pid, 0)
-            except ProcessLookupError:
+            except ValueError:
+                continue
+            from unimem.processes import pid_alive
+
+            if not pid_alive(pid):
                 with contextlib.suppress(OSError):
                     os.unlink(entry.path)
-            except (ValueError, PermissionError):
-                pass
         if entry.name.startswith("dense-") and entry.name.endswith(".npy") and entry.is_file(follow_symlinks=False):
             stat = entry.stat(follow_symlinks=False)
             files.append((stat.st_mtime_ns, entry.path, stat.st_size))

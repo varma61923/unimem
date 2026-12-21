@@ -207,6 +207,7 @@ def test_a_failing_check_prints_its_fix(tmp_path, capsys, monkeypatch):
     assert "[WARN] memory/ store present" in out and "fix: Run `unimem init" in out
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission-bit inspection")
 def test_a_world_readable_gateway_token_is_flagged(tmp_path, capsys, monkeypatch):
     import os
 

@@ -1627,20 +1627,28 @@ class Store:
         return [dict(r) for r in rows]
 
     def session_turns(
-        self, session: str, *, after_idx: int = -1, through_idx: int | None = None, limit: int | None = None
+        self,
+        session: str,
+        *,
+        after_idx: int = -1,
+        through_idx: int | None = None,
+        limit: int | None = None,
+        tail: bool = False,
     ) -> list[Turn]:
-        """Ordered source messages, optionally a bounded checkpoint batch."""
+        """Ordered source messages, optionally a bounded checkpoint batch or latest tail."""
         query, params = "SELECT * FROM turns WHERE session=? AND idx>?", [session, after_idx]
         if through_idx is not None:
             query += " AND idx<=?"
             params.append(through_idx)
-        query += " ORDER BY idx"
+        query += " ORDER BY idx DESC" if tail else " ORDER BY idx"
         if limit is not None:
             if limit < 0:
                 raise ValueError("turn limit must be non-negative")
             query += " LIMIT ?"
             params.append(limit)
         rows = self.db.execute(query, tuple(params)).fetchall()
+        if tail:
+            rows.reverse()
         return [self._row_turn(r) for r in rows]
 
     def allowed(

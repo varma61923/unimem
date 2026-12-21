@@ -110,20 +110,91 @@ def holdout_log_path(root: str) -> str:
     return os.path.join(paths.memory_dir(root), "holdout_log.jsonl")
 
 
-def _append_lines(path: str, lines: list[str], durable: bool = True) -> None:
-    needs_newline = False
-    if os.path.isfile(path) and os.path.getsize(path) > 0:
+@dataclass(frozen=True)
+class _AppendTailState:
+    device: int
+    inode: int
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+
+
+_APPEND_TAIL_MAX = 256
+_append_tail_cache: OrderedDict[str, _AppendTailState] = OrderedDict()
+_append_tail_lock = threading.Lock()
+
+
+def _tail_stamp(path: str, info: os.stat_result) -> _AppendTailState:
+    try:
+        change_time = paths.windows_file_change_time_ns(path)
+    except OSError:
+        change_time = None
+    return _AppendTailState(
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns if change_time is None else change_time,
+    )
+
+
+def _ends_with_newline(path: str, info: os.stat_result) -> bool:
+    """Whether the exact stamped file is row-terminated, memoized per append.
+
+    Every writer through `_append_lines` terminates its payload, so once one
+    stamped generation is known terminated the next append can use write-only
+    mode. Update-mode `a+b` costs an order of magnitude more on Windows for a
+    dirty append-only file. Replacement/truncation invalidates the stamp.
+    """
+    if not info.st_size:
+        return True
+    key = os.path.abspath(path)
+    stamp = _tail_stamp(path, info)
+    with _append_tail_lock:
+        if _append_tail_cache.get(key) == stamp:
+            _append_tail_cache.move_to_end(key)
+            return True
+    try:
         with open(path, "rb") as fh:
             fh.seek(-1, os.SEEK_END)
-            needs_newline = fh.read(1) != b"\n"
-    with open(path, "a", encoding="utf-8") as fh:
-        if needs_newline:
-            fh.write("\n")
-        for line in lines:
-            fh.write(line + "\n")
+            terminated = fh.read(1) == b"\n"
+    except OSError:
+        return False
+    if terminated:
+        with _append_tail_lock:
+            _append_tail_cache[key] = stamp
+            _append_tail_cache.move_to_end(key)
+            while len(_append_tail_cache) > _APPEND_TAIL_MAX:
+                _append_tail_cache.popitem(last=False)
+    return terminated
+
+
+def _remember_terminated_append(path: str, info: os.stat_result) -> None:
+    key = os.path.abspath(path)
+    with _append_tail_lock:
+        _append_tail_cache[key] = _tail_stamp(path, info)
+        _append_tail_cache.move_to_end(key)
+        while len(_append_tail_cache) > _APPEND_TAIL_MAX:
+            _append_tail_cache.popitem(last=False)
+
+
+def _append_lines(path: str, lines: list[str], durable: bool = True) -> tuple[int, bytes]:
+    try:
+        before = os.stat(path)
+    except FileNotFoundError:
+        before = None
+    needs_newline = before is not None and not _ends_with_newline(path, before)
+    payload = (("\n" if needs_newline else "") + "".join(line + "\n" for line in lines)).encode("utf-8")
+    with open(path, "ab") as fh:
+        fh.write(payload)
         fh.flush()
         if durable:
             os.fsync(fh.fileno())
+    after = os.stat(path)
+    expected_end = (before.st_size if before is not None else 0) + len(payload)
+    if after.st_size == expected_end:
+        _remember_terminated_append(path, after)
+    return after.st_size, payload
 
 
 MAX_CONTEXT_CHARS = 64
@@ -234,35 +305,36 @@ def assign_and_log(
     context: str = "",
 ) -> set[str]:
     """Decide and persist assignments; all legacy callers keep their existing behavior."""
-    withheld, rows = plan_assignments(
-        root,
-        slugs,
-        occasion_id=occasion_id,
-        rate=rate,
-        salt=salt,
-        relevance=relevance,
-        scorer=scorer,
-        floor=floor,
-        revisions=revisions,
-        durable=durable,
-        context=context,
-    )
-    path = holdout_log_path(root)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with frontmatter.locked(path):
-        _append_lines(path, [json.dumps(row) for row in rows], durable)
-    if rows:
-        from unimem import frontier_protocol as fp
-        from unimem import transparency_log
+    from unimem import frontier_protocol as fp
 
-        transparency_log.append(
+    with fp.memoized_paths():
+        withheld, rows = plan_assignments(
             root,
-            "holdout-assignment",
-            {"occasion_id": occasion_id, "assignments": {row["lesson"]: fp.digest(row) for row in rows}},
+            slugs,
+            occasion_id=occasion_id,
+            rate=rate,
+            salt=salt,
+            relevance=relevance,
+            scorer=scorer,
+            floor=floor,
+            revisions=revisions,
             durable=durable,
-            receipt=False,
+            context=context,
         )
-    return withheld
+        path = holdout_log_path(root)
+        with frontmatter.locked(path):
+            _append_lines(path, [json.dumps(row) for row in rows], durable)
+        if rows:
+            from unimem import transparency_log
+
+            transparency_log.append(
+                root,
+                "holdout-assignment",
+                {"occasion_id": occasion_id, "assignments": {row["lesson"]: fp.digest(row) for row in rows}},
+                durable=durable,
+                receipt=False,
+            )
+        return withheld
 
 
 def outcomes_log_path(root: str) -> str:
@@ -295,6 +367,15 @@ class _OutcomeCache:
     offset: int = 0
     tail: bytes = b""
     outcomes: dict = field(default_factory=dict)
+    metadata: tuple = ()
+
+
+def _outcome_metadata(path: str, info: os.stat_result) -> tuple:
+    try:
+        change_time = paths.windows_file_change_time_ns(path)
+    except OSError:
+        change_time = None
+    return (info.st_mtime_ns, info.st_ctime_ns, change_time)
 
 
 _MAX_CACHED_ROOTS = 128
@@ -316,8 +397,17 @@ def _outcomes_shared(path: str) -> dict[str, bool]:
     except OSError:
         return {}
     identity = (st.st_dev, st.st_ino)
+    metadata = _outcome_metadata(path, st)
     with _outcome_cache_lock:
         cache = _outcome_cache.get(path)
+        if (
+            cache is not None
+            and cache.identity == identity
+            and cache.metadata == metadata
+            and cache.offset == st.st_size
+        ):
+            _outcome_cache.move_to_end(path)
+            return dict(cache.outcomes)
         with open(path, "rb") as fh:
             valid = cache is not None and cache.identity == identity and st.st_size >= cache.offset
             if valid and cache is not None and cache.tail:
@@ -337,12 +427,42 @@ def _outcomes_shared(path: str) -> dict[str, bool]:
         if whole:
             cache.offset += whole
             cache.tail = (cache.tail + chunk[:whole])[-_TAIL_CHECK:]
+        cache.metadata = metadata
         pending = chunk[whole:]
         if not pending.strip():
             return dict(cache.outcomes)
         merged = dict(cache.outcomes)
     _parse_outcome_line(pending, merged)
     return merged
+
+
+def _note_outcome_append(path: str, occasion_id: str, succeeded: bool, payload: bytes) -> None:
+    """Fold our own locked append into the incremental reader when it is contiguous.
+
+    A torn prior row is deliberately not folded here: the newline we prepend can
+    commit that row too, so the next reader must parse the whole previously
+    uncommitted region rather than only this outcome.
+    """
+    try:
+        info = os.stat(path)
+    except OSError:
+        return
+    expected_start = info.st_size - len(payload)
+    with _outcome_cache_lock:
+        cache = _outcome_cache.get(path)
+        if cache is None:
+            cache = _OutcomeCache(identity=(info.st_dev, info.st_ino))
+            _outcome_cache[path] = cache
+        if cache.identity != (info.st_dev, info.st_ino) or cache.offset != expected_start:
+            _outcome_cache.pop(path, None)
+            return
+        cache.outcomes[occasion_id] = succeeded
+        cache.offset = info.st_size
+        cache.metadata = _outcome_metadata(path, info)
+        cache.tail = (cache.tail + payload)[-_TAIL_CHECK:]
+        _outcome_cache.move_to_end(path)
+        while len(_outcome_cache) > _MAX_CACHED_ROOTS:
+            _outcome_cache.popitem(last=False)
 
 
 def read_outcomes(root: str) -> dict[str, bool]:
@@ -367,43 +487,50 @@ def record_outcome(
         raise TypeError(f"succeeded must be a bool, got {type(succeeded).__name__}")
     from unimem import _jsonl, rewards
 
-    path = outcomes_log_path(root)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with _jsonl.locked(path):
-        commitment = rewards.committed_outcome(root, occasion_id)
-        if commitment is not None and commitment is not succeeded:
-            raise ConflictingOutcome(f"occasion {occasion_id!r} already has a committed reward; refusing to change it")
-        existing = _outcomes_shared(path).get(occasion_id)
-        if existing is not None:
-            if existing == succeeded:
-                if secondary_metrics is not None:
-                    from unimem import sycophancy_io
+    with fp.memoized_paths():
+        path = outcomes_log_path(root)
+        with _jsonl.locked(path):
+            commitment = rewards.committed_outcome(root, occasion_id)
+            if commitment is not None and commitment is not succeeded:
+                raise ConflictingOutcome(
+                    f"occasion {occasion_id!r} already has a committed reward; refusing to change it"
+                )
+            existing = _outcomes_shared(path).get(occasion_id)
+            if existing is not None:
+                if existing == succeeded:
+                    if secondary_metrics is not None:
+                        from unimem import sycophancy_io
 
-                    sycophancy_io.record_metrics(root, occasion_id, secondary_metrics)
-                return False
-            raise ConflictingOutcome(
-                f"occasion {occasion_id!r} is already recorded as "
-                f"{'succeeded' if existing else 'failed'}; refusing to change it"
+                        sycophancy_io.record_metrics(root, occasion_id, secondary_metrics)
+                    return False
+                raise ConflictingOutcome(
+                    f"occasion {occasion_id!r} is already recorded as "
+                    f"{'succeeded' if existing else 'failed'}; refusing to change it"
+                )
+            if secondary_metrics is not None:
+                from unimem import sycophancy_io
+
+                sycophancy_io.record_metrics(root, occasion_id, secondary_metrics)
+            now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            _end, appended = _append_lines(
+                path,
+                [json.dumps({"occasion_id": occasion_id, "succeeded": succeeded, "at": now})],
+                durable,
             )
-        if secondary_metrics is not None:
-            from unimem import sycophancy_io
+            _note_outcome_append(path, occasion_id, succeeded, appended)
+        from unimem import transparency_log
 
-            sycophancy_io.record_metrics(root, occasion_id, secondary_metrics)
-        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        _append_lines(
-            path,
-            [json.dumps({"occasion_id": occasion_id, "succeeded": succeeded, "at": now})],
-            durable,
+        transparency_log.append(
+            root,
+            "holdout-outcome",
+            {"occasion_id": occasion_id, "succeeded": succeeded},
+            durable=durable,
+            receipt=False,
         )
-    from unimem import transparency_log
+        from unimem import otel_memory
 
-    transparency_log.append(
-        root, "holdout-outcome", {"occasion_id": occasion_id, "succeeded": succeeded}, durable=durable, receipt=False
-    )
-    from unimem import otel_memory
-
-    otel_memory.outcome(root, occasion_id)
-    return True
+        otel_memory.outcome(root, occasion_id)
+        return True
 
 
 @dataclass(frozen=True)

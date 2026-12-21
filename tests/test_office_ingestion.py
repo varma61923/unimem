@@ -159,10 +159,21 @@ def test_internal_targets_cannot_escape(tmp_path, target):
         office.chunk_xlsx(package(tmp_path / "bad.xlsx", parts))
 
 
-@pytest.mark.parametrize("name", ["../escape", "/absolute", "back\\slash"])
+@pytest.mark.parametrize("name", ["../escape", "/absolute", "back" + chr(92) + "slash"])
 def test_unsafe_archive_members(tmp_path, name):
+    target = tmp_path / "bad.xlsx"
+    package(target, spreadsheet(**{name: "unused"}))
+    if chr(92) in name:
+        # ZipFile sanitizes backslashes while writing on Windows and preserves
+        # them on POSIX. Normalize either form so the fixture exercises the
+        # hostile archive byte on every supported platform.
+        data = target.read_bytes()
+        hostile = b"back" + bytes([92]) + b"slash"
+        if data.count(hostile) != 2:
+            assert data.count(b"back/slash") == 2
+            target.write_bytes(data.replace(b"back/slash", hostile))
     with pytest.raises(ValueError, match="members"):
-        office.chunk_xlsx(package(tmp_path / "bad.xlsx", spreadsheet(**{name: "unused"})))
+        office.chunk_xlsx(str(target))
 
 
 def test_empty_documents_are_explicit(tmp_path):

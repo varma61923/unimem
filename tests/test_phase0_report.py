@@ -5,11 +5,17 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 
 import pytest
 
 from benchmarks.phase0 import INPUTS
 from benchmarks.phase0_report import reviewed_experiment, write_report
+
+# NTFS rejects angle brackets in filenames. Use an ampersand-bearing label on
+# Windows while preserving the same untrusted-label HTML-escaping contract.
+XSS_LABEL = "<img src=x onerror=alert(1)>" if os.name != "nt" else "xss&alert(1)"
+XSS_ESCAPED = "&lt;img src=x" if os.name != "nt" else "xss&amp;alert(1)"
 
 
 def dump(path, value):
@@ -48,7 +54,7 @@ def fixture(path, *, development=None, verified=False):
         "comparisons": {"lexical-vs-dense": {}, "lexical-vs-graphiti-episodic": {}},
     }
     for label, profile in (
-        ("<img src=x onerror=alert(1)>", {"profile": "unimem"}),
+        (XSS_LABEL, {"profile": "unimem"}),
         ("graphiti", {"profile": "graphiti-episodic"}),
     ):
         if verified and label == "graphiti":
@@ -122,8 +128,8 @@ def test_report_escapes_source_labels_and_refuses_existing_output(tmp_path):
     fixture(confirm, development=reviewed_experiment(dev), verified=True)
     write_report(dev, confirm, out)
     markup = (out / "index.html").read_text()
-    assert "<img src=x" not in markup
-    assert "&lt;img src=x" in markup
+    assert XSS_LABEL not in markup
+    assert XSS_ESCAPED in markup
     assert "Reader accuracy" in markup and "Not run" in markup
     assert "different questions and budget contracts" in markup
     before = (out / "reviewed-scorecard.json").read_bytes()

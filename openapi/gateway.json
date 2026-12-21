@@ -1593,6 +1593,10 @@
           "query": {
             "maxLength": 20000,
             "type": "string"
+          },
+          "tail": {
+            "description": "return the newest matching writes first",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -4647,6 +4651,342 @@
           }
         ],
         "summary": "Remember messages; relative dates are resolved as they are stored.",
+        "tags": [
+          "Conversations"
+        ]
+      }
+    },
+    "/v1/conversation/delete": {
+      "post": {
+        "operationId": "conversation_delete",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/ContainerTag"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "session": {
+                    "description": "1-128 characters, no control characters or surrounding whitespace",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "space": {
+                    "description": "1-128 characters, no control characters or surrounding whitespace",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "space",
+                  "session"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "deleted": {
+                      "description": "source turns deleted; zero when the session or space does not exist",
+                      "type": "integer"
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "space": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "space",
+                    "session",
+                    "deleted"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or wrong credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Refused by policy or scope"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Body larger than 1 MiB"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal error; no details"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Delete one conversation session and its derived memory state.",
+        "tags": [
+          "Conversations"
+        ]
+      }
+    },
+    "/v1/conversation/messages": {
+      "post": {
+        "description": "Reads ordered source messages for one session. tail=true pages backwards from the end while preserving ascending order in the response. A missing space or session is an empty page.",
+        "operationId": "conversation_messages",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/ContainerTag"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "after_idx": {
+                    "default": -1,
+                    "description": "exclusive lower-bound message index checkpoint; useful for incremental consumers",
+                    "minimum": -1,
+                    "type": "integer"
+                  },
+                  "before_idx": {
+                    "description": "exclusive upper-bound message index checkpoint; use the first returned idx to page backwards",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "limit": {
+                    "default": 100,
+                    "description": "maximum messages",
+                    "maximum": 500,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "session": {
+                    "description": "1-128 characters, no control characters or surrounding whitespace",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "space": {
+                    "description": "1-128 characters, no control characters or surrounding whitespace",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "tail": {
+                    "description": "return the latest matching messages instead of the first page",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "space",
+                  "session"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "has_more": {
+                      "description": "another page exists adjacent to the returned messages",
+                      "type": "boolean"
+                    },
+                    "messages": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "at": {
+                            "description": "ISO timestamp",
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "integer"
+                          },
+                          "idx": {
+                            "type": "integer"
+                          },
+                          "ref": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "role": {
+                            "type": "string"
+                          },
+                          "speaker": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "idx",
+                          "speaker",
+                          "role",
+                          "text"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "space": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "space",
+                    "session",
+                    "messages",
+                    "has_more"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or wrong credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Refused by policy or scope"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Body larger than 1 MiB"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal error; no details"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Read one conversation session's ordered source messages.",
         "tags": [
           "Conversations"
         ]

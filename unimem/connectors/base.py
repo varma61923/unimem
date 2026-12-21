@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from unimem import _jsonl, paths
-from unimem.ingest import (
+from unimem.ingest.core import (
     Chunk,
     IngestionResult,
     _chunk_markdown_text,

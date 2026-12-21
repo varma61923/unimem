@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -159,6 +160,11 @@ def get_page(root: str, slug: str, version: int | None = None, *, _check_sources
             meta = json.load(f)
         with open(content_path, "r", encoding="utf-8") as f:
             content = f.read()
+        recorded_hash = meta.get("content_sha256")
+        if recorded_hash is not None and (
+            not isinstance(recorded_hash, str) or hashlib.sha256(content.encode("utf-8")).hexdigest() != recorded_hash
+        ):
+            return None
         if _check_sources and not _binding_live(root, {**meta, "content": content}):
             return None
         return KnowledgePage(
@@ -292,6 +298,7 @@ def _write_page(
             "updated_at": now_iso,
             "last_actor": actor.strip() or "agent",
             "last_comment": comment.strip(),
+            "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
         }
         binding = source_binding if source_binding is not None else (current.source_binding if current else {})
         if binding:
@@ -314,16 +321,34 @@ def _write_page(
         meta_path = _meta_file(root, clean)
         content_path = _content_file(root, clean)
 
-        # Atomic write
-        tmp_content = content_path + ".tmp"
-        tmp_meta = meta_path + ".tmp"
-        with open(tmp_content, "w", encoding="utf-8") as f:
-            f.write(content)
-        with open(tmp_meta, "w", encoding="utf-8") as f:
-            json.dump(meta, f, indent=2)
-
-        os.replace(tmp_content, content_path)
-        os.replace(tmp_meta, meta_path)
+        # Stage each half uniquely and durably, then publish content before the
+        # metadata that authenticates it. A crash can leave the pair mismatched,
+        # but readers verify content_sha256 instead of trusting a mixed version.
+        content_fd, tmp_content = tempfile.mkstemp(
+            prefix="." + os.path.basename(content_path) + ".", suffix=".tmp", dir=os.path.dirname(content_path)
+        )
+        meta_fd, tmp_meta = tempfile.mkstemp(
+            prefix="." + os.path.basename(meta_path) + ".", suffix=".tmp", dir=os.path.dirname(meta_path)
+        )
+        try:
+            with os.fdopen(content_fd, "w", encoding="utf-8", newline="\n") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            with os.fdopen(meta_fd, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(meta, f, indent=2)
+                f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
+            paths.replace_file(tmp_content, content_path)
+            paths.replace_file(tmp_meta, meta_path)
+        except BaseException:
+            for temporary in (tmp_content, tmp_meta):
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+            raise
 
         # Append to revision audit log
         _jsonl.append_row(

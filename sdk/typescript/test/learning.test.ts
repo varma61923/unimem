@@ -46,7 +46,9 @@ test("MCP learning negotiates and never silently downgrades", async () => {
   assert.deepEqual(calls, ["learning_capabilities", "learning_outcome"]);
   schema = "unimem.learning.v0";
   await assert.rejects(hub.learning.run(), /support/);
-  assert.deepEqual(calls, ["learning_capabilities", "learning_outcome", "learning_capabilities"]);
+  assert.deepEqual(calls, ["learning_capabilities", "learning_outcome", "learning_run"]);
+  await assert.rejects(hub.learning.run(), /support/);
+  assert.deepEqual(calls, ["learning_capabilities", "learning_outcome", "learning_run", "learning_capabilities"]);
   await assert.rejects(async () => hub.learning.outcome("o", {reward: NaN}), /reward/);
   await assert.rejects(async () => hub.learning.outcome("o", {metrics: {bad: Infinity}}), /metrics/);
 });

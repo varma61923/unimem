@@ -92,7 +92,11 @@ class LLMCache:
                 or (hasattr(os, "getuid") and info.st_uid != os.getuid())
             ):
                 raise OSError("completion cache must be a regular file owned by this user")
-            if hasattr(os, "fchmod"):
+            if os.name == "nt":
+                from unimem import windows_acl
+
+                windows_acl.make_owner_only(self.path)
+            elif hasattr(os, "fchmod"):
                 os.fchmod(fd, 0o600)
         finally:
             os.close(fd)

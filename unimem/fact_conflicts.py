@@ -119,11 +119,11 @@ def _queue_path(root: str) -> str:
 def record(root: str, conflicts: list[Conflict]) -> None:
     if not conflicts:
         return
-    from unimem import holdout_io
+    from unimem import _jsonl, holdout_io
 
     path = _queue_path(root)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    holdout_io._append_lines(path, [json.dumps(asdict(c), sort_keys=True) for c in conflicts])
+    with _jsonl.locked(path):
+        holdout_io._append_lines(path, [json.dumps(asdict(c), sort_keys=True) for c in conflicts])
     from unimem import lineage
 
     for conflict in conflicts:

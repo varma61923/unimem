@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import math
 import socket
 import threading
 import time
@@ -20,10 +21,28 @@ LEARNING_OPERATIONS = frozenset(
     {"capabilities", "configure", "assign", "delivery", "outcome", "run", "status", "rollback"}
 )
 _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-_DEFAULT_TIMEOUT_SECONDS = 60.0
+_DEFAULT_TIMEOUT_SECONDS = 30.0
+_MAX_TIMEOUT_SECONDS = 30.0
 _DEFAULT_CAPABILITIES_TTL_SECONDS = 60.0
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _AWS_V6_METADATA = ipaddress.ip_address("fd00:ec2::254")
+
+
+def _require_consistent_content_length(response: http.client.HTTPResponse) -> None:
+    headers = getattr(response, "headers", None)
+    get_all = getattr(headers, "get_all", None)
+    raw_values = list(get_all("Content-Length", []) or []) if callable(get_all) else []
+    values: list[int] = []
+    for raw in raw_values:
+        for piece in str(raw).split(","):
+            token = piece.strip()
+            if not token or not (token.isascii() and token.isdigit()):
+                response.close()
+                raise ValueError("upstream response has a malformed Content-Length header")
+            values.append(int(token))
+    if len(set(values)) > 1:
+        response.close()
+        raise ValueError("upstream response has conflicting Content-Length headers")
 
 
 def _check_gateway_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, url: str) -> None:
@@ -31,6 +50,34 @@ def _check_gateway_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, url: 
         _check_gateway_ip(addr.ipv4_mapped, url)
     if addr.is_link_local or addr == _AWS_V6_METADATA:
         raise ValueError(f"gateway URL {url!r} points to a link-local or cloud-metadata address")
+
+
+def _pinned_create_connection(addrinfo: Sequence[Any], timeout: float, source_address: Any = None) -> socket.socket:
+    last_error: OSError | None = None
+    for family, socktype, proto, _canon, sockaddr in addrinfo:
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if source_address is not None:
+                sock.bind(source_address)
+            sock.settimeout(timeout)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            try:
+                sock.close()
+            except OSError:
+                pass
+    if last_error is not None:
+        raise last_error
+    raise OSError("gateway hostname resolved no usable addresses")
+
+
+def _pin_connection(conn: http.client.HTTPConnection, addrinfo: Sequence[Any]) -> None:
+    def create_connection(_address: Any, timeout: float, source_address: Any = None) -> socket.socket:
+        return _pinned_create_connection(addrinfo, timeout, source_address)
+
+    conn._create_connection = create_connection  # type: ignore[attr-defined]
 
 
 def _validate_gateway_url(url: str) -> urllib.parse.SplitResult:
@@ -60,26 +107,30 @@ class UniMemClientError(RuntimeError):
     """Raised when the remote UniMem peer rejects or returns an invalid payload."""
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
-        return None  # Never forward bearer credentials across HTTP redirects.
-
-
-def _read_bounded(response: Any, limit: int, timeout: float) -> bytes:
+def _read_bounded(response: Any, limit: int, timeout: float, sock: socket.socket | None = None) -> bytes:
     deadline = time.monotonic() + timeout
     chunks: list[bytes] = []
     total = 0
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("UniMem remote response exceeded timeout")
-        chunk = response.read(min(65_536, limit - total + 1))
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > limit:
-            raise ValueError(f"gateway response exceeds {limit} bytes")
-        chunks.append(chunk)
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("UniMem remote response exceeded timeout")
+            if sock is not None:
+                sock.settimeout(remaining)
+            chunk = response.read(min(65_536, limit - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise ValueError(f"gateway response exceeds {limit} bytes")
+            chunks.append(chunk)
+    finally:
+        if sock is not None:
+            try:
+                sock.settimeout(timeout)
+            except OSError:
+                pass
     return b"".join(chunks)
 
 
@@ -145,7 +196,10 @@ class LearningClient:
         capabilities_ttl: float = _DEFAULT_CAPABILITIES_TTL_SECONDS,
     ) -> None:
         self._client = client
-        self._capabilities_ttl = max(0.0, float(capabilities_ttl))
+        capabilities_ttl = float(capabilities_ttl)
+        if not math.isfinite(capabilities_ttl) or capabilities_ttl < 0:
+            raise ValueError("capabilities_ttl must be finite and non-negative")
+        self._capabilities_ttl = capabilities_ttl
         self._cap_lock = threading.Lock()
         self._cached_caps: tuple[float, dict[str, Any]] | None = None
 
@@ -223,8 +277,8 @@ class RemoteMemoryClient:
         max_response_bytes: int = _MAX_RESPONSE_BYTES,
     ) -> None:
         parsed = _validate_gateway_url(url)
-        if timeout <= 0:
-            raise ValueError("timeout must be positive")
+        if not math.isfinite(timeout) or timeout <= 0 or timeout > _MAX_TIMEOUT_SECONDS:
+            raise ValueError("timeout must be positive, finite, and at most 30 seconds")
         self.url = url.strip().rstrip("/")
         self._parsed_url = parsed
         self.token = token
@@ -232,6 +286,8 @@ class RemoteMemoryClient:
         self.context = _normalize_scope(context, agent_id)
         self.container_tag = container_tag.strip()
         self.timeout = float(timeout)
+        if isinstance(max_response_bytes, bool) or not 1 <= int(max_response_bytes) <= 128 * 1024 * 1024:
+            raise ValueError("max_response_bytes must be between 1 and 128 MiB")
         self.max_response_bytes = int(max_response_bytes)
         self._conn_lock = threading.Lock()
         self._conn: http.client.HTTPConnection | None = None
@@ -264,19 +320,15 @@ class RemoteMemoryClient:
     def _connect(self, parsed: urllib.parse.SplitResult) -> http.client.HTTPConnection:
         host = (parsed.hostname or "").strip("[]")
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        for _family, _type, _proto, _canon, sockaddr in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
-            _check_gateway_ip(ipaddress.ip_address(sockaddr[0]), self.url)
+        addrinfo = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        for _family, _type, _proto, _canon, sockaddr in addrinfo:
+            _check_gateway_ip(ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0]), self.url)
         if parsed.scheme == "https":
-            return http.client.HTTPSConnection(host, port, timeout=self.timeout)
-        return http.client.HTTPConnection(host, port, timeout=self.timeout)
-
-    def _open_json(self, request: urllib.request.Request) -> dict[str, Any]:
-        return self._send_request(
-            request.get_method(),
-            request.full_url,
-            dict(request.header_items()),
-            request.data,
-        )
+            conn: http.client.HTTPConnection = http.client.HTTPSConnection(host, port, timeout=self.timeout)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=self.timeout)
+        _pin_connection(conn, addrinfo)
+        return conn
 
     def _send_request(
         self,
@@ -290,36 +342,105 @@ class RemoteMemoryClient:
         req_headers = dict(headers)
         use_pool = target.netloc == self._parsed_url.netloc and target.scheme == self._parsed_url.scheme
 
-        def _send(conn: http.client.HTTPConnection) -> tuple[int, str, Any, bytes]:
-            conn.timeout = self.timeout
+        def _send(conn: http.client.HTTPConnection) -> tuple[int, str, Any, bytes, bool]:
+            remaining = max(0.001, deadline - time.monotonic())
+            conn.timeout = remaining
             conn.request(method, path, body=body, headers=req_headers)
             response = conn.getresponse()
-            max_bytes = min(self.max_response_bytes, 65_536) if response.status >= 300 else self.max_response_bytes
-            raw = _read_bounded(response, max_bytes, self.timeout)
-            return response.status, response.reason, response.msg, raw
+            try:
+                _require_consistent_content_length(response)
+                max_bytes = min(self.max_response_bytes, 65_536) if response.status >= 300 else self.max_response_bytes
+                raw = _read_bounded(response, max_bytes, max(0.001, deadline - time.monotonic()), conn.sock)
+                will_close = bool(response.will_close)
+            except BaseException:
+                response.close()
+                raise
+            return response.status, response.reason, response.msg, raw, will_close
+
+        deadline = time.monotonic() + self.timeout
+        cancelled = threading.Event()
+        state: dict[str, Any] = {"conn": None, "outcome": None}
 
         with self._conn_lock:
-            conn = self._conn if use_pool else None
-            attempts = 2 if (conn is not None and method in {"GET", "HEAD"}) else 1
-            for attempt in range(attempts):
-                if conn is None:
-                    conn = self._connect(target)
-                    if use_pool:
-                        self._conn = conn
+            pooled = self._conn if use_pool else None
+            state["conn"] = pooled
+
+            def _perform_request() -> None:
+                conn = pooled
                 try:
-                    status, reason, hdrs, raw = _send(conn)
-                    break
-                except (http.client.HTTPException, OSError):
+                    attempts = 2 if (conn is not None and method in {"GET", "HEAD"}) else 1
+                    result = None
+                    for attempt in range(attempts):
+                        if cancelled.is_set():
+                            raise TimeoutError("UniMem remote request exceeded timeout")
+                        if conn is None:
+                            conn = self._connect(target)
+                            state["conn"] = conn
+                            if cancelled.is_set():
+                                conn.close()
+                                state["conn"] = None
+                                raise TimeoutError("UniMem remote request exceeded timeout")
+                        try:
+                            result = _send(conn)
+                            break
+                        except (http.client.HTTPException, OSError):
+                            conn.close()
+                            if state.get("conn") is conn:
+                                state["conn"] = None
+                            conn = None
+                            if attempt + 1 >= attempts:
+                                raise
+                        except ValueError:
+                            conn.close()
+                            if state.get("conn") is conn:
+                                state["conn"] = None
+                            conn = None
+                            raise
+                    if result is None:  # pragma: no cover
+                        raise RuntimeError("unreachable")
+                    state["outcome"] = (True, conn, result)
+                except Exception as exc:
+                    state["outcome"] = (False, conn, exc)
+
+            worker = threading.Thread(target=_perform_request, name="unimem-remote-request", daemon=True)
+            worker.start()
+            worker.join(max(0.0, deadline - time.monotonic()))
+            if worker.is_alive():
+                cancelled.set()
+                current = state.get("conn")
+                closed: list[http.client.HTTPConnection] = []
+                for candidate in (pooled, current):
+                    if candidate is not None and not any(candidate is seen for seen in closed):
+                        closed.append(candidate)
+                        try:
+                            candidate.close()
+                        except OSError:
+                            pass
+                if use_pool and self._conn is pooled:
+                    self._conn = None
+                raise TimeoutError("UniMem remote request exceeded timeout")
+
+            outcome = state.get("outcome")
+            if outcome is None:  # pragma: no cover
+                raise RuntimeError("remote request worker exited without an outcome")
+            succeeded, conn, value = outcome
+            if not succeeded:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                if use_pool and self._conn is pooled:
+                    self._conn = None
+                raise value
+            status, reason, hdrs, raw, will_close = value
+            if use_pool and not will_close:
+                self._conn = conn
+            else:
+                if use_pool and self._conn is pooled:
+                    self._conn = None
+                if conn is not None:
                     conn.close()
-                    if use_pool and self._conn is conn:
-                        self._conn = None
-                    conn = None
-                    if attempt + 1 >= attempts:
-                        raise
-            else:  # pragma: no cover
-                raise RuntimeError("unreachable")
-            if not use_pool and conn is not None:
-                conn.close()
 
         if status < 200 or status >= 300:
             snippet = _error_snippet(raw)
@@ -499,8 +620,11 @@ class RemoteMemoryClient:
         data = record.to_dict() if hasattr(record, "to_dict") else dict(record)
         return self._request("record-put", {"record": data, "context": self.context})
 
-    def search_records(self, query: str = "", *, limit: int = 20) -> list[dict[str, Any]]:
-        return self._request("record-search", {"query": query, "limit": limit, "context": self.context})["results"]
+    def search_records(self, query: str = "", *, limit: int = 20, tail: bool = False) -> list[dict[str, Any]]:
+        body: dict[str, Any] = {"query": query, "limit": limit, "context": self.context}
+        if tail:
+            body["tail"] = True
+        return self._request("record-search", body)["results"]
 
     def forget_record(self, identity: str, *, reason: str) -> dict[str, Any]:
         return self._request("record-forget", {"id": identity, "reason": reason, "context": self.context})

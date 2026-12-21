@@ -245,9 +245,8 @@ def commit_prepared(root: str, signed: dict[str, Any]) -> None:
             fp.append(root, JOURNAL, statement)
 
 
-def walk(root: str, identity: str, *, down: bool = False) -> list[str]:
+def _walk_state(state: _Lineage, identity: str, *, down: bool = False) -> list[str]:
     fp.text(identity)
-    state = _snapshot(root)
     edges = state.down if down else state.up
     seen = {identity}
     pending = [identity]
@@ -259,6 +258,10 @@ def walk(root: str, identity: str, *, down: bool = False) -> list[str]:
             seen.add(neighbor)
             pending.append(neighbor)
     raise ValueError("lineage exceeds 2000 nodes; use a scoped store")
+
+
+def walk(root: str, identity: str, *, down: bool = False) -> list[str]:
+    return _walk_state(_snapshot(root), identity, down=down)
 
 
 def ancestors(root: str, identity: str) -> list[str]:
@@ -285,10 +288,9 @@ def invalidate(root: str, fact_id: str) -> dict[str, Any]:
     return taint(root, fact_id, "superseded: review all descendants")
 
 
-def labels(root: str, identity: str) -> dict[str, Any]:
-    state = _snapshot(root)
+def _labels_from_state(state: _Lineage, identity: str) -> dict[str, Any]:
     row = state.objects.get(identity, {})
-    family = sorted(set(ancestors(root, identity)) | {identity}) if state.tainted else [identity]
+    family = sorted(set(_walk_state(state, identity)) | {identity}) if state.tainted else [identity]
     taints = [event for member in family for event in state.tainted.get(member, [])]
     level = row.get("integrity", "unknown")
     return {
@@ -297,6 +299,14 @@ def labels(root: str, identity: str) -> dict[str, Any]:
         "review_required": bool(taints),
         "taints": [{"id": r["id"], "reason": r["reason"]} for r in taints],
     }
+
+
+def _annotation_from_state(state: _Lineage, identity: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    return _labels_from_state(state, identity), copy.deepcopy(state.objects.get(identity, {}))
+
+
+def labels(root: str, identity: str) -> dict[str, Any]:
+    return _labels_from_state(_snapshot(root), identity)
 
 
 def explain(root: str, identity: str) -> dict[str, Any]:

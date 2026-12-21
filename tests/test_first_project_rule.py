@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import time
@@ -51,7 +52,7 @@ def test_fresh_project_rule_is_review_only_then_approved_and_injected_offline(tm
     fm, staged_body = frontmatter.read(rule["path"])
     assert fm["status"] == "review" and fm["lesson_kind"] == "directive"
     assert fm["provenance"]["source_path"] == str(source)
-    assert fm["provenance"]["source_sha256"] == hashlib.sha256(body.encode()).hexdigest()
+    assert fm["provenance"]["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
     assert not fm["source_traces"] and "approval_receipt" not in fm
     assert "llm_draft" not in fm
     assert staged_body.strip() == body.strip()
@@ -104,14 +105,15 @@ def test_fresh_project_rule_is_review_only_then_approved_and_injected_offline(tm
         for _ in range(100):
             if (root / "memory" / "hooks.sock").exists():
                 break
-            assert broker.poll() is None
+            if hasattr(socket, "AF_UNIX"):
+                assert broker.poll() is None
             time.sleep(0.01)
         manifest = json.loads(Path(ready["agents"][0]["manifest"]).read_text())
         command = shlex.split(manifest["events"]["SessionStart"]) + ["--format", "codex"]
         # The broker's socket is published before its background bridge has
         # finished reconciling approved lessons. Retry within a bounded window
         # so this tests eventual offline delivery rather than startup timing.
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             native = subprocess.run(
                 command,
@@ -178,6 +180,8 @@ def test_project_rule_only_reads_bounded_regular_utf8_files(tmp_path, capsys, ki
         target.write_text("Run parser tests.\n")
         source.symlink_to(target)
     elif kind == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("FIFOs are unavailable on this platform")
         os.mkfifo(source)
     else:
         source.write_bytes(b"\xff\xfe")

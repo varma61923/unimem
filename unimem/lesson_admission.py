@@ -381,7 +381,7 @@ def state_stamp(root: str) -> tuple[tuple[int, int, int, int, int] | str | None,
     for path in (_ledger_path(root), _local_key_path(root), policy_path(root)):
         try:
             info = os.stat(path)
-            out.append((info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size))
+            out.append(paths.file_cache_identity(path, info))
         except OSError:
             out.append(None)
     try:

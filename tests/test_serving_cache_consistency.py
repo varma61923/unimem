@@ -54,11 +54,12 @@ def write_lesson(
 
 def replace_preserving_stamp(path, before, after, *, replacement=False):
     st = os.stat(path)
-    text = Path(path).read_text(encoding="utf-8")
-    assert len(before) == len(after) and before in text
-    changed = text.replace(before, after)
+    data = Path(path).read_bytes()
+    before_bytes, after_bytes = before.encode(), after.encode()
+    assert len(before_bytes) == len(after_bytes) and before_bytes in data
+    changed = data.replace(before_bytes, after_bytes)
     destination = path + ".new" if replacement else path
-    with open(destination, "w", encoding="utf-8") as fh:
+    with open(destination, "wb") as fh:
         fh.write(changed)
     os.utime(destination, ns=(st.st_atime_ns, st.st_mtime_ns))
     if replacement:

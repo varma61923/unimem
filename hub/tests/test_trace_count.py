@@ -31,7 +31,9 @@ async def _real_count(session_factory, org_id: str) -> int:
 
 async def _stored_count(session_factory, org_id: str) -> int:
     async with session_scope(session_factory) as session:
-        return int(await session.scalar(select(Organization.trace_count).where(Organization.id == org_id)))
+        stored = await session.scalar(select(Organization.trace_count).where(Organization.id == org_id))
+        assert stored is not None
+        return int(stored)
 
 
 async def _assert_accurate(session_factory, org_id: str):

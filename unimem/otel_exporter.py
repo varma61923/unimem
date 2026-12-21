@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 _SOURCE = "otel"
 
 
-def _span_to_row(span: "ReadableSpan") -> dict[str, Any]:
+def _span_to_row(span: ReadableSpan) -> dict[str, Any]:
     status = span.status
     ctx = span.context
     return {
@@ -94,7 +94,7 @@ class UniMemSpanExporter:
         self._stopped = False
         self._lock = threading.Lock()
 
-    def export(self, spans) -> "SpanExportResult":
+    def export(self, spans) -> SpanExportResult:
         from opentelemetry.sdk.trace.export import SpanExportResult
 
         with self._lock:
@@ -122,5 +122,6 @@ class UniMemSpanExporter:
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
         """Force flush pending spans if not stopped."""
+        del timeout_millis  # Export is synchronous, so there is no queue to wait for.
         with self._lock:
             return not self._stopped

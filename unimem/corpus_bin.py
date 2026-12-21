@@ -74,7 +74,9 @@ def save(cache_dir: str, scorer: str, fingerprint, index) -> bool:
         try:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(blob)
-            os.replace(tmp, target)
+            from unimem import paths
+
+            paths.replace_file(tmp, target)
         except BaseException:
             try:
                 os.unlink(tmp)

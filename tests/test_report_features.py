@@ -30,6 +30,7 @@ from unimem import (
     temporal_intent,
     watch,
     wiki,
+    windows_acl,
 )
 from unimem.client import MemoryClient
 from unimem.connectors import knowledge_streams
@@ -172,7 +173,7 @@ def test_private_rotating_logs_keep_context_and_bounded_backups(tmp_path):
         files = list(tmp_path.glob("service.log*"))
         assert 1 <= len(files) <= 3
         for file in files:
-            assert file.stat().st_mode & 0o777 == 0o600
+            windows_acl.assert_owner_only(file)
             for line in file.read_text().splitlines():
                 row = json.loads(line)
                 assert row["request_id"] == "correlation-test" and row["user_id"] == "user-a"

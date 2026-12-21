@@ -53,7 +53,7 @@ def migrate_run(args):
     import json
 
     from unimem import migration, paths
-    from unimem.ingest import _open_regular
+    from unimem.ingest.core import _open_regular
 
     if args.vendor == "config":
         from unimem.configuration import migrate_environment
@@ -115,7 +115,7 @@ def providers_run_config(args):
     import sys
 
     from unimem.exceptions import CapabilityError
-    from unimem.ingest import _open_regular
+    from unimem.ingest.core import _open_regular
 
     try:
         from unimem.provider_config import EmbedderConfig, LLMConfig, VectorStoreConfig

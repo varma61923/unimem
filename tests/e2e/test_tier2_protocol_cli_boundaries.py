@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
-from tests.e2e.conftest import CLIResult
+from tests.e2e.conftest import CLIResult, bash_path
 
 
 def test_boundary_empty_agent_type(cli_runner: Callable[..., CLIResult], isolated_store: Path) -> None:
@@ -262,13 +262,14 @@ def test_boundary_task_empty_string(
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 INSTALL_SCRIPT = REPO_ROOT / "install.sh"
+INSTALL_SCRIPT_ARG = bash_path(INSTALL_SCRIPT)
 
 
 def test_boundary_install_sh_dest_with_spaces(tmp_path: Path) -> None:
     dest_with_space = tmp_path / "custom store with spaces"
 
     res = subprocess.run(
-        ["bash", str(INSTALL_SCRIPT), "--dest", str(dest_with_space), "--no-deps", "--no-index"],
+        ["bash", INSTALL_SCRIPT_ARG, "--dest", bash_path(dest_with_space), "--no-deps", "--no-index"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -281,7 +282,7 @@ def test_boundary_install_sh_trailing_slash(tmp_path: Path) -> None:
     dest_slash = str(tmp_path / "store_trailing") + "/"
 
     res = subprocess.run(
-        ["bash", str(INSTALL_SCRIPT), "--dest", dest_slash, "--no-deps", "--no-index"],
+        ["bash", INSTALL_SCRIPT_ARG, "--dest", bash_path(dest_slash), "--no-deps", "--no-index"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -291,7 +292,7 @@ def test_boundary_install_sh_trailing_slash(tmp_path: Path) -> None:
 
 def test_boundary_install_sh_invalid_python_binary() -> None:
     res = subprocess.run(
-        ["bash", str(INSTALL_SCRIPT), "--python", "/nonexistent/python_bin_xyz", "--no-deps", "--no-index"],
+        ["bash", INSTALL_SCRIPT_ARG, "--python", "/nonexistent/python_bin_xyz", "--no-deps", "--no-index"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -304,7 +305,7 @@ def test_boundary_install_sh_dest_equals_syntax(tmp_path: Path) -> None:
     dest_path = tmp_path / "dest_eq"
 
     res = subprocess.run(
-        ["bash", str(INSTALL_SCRIPT), f"--dest={dest_path}", "--no-deps", "--no-index"],
+        ["bash", INSTALL_SCRIPT_ARG, f"--dest={bash_path(dest_path)}", "--no-deps", "--no-index"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -317,7 +318,16 @@ def test_boundary_install_sh_repeated_flags(tmp_path: Path) -> None:
     dest_path = tmp_path / "dest_repeat"
 
     res = subprocess.run(
-        ["bash", str(INSTALL_SCRIPT), "--dest", str(dest_path), "--no-deps", "--no-deps", "--no-index", "--no-index"],
+        [
+            "bash",
+            INSTALL_SCRIPT_ARG,
+            "--dest",
+            bash_path(dest_path),
+            "--no-deps",
+            "--no-deps",
+            "--no-index",
+            "--no-index",
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

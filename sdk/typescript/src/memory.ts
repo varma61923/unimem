@@ -1,4 +1,5 @@
 import { LearningClient, learningOperations, type LearningOperation } from "./learning.js";
+import { isLinkLocalOrMetadataHost, pinnedFetch } from "./transport.js";
 /** The identical scoped memory API served by the local binary and HTTP gateway. */
 export interface MemoryClientOptions {
   url: string;
@@ -46,19 +47,20 @@ export class MemoryClient {
   private readonly token: string;
   private readonly transport: typeof globalThis.fetch;
   constructor(options: MemoryClientOptions) {
+    if (/\s/.test(options.url)) throw new Error("URL must not contain whitespace");
     const url = new URL(options.url);
     const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
     if (url.username || url.password || url.search || url.hash ||
         (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))) {
       throw new Error("Use HTTPS or a local loopback gateway URL, without embedded credentials");
     }
-    if (isLinkLocalOrMetadata(url.hostname)) {
+    if (isLinkLocalOrMetadataHost(url.hostname) || isLinkLocalOrMetadata(url.hostname)) {
       throw new Error("Refusing to connect to link-local or cloud-metadata address");
     }
     this.url = url.href.replace(/\/$/, "");
     this.token = options.token ?? "";
     this.context = [...new Set([...(options.context ?? []), ...(options.agentId ? [`agent:${options.agentId}`] : [])])];
-    this.transport = options.fetch ?? globalThis.fetch;
+    this.transport = options.fetch ?? pinnedFetch;
     this.learning = new LearningClient((operation, body) => this.learningRequest(operation, body), 60_000);
   }
   private async learningRequest(operation: LearningOperation, data: Record<string, unknown>): Promise<unknown> {
@@ -118,8 +120,10 @@ export class MemoryClient {
   putRecord(record: RecordEnvelope) {
     return this.request<{record: RecordEnvelope}>("record-put", {record});
   }
-  async searchRecords(query = "", limit = 20) {
-    return (await this.request<{results: RecordEnvelope[]}>("record-search", {query, limit})).results;
+  async searchRecords(query = "", limit = 20, tail = false) {
+    const body: {query: string; limit: number; tail?: boolean} = {query, limit};
+    if (tail) body.tail = true;
+    return (await this.request<{results: RecordEnvelope[]}>("record-search", body)).results;
   }
   forgetRecord(id: string, reason: string) {
     return this.request<{deleted: string[]; reason: string; at: string}>("record-forget", {id, reason});

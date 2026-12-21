@@ -146,7 +146,7 @@ def history(root: str) -> list[Schedule]:
         st = os.stat(path)
     except OSError:
         return []
-    ident = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    ident = paths.file_cache_identity(path, st)
     with _CACHE_LOCK:
         cached = _CACHE.get(path)
         if cached is not None and cached[0] == ident:

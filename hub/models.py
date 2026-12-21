@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     SmallInteger,
@@ -112,6 +113,18 @@ class Organization(Base):
     stripe_subscription_id: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True, index=True)
 
     api_keys: Mapped[list[ApiKey]] = relationship(back_populates="organization", cascade="all, delete-orphan")
+
+
+class HoldoutEvidenceRevision(Base):
+    """Small invalidation row for one tenant's causal-evidence input."""
+
+    __tablename__ = "holdout_evidence_revisions"
+    org_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    salt: Mapped[str] = mapped_column(String(64), primary_key=True)
+    revision: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0", nullable=False)
+    __table_args__ = (CheckConstraint("revision >= 0", name="ck_holdout_evidence_revision"),)
 
 
 class TransparencyHead(Base):
@@ -466,6 +479,80 @@ class HoldoutObservation(Base):
     )
 
 
+HOLDOUT_EVIDENCE_TRIGGER_DDL = (
+    """
+    CREATE OR REPLACE FUNCTION holdout_evidence_bump_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    BEGIN
+        INSERT INTO holdout_evidence_revisions(org_id, salt, revision)
+        SELECT inserted.org_id, inserted.salt, 1
+        FROM (SELECT DISTINCT org_id, salt FROM new_rows) AS inserted
+        GROUP BY inserted.org_id, inserted.salt
+        ON CONFLICT (org_id, salt) DO UPDATE
+        SET revision = holdout_evidence_revisions.revision + 1
+        WHERE EXISTS (
+            SELECT 1 FROM new_rows
+            WHERE new_rows.org_id = excluded.org_id
+              AND new_rows.salt = excluded.salt
+              AND (new_rows.succeeded IS NOT NULL OR new_rows.resolved_at IS NOT NULL)
+        );
+        RETURN NULL;
+    END
+    $$
+    """,
+    """
+    CREATE OR REPLACE FUNCTION holdout_evidence_bump_update() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    BEGIN
+        INSERT INTO holdout_evidence_revisions(org_id, salt, revision)
+        SELECT org_id, salt, 1
+        FROM (
+            SELECT org_id, salt FROM new_rows
+            UNION
+            SELECT org_id, salt FROM old_rows
+        ) AS changed
+        ON CONFLICT (org_id, salt) DO UPDATE
+        SET revision = holdout_evidence_revisions.revision + 1;
+        RETURN NULL;
+    END
+    $$
+    """,
+    """
+    CREATE OR REPLACE FUNCTION holdout_evidence_bump_delete() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    BEGIN
+        UPDATE holdout_evidence_revisions AS r
+        SET revision = r.revision + 1
+        FROM (SELECT DISTINCT org_id, salt FROM old_rows) AS changed
+        WHERE r.org_id = changed.org_id AND r.salt = changed.salt;
+        RETURN NULL;
+    END
+    $$
+    """,
+    """
+    CREATE TRIGGER holdout_evidence_insert
+    AFTER INSERT ON holdout_observations
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION holdout_evidence_bump_insert()
+    """,
+    """
+    CREATE TRIGGER holdout_evidence_update
+    AFTER UPDATE ON holdout_observations
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION holdout_evidence_bump_update()
+    """,
+    """
+    CREATE TRIGGER holdout_evidence_delete
+    AFTER DELETE ON holdout_observations
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION holdout_evidence_bump_delete()
+    """,
+)
+
+for _statement in HOLDOUT_EVIDENCE_TRIGGER_DDL:
+    event.listen(HoldoutObservation.__table__, "after_create", DDL(_statement))
+
+
 class TraceRelation(Base):
     __tablename__ = "trace_relations"
 
@@ -589,6 +676,7 @@ class WebhookDelivery(Base):
     __tablename__ = "webhook_deliveries"
 
     id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=_uuid)
+    sequence: Mapped[int] = mapped_column(BigInteger, Identity(), nullable=False)
     org_id: Mapped[str] = mapped_column(
         UUID(as_uuid=False),
         ForeignKey("organizations.id", ondelete="CASCADE"),
@@ -606,6 +694,7 @@ class WebhookDelivery(Base):
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
+        UniqueConstraint("sequence", name="uq_webhook_deliveries_sequence"),
         Index(
             "ix_webhook_deliveries_due",
             "status",
@@ -613,6 +702,27 @@ class WebhookDelivery(Base):
             postgresql_where=text("status = 'pending'"),
         ),
     )
+
+
+class EventMonitorState(Base):
+    """Durable transition state for asynchronous event producers.
+
+    Webhook deliveries alone cannot represent transitions for organizations that
+    subscribe after a state first occurred, and they cannot represent a return
+    below an entitlement threshold. This table does.
+    """
+
+    __tablename__ = "event_monitor_states"
+
+    org_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    state_key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    state_value: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, nullable=False)
 
 
 class User(Base):

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -54,6 +55,9 @@ class LearningClientTest {
             }
             assertTrue(requests.isEmpty());
             schema.set("old");
+            assertThrows(java.io.IOException.class, () -> java.learning.run(json.createObjectNode()));
+            assertNotNull(requests.poll(2, TimeUnit.SECONDS));
+            assertTrue(requests.isEmpty());
             assertThrows(java.io.IOException.class, () -> java.learning.run(json.createObjectNode()));
             assertTrue(requests.isEmpty());
         } finally {server.stop(0);}

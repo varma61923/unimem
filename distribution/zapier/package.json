@@ -1,0 +1,25 @@
+{
+  "name": "zapier-unimem",
+  "version": "1.0.0",
+  "description": "Official Zapier integration for UniMem Hub and UniMem Local Gateway",
+  "main": "index.js",
+  "scripts": {
+    "test": "jest --testTimeout=15000",
+    "validate": "zapier-platform validate"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "zapier-platform-core": "19.4.0"
+  },
+  "overrides": {
+    "semver": "^7.8.6",
+    "tmp": "^0.2.7"
+  },
+  "devDependencies": {
+    "jest": "^30.5.2",
+    "zapier-platform-cli": "^19.4.0"
+  },
+  "license": "Apache-2.0"
+}

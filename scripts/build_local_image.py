@@ -13,7 +13,8 @@ from collections.abc import Callable, Sequence
 ROOT_FILES = ("Dockerfile.local", "pyproject.toml", "README.md", "LICENSE")
 ROOT_TREES = ("unimem", "protocol")
 EXTRA_FILES = (
-    os.path.join("deploy", "docker", "local-entrypoint.sh"),
+    os.path.join("deploy", "docker", "local_entrypoint.py"),
+    os.path.join("hub", "requirements-lock.txt"),
     os.path.join("scripts", "compile_extensions.py"),
     os.path.join("scripts", "license_admin.py"),
 )
@@ -106,7 +107,7 @@ def build_local_image(
         if key:
             command.extend(["--build-arg", f"UNIMEM_VENDOR_LICENSE_PUBLIC_KEY={key}"])
         if require_vendor_key:
-            command.extend(["--build-arg", "UNIMEM_REQUIRE_VENDOR_KEY=1"])
+            command.extend(["--build-arg", "UNIMEM_REQUIRE_LICENSE_AUTHORITY=1"])
         command.append(context_root)
         run(command, check=True)
 

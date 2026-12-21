@@ -79,6 +79,11 @@ class _HostedEvidenceResolver(EvidenceResolver):
         return None
 
 
+# Keep the random identity seam module-local: tests and callers can control
+# turn ordering without monkeypatching the process-wide uuid module.
+_uuid4 = uuid.uuid4
+
+
 class PostgresJournal:
     def __init__(self, session_factory, org_id: str, *, vector_index=None, projection_factory=None):
         if not org_id or vector_index is not None and vector_index.tenant != org_id:
@@ -423,7 +428,16 @@ class PostgresJournal:
             if (not kinds or record.kind in kinds) and admitted(identity)
         }
 
-    async def search(self, query: str, *, scope: dict, limit=20, vector=None, kinds=()) -> list[MemoryRecord]:
+    async def search(
+        self,
+        query: str,
+        *,
+        scope: dict,
+        limit=20,
+        vector=None,
+        kinds=(),
+        tail: bool = False,
+    ) -> list[MemoryRecord]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 0 <= limit <= 1000:
             raise ValueError("record result limit must be in 0..1000")
         if not limit:
@@ -482,12 +496,17 @@ class PostgresJournal:
                 statement = statement.where(MemoryRecordProjection.record["kind"].astext.in_(list(kinds)))
             if query.strip():
                 tsquery = func.websearch_to_tsquery("english", query[:20000])
-                statement = statement.where(MemoryRecordProjection.search_vector.op("@@")(tsquery)).order_by(
-                    func.ts_rank_cd(MemoryRecordProjection.search_vector, tsquery).desc()
-                )
-            statement = statement.order_by(MemoryRecordProjection.id)
+                statement = statement.where(MemoryRecordProjection.search_vector.op("@@")(tsquery))
+                if not tail:
+                    rank = func.ts_rank_cd(MemoryRecordProjection.search_vector, tsquery).desc()
+                    statement = statement.order_by(rank)
+            if tail:
+                statement = statement.order_by(MemoryRecordProjection.change_seq.desc(), MemoryRecordProjection.id)
+            else:
+                statement = statement.order_by(MemoryRecordProjection.id)
             rows = (await session.execute(statement.limit(max(200, limit * 5)))).scalars().all()
             found = {row.id: MemoryRecord(**row.record) for row in rows}
+            change_sequences = {row.id: row.change_seq for row in rows}
             sparse_order = list(found)
             dense_order = []
             if projected_hits is not None or vec_hits is not None:
@@ -513,6 +532,7 @@ class PostgresJournal:
                         )
                     dense_rows = (await session.execute(dense_statement)).scalars().all()
                     dense_records.update((row.id, MemoryRecord(**row.record)) for row in dense_rows)
+                    change_sequences.update((row.id, row.change_seq) for row in dense_rows)
                 for hit in hits:
                     record = dense_records.get(hit.key)
                     if record and visible(record, context, at=reference):
@@ -530,8 +550,8 @@ class PostgresJournal:
                 )
             ranks: dict[str, float] = {}
             for order in (sparse_order, dense_order):
-                for rank, identity in enumerate(order, 1):
-                    ranks[identity] = ranks.get(identity, 0) + 1 / (60 + rank)
+                for position, identity in enumerate(order, 1):
+                    ranks[identity] = ranks.get(identity, 0) + 1 / (60 + position)
             grounding = GroundingState()
 
             async def grounded(record, trail=frozenset()):
@@ -565,8 +585,12 @@ class PostgresJournal:
                         return grounding.remember(record.id, trail, False)
                 return grounding.remember(record.id, trail, True)
 
+            if tail:
+                ordered = sorted(found, key=lambda identity: (-change_sequences.get(identity, 0), identity))
+            else:
+                ordered = sorted(ranks, key=lambda identity: (-ranks[identity], identity))
             eligible = []
-            for identity in sorted(ranks, key=lambda identity: (-ranks[identity], identity)):
+            for identity in ordered:
                 if await grounded(found[identity]):
                     eligible.append(found[identity])
                 if len(eligible) >= limit:
@@ -578,7 +602,7 @@ class PostgresJournal:
         context = {**scope, "tenant": self.org_id}
         content = text_value or query
         episode = MemoryRecord(
-            "turn-" + uuid.uuid4().hex,
+            "turn-" + _uuid4().hex,
             "episode",
             1,
             {
@@ -737,10 +761,9 @@ class PostgresJournal:
             rows = (
                 (
                     await session.execute(
-                        statement.order_by(
-                            MemoryRecordProjection.record["created_at"].astext.desc(),
-                            MemoryRecordProjection.id,
-                        ).limit(16)
+                        statement.order_by(MemoryRecordProjection.change_seq.desc(), MemoryRecordProjection.id).limit(
+                            16
+                        )
                     )
                 )
                 .scalars()
@@ -795,6 +818,8 @@ class PostgresJournal:
 
         results = []
         for identity, version, body in rows:
+            if not isinstance(identity, str) or not isinstance(version, int) or not isinstance(body, dict):
+                raise ValueError("expiration projection is inconsistent")
             record = MemoryRecord(**body)
             if record.version != version:
                 raise ValueError("expiration projection version is inconsistent")
@@ -1169,7 +1194,10 @@ def add_memory_routes(app, session_factory, *, authenticate, require_scope):
                         "results": [
                             record.to_dict()
                             for record in await store.search(
-                                payload.get("query", ""), scope=payload.get("scope", {}), limit=payload.get("limit", 20)
+                                payload.get("query", ""),
+                                scope=payload.get("scope", {}),
+                                limit=payload.get("limit", 20),
+                                tail=payload.get("tail", False),
                             )
                         ]
                     }

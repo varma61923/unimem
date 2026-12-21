@@ -1,0 +1,146 @@
+services:
+  db:
+    image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+    environment:
+      POSTGRES_USER: unimem
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-unimem-dev-pg-password}
+      POSTGRES_DB: unimem_hub
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-unimem-dev-pg-password}
+    volumes:
+      - hub_integrations_pgdata:/var/lib/postgresql
+      - ../hub/postgres-init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U unimem -d unimem_hub"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: deploy/docker/Dockerfile.hub-dev
+    command: ["python", "-m", "alembic", "-c", "hub/alembic.ini", "upgrade", "head"]
+    environment:
+      HUB_DATABASE_URL: postgresql+asyncpg://unimem:${POSTGRES_PASSWORD:-unimem-dev-pg-password}@db:5432/unimem_hub
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  hub:
+    build:
+      context: ..
+      dockerfile: deploy/docker/Dockerfile.hub-dev
+    environment:
+      HUB_DATABASE_URL: postgresql+asyncpg://unimem_app:${POSTGRES_APP_PASSWORD:-unimem-dev-pg-password}@db:5432/unimem_hub
+      HUB_HOST: 0.0.0.0
+      HUB_PORT: 8420
+      HUB_LOG_LEVEL: INFO
+      HUB_REQUIRE_RLS: "true"
+      HUB_API_KEY_PEPPER: ${HUB_API_KEY_PEPPER:-AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=}
+      HUB_ENCRYPTION_KEY: ${HUB_ENCRYPTION_KEY:-AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=}
+      HUB_LEDGER_SIGNING_KEY: ${HUB_LEDGER_SIGNING_KEY:-ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA=}
+      HUB_REST_API_ENABLED: "true"
+      HUB_SIGNUP_ENABLED: "true"
+      HUB_COMMONS_EXPORT_ENABLED: "true"
+      HUB_WEBHOOK_SCHEDULER_ENABLED: "true"
+      HUB_WEBHOOK_SCHEDULER_INTERVAL_SECONDS: "5"
+      HUB_WEBHOOK_ALLOW_INSECURE_HTTP: "true"
+      HUB_WEBHOOK_ALLOWLIST_HOSTS: ${HUB_WEBHOOK_ALLOWLIST_HOSTS:-n8n,host.docker.internal}
+      HUB_ALLOW_INSECURE_HTTP: "true"
+      HUB_RATE_LIMIT_PER_MINUTE: "600"
+      HUB_RATE_LIMIT_BURST: "100"
+      HUB_READ_RATE_LIMIT_PER_MINUTE: "1200"
+      HUB_READ_RATE_LIMIT_BURST: "200"
+    ports:
+      - "127.0.0.1:8420:8420"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8420/readyz', timeout=5).status==200 else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: Dockerfile.local
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command:
+      - gateway
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8787"
+      - --token
+      - ${UNIMEM_GATEWAY_TOKEN:-unimem-integrations-gateway-token-123456}
+      - --allow-host
+      - gateway
+      - --allow-host
+      - host.docker.internal
+    volumes:
+      - gateway_integrations_data:/data
+    ports:
+      - "127.0.0.1:8787:8787"
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8787/v1/health/ready', timeout=5).status==200 else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.50.11
+    environment:
+      N8N_HOST: 0.0.0.0
+      N8N_PORT: 5678
+      N8N_LISTEN_ADDRESS: 0.0.0.0
+      WEBHOOK_URL: http://n8n:5678/
+      N8N_WEBHOOK_URL: http://n8n:5678/
+      N8N_CUSTOM_EXTENSIONS: /home/node/.n8n/custom
+      N8N_COMMUNITY_PACKAGES_ENABLED: "true"
+      N8N_UNVERIFIED_PACKAGES_ENABLED: "true"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_SECURE_COOKIE: "false"
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+    ports:
+      - "127.0.0.1:5678:5678"
+    volumes:
+      - n8n_integrations_data:/home/node/.n8n
+      - ../distribution/n8n/dist:/home/node/.n8n/custom/node_modules/n8n-nodes-unimem/dist:ro
+      - ../distribution/n8n/package.json:/home/node/.n8n/custom/node_modules/n8n-nodes-unimem/package.json:ro
+    depends_on:
+      hub:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  hub_integrations_pgdata:
+  gateway_integrations_data:
+  n8n_integrations_data:

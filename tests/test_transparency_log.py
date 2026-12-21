@@ -45,6 +45,22 @@ def test_leaf_only_appends_are_covered_by_the_next_head(tmp_path):
         assert receipt["head"]["record"]["tree_size"] == 5 and log.verify(root, receipt)
 
 
+def test_batch_appends_keep_ordered_verifiable_leaves(tmp_path):
+    root = str(tmp_path)
+    entries = [("holdout-assignment", {"n": i}) for i in range(24)]
+    appended = log.append_many(root, entries)
+    assert [row["leaf"] for row in appended] == list(range(24))
+    assert len(fp.journal(root, log.LEAVES)) == 24
+    for index in (0, 11, 23):
+        receipt = log.prove(root, index)
+        assert receipt["statement"]["record"]["statement"] == {"n": index}
+        assert log.verify(root, receipt)
+    followup = log.append(root, "write", {"id": "after-batch"}, receipt=False)
+    assert followup["leaf"] == 24
+    assert log.verify(root, log.prove(root, 24))
+    assert log.append_many(root, []) == []
+
+
 def test_all_proof_shapes_and_tampering():
     hashes = [log.leaf_hash({"i": i}) for i in range(40)]
     for size in range(1, 41):

@@ -24,7 +24,12 @@ def operate(root: str, operation: str, body: dict, *, context: list[str], untrus
         return {
             "results": [
                 record.to_dict()
-                for record in journal.search(body.get("query", ""), scope=scope, limit=body.get("limit", 20))
+                for record in journal.search(
+                    body.get("query", ""),
+                    scope=scope,
+                    limit=body.get("limit", 20),
+                    tail=body.get("tail", False),
+                )
             ]
         }
     if operation == "record-forget":
@@ -44,7 +49,16 @@ def operate(root: str, operation: str, body: dict, *, context: list[str], untrus
             raise PermissionError("only the owning scoped principal can erase this record")
         # Visibility excludes inactive versions, so erasure checks scope independently.
         if history and not visible(
-            replace(history[-1], status="active", is_latest=True, valid_from=None, valid_until=None, payload={}), scope
+            replace(
+                history[-1],
+                status="active",
+                is_latest=True,
+                valid_from=None,
+                valid_until=None,
+                retracted_at=None,
+                payload={},
+            ),
+            scope,
         ):
             raise PermissionError("record does not belong to this context")
         return journal.forget(body["id"], reason=body["reason"], scope=scope, exact_scope=untrusted)

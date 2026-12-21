@@ -60,6 +60,7 @@ def test_up_keeps_private_history_opt_in_and_imports_only_cwd_attributed_session
     home.mkdir()
     (root / "parser.py").write_text("def parse():\n    return 1\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
 
     claude_dir = _claude_path(root, home)
     _write_jsonl(

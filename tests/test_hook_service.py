@@ -248,6 +248,8 @@ def test_broker_socket_is_never_created_wider_than_owner_only(tmp_path, monkeypa
     import os
     import socket
 
+    if not hasattr(socket, "AF_UNIX"):
+        pytest.skip("native Unix transport requires Unix sockets")
     from unimem import hook_service
 
     seen = []

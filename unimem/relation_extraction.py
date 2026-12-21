@@ -740,7 +740,7 @@ def write_triples(root: str, triples: list[Triple], *, source: str, run_id: str 
     exclusive closure), each with provenance naming `source`. Names and evidence are
     redacted; a triple whose names or full evidence read like a prompt injection is refused."""
     from unimem import graph, memory_guard, ontology
-    from unimem.ingest import contextualize_for_llm
+    from unimem.ingest.core import contextualize_for_llm
 
     onto = ontology.load(root)
     report: _WriteReport = {"triples": len(triples), "edges_written": 0, "nodes_created": 0, "errors": []}

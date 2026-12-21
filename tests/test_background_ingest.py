@@ -7,6 +7,8 @@ import subprocess
 import sys
 import time
 
+import pytest
+
 from unimem import jobs
 from unimem.cli import main
 
@@ -36,6 +38,7 @@ def test_background_refuses_preview_and_non_document_types(tmp_path, capsys):
     assert main(["ingest", str(tmp_path / "missing"), "--type", "docs", "--background", "--dest", root]) == 2
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot deliver a graceful POSIX SIGTERM to a child process")
 def test_watching_worker_drains_on_sigterm(tmp_path):
     env = {**os.environ, "PYTHONPATH": os.getcwd()}
     proc = subprocess.Popen(

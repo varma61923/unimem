@@ -33,19 +33,28 @@ def test_bounded_reader_rejects_leaf_ancestor_and_fifo(tmp_path):
     source = directory / "note.txt"
     source.write_text("allowed source")
     leaf = tmp_path / "leaf.txt"
-    leaf.symlink_to(source)
+    try:
+        leaf.symlink_to(source)
+    except OSError as exc:
+        pytest.skip(f"symlink creation unavailable on this platform/account: {exc}")
     parent = tmp_path / "linked"
-    parent.symlink_to(directory, target_is_directory=True)
+    try:
+        parent.symlink_to(directory, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlink creation unavailable on this platform/account: {exc}")
     for path in (leaf, parent / "note.txt"):
         with pytest.raises(OSError):
             _read_text(str(path))
-    fifo = tmp_path / "pipe.txt"
-    os.mkfifo(fifo)
-    with pytest.raises(ValueError, match="regular"):
-        _read_text(str(fifo))
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "pipe.txt"
+        os.mkfifo(fifo)
+        with pytest.raises(ValueError, match="regular"):
+            _read_text(str(fifo))
 
 
 def test_reader_uses_pinned_parent_when_path_is_swapped(tmp_path, monkeypatch):
+    if os.open not in os.supports_dir_fd:
+        pytest.skip("directory-descriptor pinned opens require platform dir_fd support")
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     source = source_dir / "note.txt"
@@ -70,11 +79,11 @@ def test_reader_uses_pinned_parent_when_path_is_swapped(tmp_path, monkeypatch):
 
 
 def test_actual_read_bound_is_enforced_even_if_size_is_stale(tmp_path, monkeypatch):
-    from unimem import ingest
+    from unimem.ingest import core
 
     source = tmp_path / "note.txt"
     source.write_bytes(b"abcde")
-    monkeypatch.setattr(ingest, "MAX_TEXT_FILE_BYTES", 4)
+    monkeypatch.setattr(core, "MAX_TEXT_FILE_BYTES", 4)
     original_fstat = os.fstat
 
     def stale_fstat(fd):
@@ -374,7 +383,10 @@ def test_same_document_writers_publish_matching_payload_and_manifest(tmp_path, m
     def paused_replace(source, target, *args, **kwargs):
         nonlocal trapped
         result = original_replace(source, target, *args, **kwargs)
-        if kwargs.get("dst_dir_fd") is not None and not trapped:
+        catalog_payload_replace = kwargs.get("dst_dir_fd") is not None or (
+            os.open not in os.supports_dir_fd and str(target).endswith(".json")
+        )
+        if catalog_payload_replace and not trapped:
             trapped = True
             first_replaced.set()
             assert release_first.wait(5)

@@ -557,11 +557,17 @@ class TestRunningExperiment:
 
 class TestSchemaSafety:
     def test_every_org_scoped_table_has_row_level_security(self):
+        from hub.alembic.versions.a6c31d9e8b42_event_monitor_states import (
+            _NEW_TABLES as _EVENT_MONITOR_TABLES,
+        )
         from hub.alembic.versions.a7c3e91d4b20_outcome_connectors import (
             _NEW_TABLES as _CONNECTOR_TABLES,
         )
         from hub.alembic.versions.a7c3e91f4b28_collaboration_comments_assignments import (
             _NEW_TABLES as _COLLAB_TABLES,
+        )
+        from hub.alembic.versions.aa17f3c9d642_holdout_evidence_revision import (
+            _TABLES as _HOLDOUT_REVISION_TABLES,
         )
         from hub.alembic.versions.b4d9e12a6f37_alert_rules import (
             _NEW_TABLES as _ALERT_TABLES,
@@ -614,6 +620,8 @@ class TestSchemaSafety:
             *_POLICY_TABLES,
             *_ATTESTED_KEY_TABLES,
             *_LEARNING_TABLES,
+            *_EVENT_MONITOR_TABLES,
+            *_HOLDOUT_REVISION_TABLES,
             "traces",
         }
         exempt = {

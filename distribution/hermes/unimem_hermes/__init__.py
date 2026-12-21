@@ -129,6 +129,27 @@ class GatewayError(RuntimeError):
     pass
 
 
+def _require_consistent_content_length(response) -> None:
+    headers = getattr(response, "headers", None)
+    get_all = getattr(headers, "get_all", None)
+    raw_values = list(get_all("Content-Length", []) or []) if callable(get_all) else []
+    values = []
+    for raw in raw_values:
+        for piece in str(raw).split(","):
+            token = piece.strip()
+            if not token or not (token.isascii() and token.isdigit()):
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
+                raise ValueError("upstream response has a malformed Content-Length header")
+            values.append(int(token))
+    if len(set(values)) > 1:
+        close = getattr(response, "close", None)
+        if callable(close):
+            close()
+        raise ValueError("upstream response has conflicting Content-Length headers")
+
+
 class Gateway:
     """Minimal client for the UniMem gateway's /v1/memory operations."""
 
@@ -148,20 +169,36 @@ class Gateway:
         )
         try:
             with _OPENER.open(request, timeout=timeout) as response:
+                try:
+                    _require_consistent_content_length(response)
+                except ValueError as exc:
+                    raise GatewayError(str(exc)) from None
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
             detail = ""
             try:
-                error = json.loads(exc.read(65536) or b"{}").get("error")
-                detail = error.get("message", "") if isinstance(error, dict) else str(error or "")
-            except (ValueError, AttributeError):
-                pass
-            raise GatewayError(f"UniMem gateway returned HTTP {exc.code}{': ' + detail if detail else ''}") from None
+                try:
+                    _require_consistent_content_length(exc)
+                except ValueError as framing:
+                    raise GatewayError(str(framing)) from None
+                try:
+                    error = json.loads(exc.read(65536) or b"{}").get("error")
+                    detail = error.get("message", "") if isinstance(error, dict) else str(error or "")
+                except (ValueError, AttributeError):
+                    pass
+                raise GatewayError(
+                    f"UniMem gateway returned HTTP {exc.code}{': ' + detail if detail else ''}"
+                ) from None
+            finally:
+                exc.close()
         except (urllib.error.URLError, OSError) as exc:
             raise GatewayError(f"UniMem gateway unreachable: {getattr(exc, 'reason', exc)}") from None
         if len(raw) > MAX_RESPONSE_BYTES:
             raise GatewayError("UniMem response too large")
-        value = json.loads(raw)
+        try:
+            value = json.loads(raw)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise GatewayError(f"UniMem returned malformed JSON: {exc}") from None
         if not isinstance(value, dict):
             raise GatewayError("UniMem response must be an object")
         return value

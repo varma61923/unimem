@@ -33,7 +33,7 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 from unimem.configuration import getenv as _configuration_getenv
-from unimem.ingest import Chunk
+from unimem.ingest.core import Chunk
 
 ENV = "UNIMEM_INGEST_EMBEDDER"
 BATCH_ENV = "UNIMEM_INGEST_EMBED_BATCH"

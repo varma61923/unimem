@@ -181,7 +181,7 @@ def merge_hooks(filename: str, generated: dict):
 def stage_project_rule(root: str, filename: str) -> dict:
     """Stage exact, explicitly supplied text; only lesson approve can admit it."""
     from unimem import approval, lesson_io, memory_guard, templates
-    from unimem.ingest import _read_bytes
+    from unimem.ingest.core import _read_bytes
 
     source = os.path.abspath(filename)
     raw = _read_bytes(source, 10000)

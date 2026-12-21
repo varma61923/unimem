@@ -41,6 +41,12 @@ USAGE
   esac
 done
 
+# Git Bash/MSYS users may pass a native Windows destination. Shell utilities
+# need the MSYS representation; already-POSIX paths pass through unchanged.
+if command -v cygpath &>/dev/null; then
+  DEST="$(cygpath -u "${DEST}")"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 if [[ "${IN_PLACE}" == "true" ]]; then
@@ -115,9 +121,11 @@ else
       --exclude='dist' \
       --exclude='.terraform' \
       --exclude='.gradle' \
+      --exclude='.codegraph' \
       --exclude='.intellijPlatform' \
       --exclude='.mypy_cache' \
       --exclude='.pytest_cache' \
+      --exclude='scan-data' \
       --exclude='.ruff_cache' \
       --exclude='node_modules' \
       --exclude='target' \
@@ -143,9 +151,9 @@ else
     # unreadable compiler locks and are never part of an installed skill.
     tar -C "${SCRIPT_DIR}" --exclude='.git' --exclude='__pycache__' --exclude='*.pyc' --exclude='*.pyo' \
       --exclude='node_modules' --exclude='.venv' --exclude='venv' --exclude='.pytest_cache' --exclude='.ruff_cache' \
-      --exclude='./sdk/rust/target' --exclude='./sdk/jvm/target' --exclude='./sdk/generated' \
+      --exclude='./scan-data' --exclude='./sdk/rust/target' --exclude='./sdk/jvm/target' --exclude='./sdk/generated' \
       --exclude='build' --exclude='dist' --exclude='target' --exclude='.license*' --exclude='.env' --exclude='.env.*' \
-      --exclude='.terraform' --exclude='.gradle' --exclude='.intellijPlatform' --exclude='.mypy_cache' \
+      --exclude='.terraform' --exclude='.gradle' --exclude='.intellijPlatform' --exclude='.codegraph' --exclude='.mypy_cache' \
       --exclude='*.tfstate' --exclude='*.tfstate.*' --exclude='*.tfplan' --exclude='*.tfvars' \
       --exclude='./memory/attention/index.npz' --exclude='./memory/benchmark_reports' -cf - . | tar -C "${DEST}" -xf -
     # Exclusions govern the incoming archive. Existing destination credentials,

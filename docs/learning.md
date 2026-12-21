@@ -37,7 +37,9 @@ report = memory.learning.run()
 Use `MemoryClient(url=..., token=...)` for the gateway or the shared hosted
 operations; async `HubClient.learning` uses the same learning contract. The Hub
 accepts API keys through either `Authorization: Bearer` or `X-API-Key`; JWT Bearer
-tokens retain their OIDC validation path. Restricted agent credentials can assign, acknowledge
+tokens retain their OIDC validation path. `capabilities` and `status` require read
+scope; `assign`, `delivery` and `outcome` mutate experiment state and require write
+scope. Restricted agent credentials can assign, acknowledge
 and report within their principal scope; only the local owner or Hub administrator
 can configure, run or roll back a selection policy. Configuring a different mode
 starts a new experiment. Pin the returned `experiment_id` on delayed receipts and

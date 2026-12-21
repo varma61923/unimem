@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import socket
 import uuid
 from dataclasses import dataclass, field
@@ -77,20 +78,32 @@ async def _reject_private_target(
     *,
     resolve=None,
     allowlist: Allowlist | None = None,
+    allow_insecure_http: bool = True,
 ) -> list[str]:
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        raise EventError("webhook endpoint URL is malformed") from None
     if parsed.scheme not in ("http", "https"):
         raise EventError(f"webhook scheme must be http or https, got {parsed.scheme!r}")
     hostname = parsed.hostname
     if not hostname:
         raise EventError(f"a webhook endpoint must have a resolvable host, got {url!r}")
+    allowlisted_host = bool(allowlist and allowlist.allows_host(hostname))
+    if parsed.scheme == "http" and not (allow_insecure_http and allowlisted_host):
+        raise EventError(
+            f"a webhook endpoint must be https, got {url!r}. Events carry no "
+            "trace content, but they do carry trace ids and experiment "
+            "verdicts, and plaintext delivery puts those on the wire."
+        )
     # Even an allow-listed hostname is resolved and pinned for this request;
     # the allowlist permits its address class but must not reintroduce DNS
     # rebinding between validation and the actual socket connection.
-    allowlisted_host = bool(allowlist and allowlist.allows_host(hostname))
     resolve = resolve or _default_resolve
     try:
-        addrinfo = await resolve(hostname)
+        addrinfo = await asyncio.wait_for(resolve(hostname), timeout=5.0)
+    except asyncio.TimeoutError:
+        raise EventError(f"timed out resolving webhook host {hostname!r}") from None
     except socket.gaierror as exc:
         raise EventError(f"could not resolve webhook host {hostname!r}: {exc}") from None
     validated_ips: list[str] = []
@@ -102,15 +115,16 @@ async def _reject_private_target(
         if allowlist and allowlist.allows_ip(ip):
             validated_ips.append(raw_ip)
             continue
-        if not allowlisted_host and (
-            any(ip in net for net in _EXTRA_BLOCKED_NETWORKS)
-            or ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-            or not ip.is_global
+        always_blocked = ip.is_link_local or ip.is_unspecified or ip.is_multicast
+        if always_blocked or (
+            not allowlisted_host
+            and (
+                any(ip in net for net in _EXTRA_BLOCKED_NETWORKS)
+                or ip.is_private
+                or ip.is_loopback
+                or ip.is_reserved
+                or not ip.is_global
+            )
         ):
             raise EventError(
                 f"webhook host {hostname!r} resolves to {raw_ip}, a private/"
@@ -239,6 +253,10 @@ def check_payload(event_type: str, payload: dict) -> dict:
                 f"{_MAX_FIELD_CHARS}. A field long enough to be prose is prose, "
                 "and prose does not leave this deployment in an event."
             )
+        if isinstance(value, float) and not math.isfinite(value):
+            raise EventError(f"{event_type}.{key} must be a finite number for interoperable JSON")
+        if isinstance(value, int) and not isinstance(value, bool) and abs(value) > 2**53 - 1:
+            raise EventError(f"{event_type}.{key} exceeds the exactly representable JSON integer range")
     return dict(payload)
 
 
@@ -291,6 +309,42 @@ def verify_signature(
     return hmac.compare_digest(sent.encode("utf-8", "replace"), expected.encode())
 
 
+MAX_WEBHOOK_URL_BYTES = 1200
+MAX_WEBHOOK_ENDPOINTS_PER_ORG = 50
+
+
+async def validate_destination(
+    url: str,
+    *,
+    allowlist: Allowlist | None = None,
+    allow_insecure_http: bool = False,
+) -> None:
+    """Validate one outbound webhook destination before it is persisted."""
+    if len(url.encode("utf-8")) > MAX_WEBHOOK_URL_BYTES:
+        raise EventError(f"a webhook endpoint URL must be at most {MAX_WEBHOOK_URL_BYTES} bytes")
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        raise EventError("webhook endpoint URL is malformed") from None
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "http" and allow_insecure_http and allowlist and allowlist.allows_host(host):
+        pass
+    elif parsed.scheme != "https":
+        raise EventError(
+            f"a webhook endpoint must be https, got {url!r}. Events carry no "
+            "trace content, but they do carry trace ids and experiment "
+            "verdicts, and plaintext delivery puts those on the wire."
+        )
+    await _reject_private_target(url, allowlist=allowlist, allow_insecure_http=allow_insecure_http)
+
+
+def encrypt_destination(cipher: EnvelopeCipher, org_id: str, endpoint_id: str, url: str) -> str:
+    """Encrypt a destination with the exact row/field binding used at rest."""
+    from hub.encryption import field_aad
+
+    return cipher.encrypt(url, aad=field_aad(org_id, "webhook_endpoints", endpoint_id, "url"))
+
+
 async def add_endpoint(
     session,
     org_id: str,
@@ -299,29 +353,38 @@ async def add_endpoint(
     events: list[str] | None = None,
     signing_key: str = "",
     cipher: EnvelopeCipher = NULL_CIPHER,
+    allowlist: Allowlist | None = None,
+    allow_insecure_http: bool = False,
 ) -> tuple[WebhookEndpoint, str]:
     """Register a URL. Returns the endpoint and its secret, shown once."""
-    if not url.startswith("https://"):
-        raise EventError(
-            f"a webhook endpoint must be https, got {url!r}. Events carry no "
-            "trace content, but they do carry trace ids and experiment "
-            "verdicts, and plaintext delivery puts those on the wire."
-        )
     # Callers may handle EventError inside a committing transaction. Refuse
     # incomplete configuration before adding/flushing any persistent state.
+    # Validate caller input before deployment configuration so an operator sees
+    # the actionable form error first. Either failure still precedes all writes.
+    await validate_destination(url, allowlist=allowlist, allow_insecure_http=allow_insecure_http)
     _require_signing_key(signing_key)
-    await _reject_private_target(url)
     for name in events or []:
         if name not in EVENT_TYPES:
             raise EventError(f"unknown event type {name!r}; known types: " + ", ".join(EVENT_NAMES))
-    from hub.encryption import field_aad
+    from sqlalchemy import func
+
+    existing_count = int(
+        (
+            await session.execute(
+                select(func.count()).select_from(WebhookEndpoint).where(WebhookEndpoint.org_id == org_id)
+            )
+        ).scalar_one()
+        or 0
+    )
+    if existing_count >= MAX_WEBHOOK_ENDPOINTS_PER_ORG:
+        raise EventError(f"maximum of {MAX_WEBHOOK_ENDPOINTS_PER_ORG} webhook endpoints reached for this organization")
 
     identity = str(uuid.uuid4())
     endpoint = WebhookEndpoint(
         id=identity,
         org_id=org_id,
-        url=cipher.encrypt(url, aad=field_aad(org_id, "webhook_endpoints", identity, "url")),
-        events=sorted(set(events or EVENT_NAMES)),
+        url=encrypt_destination(cipher, org_id, identity, url),
+        events=sorted(set(EVENT_NAMES if events is None else events)),
     )
     session.add(endpoint)
     await session.flush()
@@ -435,7 +498,7 @@ async def deliver_pending(
             WebhookDelivery.status == STATUS_PENDING,
             WebhookDelivery.next_attempt_at <= moment,
         )
-        .order_by(WebhookDelivery.created_at, WebhookDelivery.id)
+        .order_by(WebhookDelivery.sequence)
         .limit(limit)
         # Several replicas may run the delivery scheduler at once. Without a
         # row lock each one selects the same due rows and POSTs them, so a
@@ -553,7 +616,7 @@ async def deliver_pending_decoupled(
         rows = await session.execute(
             select(WebhookDelivery)
             .where(WebhookDelivery.status == STATUS_PENDING, WebhookDelivery.next_attempt_at <= moment)
-            .order_by(WebhookDelivery.created_at, WebhookDelivery.id)
+            .order_by(WebhookDelivery.sequence)
             .limit(limit)
             .with_for_update(skip_locked=True)
         )
@@ -579,6 +642,12 @@ async def deliver_pending_decoupled(
                 continue
             delivery.next_attempt_at = lease_until
             body = json.dumps(envelope(delivery), ensure_ascii=False, sort_keys=True)
+            try:
+                url = endpoint_url(cipher, endpoint)
+                claim_error = None
+            except Exception as exc:  # noqa: BLE001 - one bad ciphertext must not poison the shared sweep
+                url = ""
+                claim_error = exc
             headers = {
                 "Content-Type": "application/json",
                 "X-UniMem-Event": delivery.event_type,
@@ -593,7 +662,8 @@ async def deliver_pending_decoupled(
                 {
                     "id": delivery.id,
                     "endpoint_id": endpoint.id,
-                    "url": endpoint_url(cipher, endpoint),
+                    "url": url,
+                    "claim_error": claim_error,
                     "body": body,
                     "headers": headers,
                     "attempts": delivery.attempts + 1,
@@ -617,6 +687,8 @@ async def deliver_pending_decoupled(
                 counts["attempted"] += 1
                 attempts = item["attempts"]
                 try:
+                    if item["claim_error"] is not None:
+                        raise item["claim_error"]
                     await transport(item["url"], item["body"], item["headers"])
                 except Exception as exc:  # noqa: BLE001 - any failure schedules a retry
                     err = type(exc).__name__[:100]
@@ -697,7 +769,12 @@ async def failed_deliveries(session, org_id: str | None = None, limit: int = 50)
     return list(rows.scalars())
 
 
-def http_transport(timeout: float = 10.0, allowlist: Allowlist | None = None):
+def http_transport(
+    timeout: float = 10.0,
+    allowlist: Allowlist | None = None,
+    *,
+    allow_insecure_http: bool = False,
+):
     """The default transport: an HTTPS POST that raises on a bad status.
 
     Hardened against SSRF (CWE-918):
@@ -732,7 +809,7 @@ def http_transport(timeout: float = 10.0, allowlist: Allowlist | None = None):
             raise OSError("DNS returned no addresses for webhook host")
 
     async def _send(url: str, body: str, headers: dict) -> None:
-        addresses = await _reject_private_target(url, allowlist=allowlist)
+        addresses = await _reject_private_target(url, allowlist=allowlist, allow_insecure_http=allow_insecure_http)
         transport = httpx.AsyncHTTPTransport(trust_env=False)
         # httpx keeps the origin hostname for TLS SNI/certificate validation;
         # replacing only httpcore's dialer connects that same origin to the

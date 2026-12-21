@@ -13,6 +13,7 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterator
+from urllib.parse import urlparse
 
 import pytest
 
@@ -35,7 +36,7 @@ from unimem.memory_record import MemoryRecord
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from playwright.sync_api import APIResponse, Browser, Page, Route
+    from playwright.sync_api import APIResponse, Browser, Page, Request, Route
 
 if os.environ.get("UNIMEM_REQUIRE_BROWSER"):
     import playwright.sync_api as pw
@@ -953,13 +954,23 @@ def test_learning_validation_refusal_retains_the_submitted_draft(page: Page, con
 
 def test_learning_read_timeout_does_not_stall_overview(page: Page, console: Console) -> None:
     held: list[Route] = []
+    core_paths = {"/v1/status", "/v1/capabilities", "/v1/memories", "/v1/agents"}
+    core_finished: set[str] = set()
+
+    def finished(request: Request) -> None:
+        path = urlparse(request.url).path
+        if path in core_paths:
+            core_finished.add(path)
+
+    page.on("requestfinished", finished)
     page.clock.install()
     page.route("**/v1/learning/status", lambda route: held.append(route))
     page.goto(console.url + "/#token=" + console.credential[0])
     deadline = time.monotonic() + 10
-    while not held and time.monotonic() < deadline:
+    while (not held or core_finished != core_paths) and time.monotonic() < deadline:
         page.wait_for_timeout(25)
     assert held
+    assert core_finished == core_paths
     page.clock.run_for(30_001)
     pw.expect(page.get_by_role("region", name="Adaptive learning", exact=True)).to_contain_text("Unavailable")
     pw.expect(page.locator("#conn")).to_have_attribute("data-state", "ok")

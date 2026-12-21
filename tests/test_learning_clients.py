@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -75,6 +76,9 @@ def test_http_learning_uses_versioned_routes_and_pins_context(peer):
     assert any("experiment_id=experiment" in path for _, path, _, _ in calls if "/status?" in path)
     outcomes = [body for _, path, body, _ in calls if path.endswith("/outcome")]
     assert outcomes[0]["reward"] == 0.7 and "succeeded" not in outcomes[0]
+    assert sum("/capabilities" in path for _, path, _, _ in calls) == 1
+    client.learning.call("capabilities")
+    assert sum("/capabilities" in path for _, path, _, _ in calls) == 2
 
 
 def test_http_learning_refuses_old_schema_or_missing_operation(peer):
@@ -90,11 +94,59 @@ def test_http_learning_refuses_old_schema_or_missing_operation(peer):
         client.learning.outcome("occasion", True)
     assert len(calls) == 2
     state["operations"] = "outcome"
+    client.learning.invalidate_capabilities()
     with pytest.raises(RuntimeError, match="malformed"):
         client.learning.outcome("occasion", True)
     assert len(calls) == 3
     with pytest.raises(ValueError, match="unknown"):
         client.learning.call("../outcome")
+
+
+def test_remote_memory_client_validates_gateway_urls_before_credentials():
+    for url in (
+        "http://memory.example",
+        "https://user:secret@memory.example",
+        "https://memory.example/path?next=internal",
+        "https://memory.example/path#fragment",
+        "https://169.254.169.254",
+        "https://169.254.1.1",
+        "https://[fd00:ec2::254]",
+        "https://[fe80::1]",
+    ):
+        with pytest.raises(ValueError):
+            MemoryClient(url=url, token="secret")
+
+
+def test_remote_memory_client_checks_resolved_addresses_without_hostname_false_positives(monkeypatch):
+    from unimem import client as client_module
+
+    answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+    monkeypatch.setattr(client_module.socket, "getaddrinfo", lambda *args, **kwargs: answers)
+    client_module._validate_resolved_gateway_url("https://link-local.example")
+    answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.10.10", 443))]
+    monkeypatch.setattr(client_module.socket, "getaddrinfo", lambda *args, **kwargs: answers)
+    with pytest.raises(ValueError, match="link-local"):
+        client_module._validate_resolved_gateway_url("https://cloud-metadata.example")
+
+
+def test_remote_memory_client_dials_the_same_addresses_it_validates(peer, monkeypatch):
+    from unimem import client as client_module
+
+    url, calls, _state = peer
+    port = url.rsplit(":", 1)[1]
+    resolutions = []
+    real_getaddrinfo = socket.getaddrinfo
+
+    def counting_getaddrinfo(host, port_number, *args, **kwargs):
+        resolutions.append(host)
+        return real_getaddrinfo(host, port_number, *args, **kwargs)
+
+    monkeypatch.setattr(client_module.socket, "getaddrinfo", counting_getaddrinfo)
+    client = MemoryClient(url=f"http://localhost:{port}", token="key")
+    client.learning.capabilities()
+    assert resolutions == ["localhost"]
+    assert calls and calls[0][0] == "GET"
+    assert calls[0][3] == "Bearer key"
 
 
 def test_local_facade_passes_trusted_scope_separately(monkeypatch, tmp_path):

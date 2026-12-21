@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from unimem import aipw, holdout_io, retention
+from unimem import aipw, holdout_io, retention, windows_acl
 
 
 def test_rewrite_blob_staging_cannot_follow_a_symlink_outside_the_store(tmp_path):
@@ -50,7 +50,7 @@ def test_rewrite_blobs_are_owner_only(tmp_path):
     path = Path(retention._blob_path(root, digest))
     path.chmod(0o644)  # A file created by an older release or a permissive umask.
     retention._put_blob(root, "Private original.")
-    assert path.stat().st_mode & 0o077 == 0
+    windows_acl.assert_owner_only(path)
 
 
 def test_failed_blob_replacement_cleans_staging_and_preserves_committed_text(tmp_path, monkeypatch):

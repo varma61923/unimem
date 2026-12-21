@@ -5,7 +5,7 @@
 numpy>=1.24.0,<3.0
 # Keep this floor in sync with pyproject.toml's [attention] extra. pip-audit
 # previously found transformers RCE-class CVEs below 5.5.0; 5.20.2 is current.
-sentence-transformers>=6.1.0,<7.0   # pulls torch CPU automatically
+sentence-transformers>=6.3.0,<7.0   # pulls torch CPU automatically
 transformers>=5.20.2,<7.0   # capped alongside sentence-transformers -- see pyproject.toml's [attention] extra
 PyYAML>=6.0,<7.0
 
