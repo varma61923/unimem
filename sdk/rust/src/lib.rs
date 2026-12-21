@@ -23,28 +23,12 @@ fn address_text(host: &str) -> &str {
     host.strip_prefix('[').and_then(|inner| inner.strip_suffix(']')).unwrap_or(host)
 }
 
-fn validate_resolved_endpoint(url: &Url) -> Result<()> {
-    let host=url.host_str().ok_or("URL requires a host")?;
-    let address_host=address_text(host);
-    if let Ok(ip)=address_host.parse::<IpAddr>() {
-        if metadata_or_link_local(ip) {return Err("Refusing link-local or cloud-metadata address".into());}
-        return Ok(());
-    }
-    let port=url.port_or_known_default().ok_or("URL requires a port")?;
-    for address in (address_host,port).to_socket_addrs()? {
-        if metadata_or_link_local(address.ip()) {return Err("Refusing link-local or cloud-metadata address".into());}
-    }
-    Ok(())
-}
-
 struct ValidatingResolver;
 impl Resolve for ValidatingResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_owned();
         Box::pin(async move {
-            let addresses = tokio::task::spawn_blocking(move || (host.as_str(), 0).to_socket_addrs().map(|iter| iter.collect::<Vec<_>>()))
-                .await
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))??;
+            let addresses = (host.as_str(), 0).to_socket_addrs()?.collect::<Vec<_>>();
             if addresses.is_empty() {
                 return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gateway hostname resolved no usable addresses").into());
             }
