@@ -229,11 +229,15 @@ def _walk_files(
             yield path
 
 
+def _open_supports_dir_fd() -> bool:
+    return any(getattr(candidate, "__name__", "") == "open" for candidate in os.supports_dir_fd)
+
+
 @contextmanager
 def _open_directory(path: str):
     """Pin a directory without following symlinks in any path component."""
     absolute = os.path.abspath(path)
-    if os.open not in os.supports_dir_fd:
+    if not _open_supports_dir_fd():
         drive, tail = os.path.splitdrive(absolute)
         current = drive + os.path.sep if tail.startswith(os.path.sep) else drive
         for part in (part for part in tail.split(os.path.sep) if part):
