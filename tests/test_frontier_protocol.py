@@ -78,6 +78,32 @@ def test_journal_file_stamps_detect_same_size_windows_writes_with_restored_mtime
     assert before != after
 
 
+def test_journal_state_retries_only_a_transient_identity_change(tmp_path, monkeypatch):
+    original = fp._state_once
+    calls = 0
+
+    def flaky(root, name):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise fp._JournalIdentityChanged("journal or signing identity changed during verification; retry")
+        return original(root, name)
+
+    monkeypatch.setattr(fp, "_state_once", flaky)
+    monkeypatch.setattr(fp.time, "sleep", lambda _seconds: None)
+    signed = fp.append(str(tmp_path), "events", {"kind": "note", "value": 1})
+    assert calls == 2
+    assert signed["record"]["sequence"] == 0
+    assert fp.verify(str(tmp_path), signed)
+
+    def corrupt(root, name):
+        raise ValueError("invalid events chain at row 0")
+
+    monkeypatch.setattr(fp, "_state_once", corrupt)
+    with pytest.raises(ValueError, match="invalid events chain"):
+        fp.append(str(tmp_path), "corrupt-events", {"kind": "note"})
+
+
 def test_batch_journal_appends_form_one_verifiable_chain(tmp_path):
     root = str(tmp_path)
     records = [{"kind": "note", "value": index} for index in range(9)]

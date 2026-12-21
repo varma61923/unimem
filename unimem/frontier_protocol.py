@@ -13,6 +13,7 @@ import json
 import math
 import os
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -26,6 +27,10 @@ from unimem import _jsonl, frontmatter, origin, paths
 MAX_BYTES = 1_048_576
 MAX_ROWS = 100_000
 Stamp = tuple[int, int, int, int, int] | None
+
+
+class _JournalIdentityChanged(ValueError):
+    """The journal or signing identity changed while verification was in progress."""
 
 
 @dataclass
@@ -73,8 +78,8 @@ def _remember(path: str, state: _Journal) -> None:
         _CACHE.popitem(last=False)
 
 
-def _state(root: str, name: str) -> _Journal:
-    """Caller holds the journal file lock and _GUARD; external edits reverify."""
+def _state_once(root: str, name: str) -> _Journal:
+    """Verify and load one journal generation; callers hold _GUARD."""
     path = filename(root, name)
     stamp, pins = _stamp(path), _pins(root)
     cached = _CACHE.get(path)
@@ -89,7 +94,7 @@ def _state(root: str, name: str) -> _Journal:
             raise ValueError(f"invalid {name} chain at row {index}")
         previous = digest(signed)
     if _stamp(path) != stamp or _pins(root) != pins:
-        raise ValueError("journal or signing identity changed during verification; retry")
+        raise _JournalIdentityChanged("journal or signing identity changed during verification; retry")
     if cached is not None and cached.signed:
         link = signed_rows[0].get("record", {}) if signed_rows else {}
         rotation_accepted = (
@@ -106,6 +111,25 @@ def _state(root: str, name: str) -> _Journal:
     state = _Journal(stamp, pins, signed_rows, previous, frontmatter._retained_size(signed_rows, set()))
     _remember(path, state)
     return state
+
+
+def _state(root: str, name: str) -> _Journal:
+    """Return a consistently verified generation, retrying only explicit identity races.
+
+    First-use signing-key creation and operator key rotation intentionally happen
+    outside individual journal locks. A verification can therefore legitimately
+    observe an identity transition even while the journal file itself is locked.
+    Retry that exact transient a small bounded number of times; corruption and
+    truncation errors are never retried or hidden.
+    """
+    for attempt in range(3):
+        try:
+            return _state_once(root, name)
+        except _JournalIdentityChanged:
+            if attempt == 2:
+                raise
+            time.sleep(0.005 * (attempt + 1))
+    raise _JournalIdentityChanged("journal or signing identity changed during verification; retry")
 
 
 def validate_json_tree(value: Any) -> None:
