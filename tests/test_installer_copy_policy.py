@@ -28,7 +28,9 @@ def test_installer_copies_source_without_generated_caches_or_deployment_state(tm
         "distribution/jetbrains/build/artifact.jar",
         "distribution/jetbrains/.gradle/cache",
         "distribution/jetbrains/.intellijPlatform/cache",
+        ".codegraph/codegraph.db",
         ".mypy_cache/cache",
+        "scan-data/trivy-cache/artifact",
         ".pytest_cache/cache",
         ".ruff_cache/cache",
         "node_modules/package/index.js",
@@ -47,19 +49,25 @@ def test_installer_copies_source_without_generated_caches_or_deployment_state(tm
         path = source / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture data")
-    # Force each real copy implementation without invoking a fake rsync.
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    commands = ("dirname", "mkdir", "tar", "rm", "find", "wc", "tr", "cat")
-    for name in commands + (("rsync",) if transport == "rsync" else ()):
-        executable = shutil.which(name)
-        if executable is None:
-            pytest.skip("installer contract requires " + name)
-        (tools / name).symlink_to(executable)
+    # Force each real copy implementation without invoking a fake rsync where
+    # a private POSIX tool directory is meaningful. MSYS executables cannot be
+    # relocated this way on Windows, so that platform uses its normal Git Bash
+    # tool path instead.
+    env = None
+    if os.name != "nt":
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        commands = ("dirname", "mkdir", "tar", "rm", "find", "wc", "tr", "cat")
+        for name in commands + (("rsync",) if transport == "rsync" else ()):
+            executable = shutil.which(name)
+            if executable is None:
+                pytest.skip("installer contract requires " + name)
+            (tools / name).symlink_to(executable)
+        env = {**os.environ, "PATH": str(tools)}
     dest = tmp_path / "installed"
     process = subprocess.run(
         [bash, str(source / "install.sh"), "--dest", str(dest), "--python", sys.executable, "--no-deps", "--no-index"],
-        env={**os.environ, "PATH": str(tools)},
+        env=env,
         text=True,
         capture_output=True,
         timeout=30,
@@ -78,13 +86,16 @@ def test_tar_installer_preserves_existing_destination_data_and_handles_no_lesson
     shutil.copyfile(Path(__file__).resolve().parents[1] / "install.sh", source / "install.sh")
     (source / "README.md").write_text("source")
     (source / ".env").write_text("source-secret")
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    for name in ("dirname", "mkdir", "tar", "find", "wc", "tr", "cat", "rm"):
-        executable = shutil.which(name)
-        if executable is None:
-            pytest.skip("installer contract requires " + name)
-        (tools / name).symlink_to(executable)
+    env = None
+    if os.name != "nt":
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        for name in ("dirname", "mkdir", "tar", "find", "wc", "tr", "cat", "rm"):
+            executable = shutil.which(name)
+            if executable is None:
+                pytest.skip("installer contract requires " + name)
+            (tools / name).symlink_to(executable)
+        env = {**os.environ, "PATH": str(tools)}
     dest = tmp_path / "installed"
     preserved = {
         ".git/HEAD": "existing git",
@@ -99,7 +110,7 @@ def test_tar_installer_preserves_existing_destination_data_and_handles_no_lesson
         target.write_text(text)
     process = subprocess.run(
         [bash, str(source / "install.sh"), "--dest", str(dest), "--python", sys.executable, "--no-deps"],
-        env={**os.environ, "PATH": str(tools)},
+        env=env,
         text=True,
         capture_output=True,
         timeout=30,
@@ -126,3 +137,10 @@ def test_installer_rejects_copying_into_its_own_source_tree(tmp_path, destinatio
     )
     assert process.returncode != 0
     assert "--in-place" in process.stderr
+
+
+def test_repository_text_files_check_out_with_portable_line_endings():
+    root = Path(__file__).resolve().parents[1]
+    attributes = (root / ".gitattributes").read_text(encoding="utf-8")
+    assert "* text=auto eol=lf" in attributes
+    assert b"\r\n" not in (root / "install.sh").read_bytes()

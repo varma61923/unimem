@@ -250,9 +250,27 @@ def validate_expires(value: object) -> str:
 
 
 def _new_file_mode(target_dir: str) -> int:
-    current_umask = os.umask(0)
-    os.umask(current_umask)
-    return 0o666 & ~current_umask
+    # Never interrogate umask by mutating it: umask is process-wide, and doing
+    # so can briefly strip restrictions from files created by unrelated
+    # threads. A tiny exclusively-created probe lets the kernel apply the
+    # current umask atomically instead; it is removed before returning.
+    import secrets
+
+    for _ in range(100):
+        probe = os.path.join(target_dir, f".unimem-umask-probe-{os.getpid()}-{secrets.token_hex(8)}")
+        try:
+            fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError:
+            continue
+        try:
+            return stat.S_IMODE(os.fstat(fd).st_mode)
+        finally:
+            os.close(fd)
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
+    raise FileExistsError("could not create a umask probe in the target directory")
 
 
 def write(path: str, frontmatter: dict[str, Any], body: str) -> None:
@@ -282,7 +300,9 @@ def write(path: str, frontmatter: dict[str, Any], body: str) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(temp_path, want_mode)
-        os.replace(temp_path, path)
+        from unimem import paths
+
+        paths.replace_file(temp_path, path)
     except BaseException:
         if os.path.exists(temp_path):
             try:
@@ -370,10 +390,6 @@ def _release_lock_fd(fd: int, lock_path: str) -> None:
             _unlock(fd)
         finally:
             os.close(fd)
-        try:
-            os.unlink(lock_path)
-        except OSError:
-            pass
 
 
 @contextlib.contextmanager
@@ -398,7 +414,9 @@ def locked(path: str, *, timeout: float = _LOCK_TIMEOUT_SECONDS):
         return
 
     lock_path = path + ".lock"
-    os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
+    directory = os.path.dirname(os.path.abspath(lock_path))
+    if not os.path.isdir(directory):
+        os.makedirs(directory, exist_ok=True)
     fd = _acquire_lock_fd(lock_path, timeout)
     try:
         yield

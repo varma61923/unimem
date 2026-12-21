@@ -86,7 +86,9 @@ unimem up --dest /path/to/agent-project
 Optional CPU semantic retrieval is installed with `pip install -e '.[fastembed]'`.
 The existing `fastembed:BAAI/bge-small-en-v1.5` and
 `fastembed:BAAI/bge-base-en-v1.5` tags use pinned quantized ONNX text models
-directly, without image decoder dependencies. `FASTEMBED_CACHE_PATH` selects the
+directly, without image decoder dependencies. The extra currently supports CPython
+3.10-3.14 because ONNX Runtime has not published CPython 3.15 wheels; the core
+package and lexical retrieval remain available on 3.15. `FASTEMBED_CACHE_PATH` selects the
 model cache. Inference uses two CPU threads per model so concurrent tenants share a
 server fairly; a bulk-ingestion host can raise it with `UNIMEM_EMBED_THREADS` (up to
 the CPUs present). The shipped default reads cached weights only and keeps lexical
@@ -281,6 +283,16 @@ CRUD, and the measured-learning lifecycle. Legacy fact ingestion, reflection and
 local action-policy methods require the local gateway; see the
 [backend boundaries](docs/learning.md#evidence-and-recovery).
 
+Remote memory/gateway base URLs are validated before credentials are attached:
+only `http`/`https` is accepted, embedded credentials, whitespace, queries and
+fragments are rejected, plaintext HTTP is limited to loopback, redirects are not
+followed, and link-local/cloud-metadata addresses are refused. Private RFC1918
+addresses remain valid for self-hosted deployments. The Python, TypeScript and
+Go clients also re-check hostname resolution near connect time; literal-IP-only
+runtimes reject the same metadata/link-local literals before sending a bearer
+token. Hub webhook egress is stricter: private/network-internal destinations are
+denied by default, and validated DNS answers are pinned into the actual dialer.
+
 ## The Hub: multi-tenant server
 
 `hub/` is the multi-tenant server, built on PostgreSQL with Alembic migrations. It provides:
@@ -291,7 +303,7 @@ local action-policy methods require the local gateway; see the
 - OTLP trace ingest, HMAC-signed webhooks with SSRF protection, alert rules, and collaboration features.
 - The enterprise identity stack listed under [Governance and security](#governance-and-security).
 
-Deployment assets: a pinned Docker image, `docker-compose.yml` (database, migrations, Hub, gateway and MCP), a Helm chart, Kubernetes manifests, and Terraform for AWS and GCP.
+Deployment assets: digest-pinned minimal Chainguard/Wolfi Docker images (non-root, no shell or package manager in the runtime), `docker-compose.yml` (database, migrations, Hub, gateway and MCP), a Helm chart, Kubernetes manifests, and Terraform for AWS and GCP.
 
 ```bash
 export HUB_LICENSE_KEY="<your Team or Enterprise key>"   # compiled Hub images refuse to start without one

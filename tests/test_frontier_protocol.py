@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import time
 
 import pytest
 
@@ -57,6 +59,41 @@ def test_signed_journal_reader_rejects_ambiguous_json_rows(tmp_path, raw):
     journal.write_bytes(raw)
     with pytest.raises(ValueError, match="journal contains invalid"):
         fp.rows(str(journal))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="exercises Windows FILE_BASIC_INFO ChangeTime")
+def test_journal_file_stamps_detect_same_size_windows_writes_with_restored_mtimes(tmp_path):
+    path = tmp_path / "journal.jsonl"
+    path.write_bytes(b"abcd")
+    fixed_mtime = 1_600_000_000_000_000_000
+    os.utime(path, ns=(fixed_mtime, fixed_mtime))
+    before = fp._stamp(str(path))
+    time.sleep(0.02)
+    path.write_bytes(b"wxyz")
+    os.utime(path, ns=(fixed_mtime, fixed_mtime))
+    after = fp._stamp(str(path))
+    assert before[1] == after[1]
+    assert before[2] == after[2] == fixed_mtime
+    assert before[4] == after[4] == 4
+    assert before != after
+
+
+def test_batch_journal_appends_form_one_verifiable_chain(tmp_path):
+    root = str(tmp_path)
+    records = [{"kind": "note", "value": index} for index in range(9)]
+    appended = fp.append_many(root, "events", records)
+    assert [row["record"]["sequence"] for row in appended] == list(range(9))
+    assert appended[0]["record"]["previous"] == ""
+    for before, after in zip(appended, appended[1:]):
+        assert after["record"]["previous"] == fp.digest(before)
+        assert fp.verify(root, after)
+    assert [row["value"] for row in fp.journal(root, "events")] == list(range(9))
+    assert fp.checkpoint(root, "events") == (9, fp.digest(appended[-1]))
+    followup = fp.append(root, "events", {"kind": "note", "value": 9})
+    assert followup["record"]["sequence"] == 9
+    assert followup["record"]["previous"] == fp.digest(appended[-1])
+    assert fp.verify(root, followup)
+    assert fp.append_many(root, "events", []) == []
 
 
 def test_canonical_encoding_and_hashes_remain_compatible():

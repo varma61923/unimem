@@ -184,7 +184,9 @@ def _load(path: str) -> dict[str, Signature]:
         _INDEX.pop(path, None)
         return {}
     cached = _INDEX.get(path)
-    stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    identity = paths.file_cache_identity(path, st)
+    # Preserve the historical dev/inode/size/mtime/change tuple layout.
+    stamp = (identity[0], identity[1], identity[4], identity[2], identity[3])
     if cached is not None and cached[0][:2] == stamp[:2] and (cached[0] == stamp or cached[0][2] < st.st_size):
         offset, latest = cached[1], cached[2]
     else:

@@ -206,10 +206,54 @@ def _capture(args, payload):
         )
 
 
+def _direct_exchange(args, scope, payload):
+    """Synchronous no-broker path for platforms without Unix-domain sockets.
+
+    Dense provider warmup is what the broker normally supplies. The direct path
+    uses lexical injection only, while preserving capture, selection,
+    delivery and receipt semantics.
+    """
+    package_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    import site
+
+    candidates = [package_root]
+    try:
+        candidates.extend(site.getsitepackages())
+    except (AttributeError, OSError):
+        pass
+    try:
+        candidates.append(site.getusersitepackages())
+    except (AttributeError, OSError):
+        pass
+    for candidate in reversed([path for path in candidates if path and os.path.isdir(path)]):
+        if candidate not in sys.path:
+            sys.path.insert(0, candidate)
+    from unimem.hook_kit import HookKit
+    from unimem.native_hooks import normalize
+
+    event, normalized = normalize(args.format, args.event, payload)
+    kit = HookKit(args.dest, args.agent_id, scope=scope, embedder="none")
+    reply = kit.handle(
+        event,
+        normalized,
+        deadline_ms=max(RESPONSE_SECONDS, 0.35) * 1000,
+        defer_delivery=True,
+        capture_only=args.format == "windsurf",
+    )
+    _emit(args.format, args.event, reply)
+    token = reply.get("delivery_token")
+    if token and args.format != "windsurf":
+        kit.journal.commit_delivery(token, scope=kit.scope)
+    return True
+
+
 def _exchange(args, scope, payload):
     if not hasattr(socket, "AF_UNIX"):
-        _capture(args, payload)
-        return False
+        try:
+            return _direct_exchange(args, scope, payload)
+        except (OSError, ValueError, TypeError, RecursionError):
+            _capture(args, payload)
+            raise
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         try:
             deadline = time.monotonic() + RESPONSE_SECONDS

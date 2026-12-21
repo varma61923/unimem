@@ -26,6 +26,9 @@ CLEAN_PATHS = (
     "distribution/jetbrains/.gradle",
     "distribution/jetbrains/.intellijPlatform",
     "distribution/jetbrains/build",
+    "distribution/n8n/dist",
+    "distribution/openclaw/dist",
+    "distribution/openclaw/dist-test",
     "ros2/build",
     "ros2/install",
     "ros2/log",
@@ -63,8 +66,19 @@ def clean(*, dry_run: bool = False) -> int:
             paths.add(path.as_posix())
     # Literal, explicit paths prevent a bytecode glob from matching an entire
     # ignored virtualenv or node_modules directory containing a matching child.
+    # Git otherwise treats a directory pathspec as a bare prefix: `dist` also
+    # matches `distribution/`. Anchor directories below themselves so cleanup
+    # cannot widen into a sibling whose name merely starts with the same bytes.
+    pathspecs = []
+    for path in sorted(paths):
+        is_file = (
+            path in {".coverage", "coverage.xml"}
+            or path.startswith(".coverage.")
+            or Path(path).suffix in {".pyc", ".pyo"}
+        )
+        pathspecs.append(f":(literal){path}" if is_file else f"{path}/**")
     return subprocess.run(
-        ["git", "clean", "-ndX" if dry_run else "-fdX", "--", *(f":(literal){p}" for p in sorted(paths))],
+        ["git", "clean", "-ndX" if dry_run else "-fdX", "--", *pathspecs],
         cwd=ROOT,
         check=False,
     ).returncode
@@ -108,7 +122,7 @@ def main() -> int:
                 "--check",
                 ".",
                 "--exclude",
-                "hub/alembic/versions/**",
+                "hub/alembic/versions",
                 *extra,
             ]
         checked = subprocess.run(check_command, cwd=ROOT, env=env, check=False)

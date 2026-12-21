@@ -189,6 +189,7 @@ def test_kimi_default_config_path_uses_home_and_kimi_code_home_override(tmp_path
     root = tmp_path / "repo"
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("KIMI_CODE_HOME", raising=False)
     default, default_external = resolve_kimi_config_target(str(root))
     assert default == str(home / ".kimi-code" / "config.toml")

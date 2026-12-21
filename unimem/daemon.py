@@ -8,6 +8,7 @@ import tempfile
 import time
 
 from unimem.configuration import getenv as _configuration_getenv
+from unimem.processes import pid_alive as _pid_alive
 
 try:
     import fcntl
@@ -66,35 +67,6 @@ class _Lock:
 
     def __exit__(self, *exc_info) -> None:
         self.release()
-
-
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        import ctypes
-
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        process = kernel32.OpenProcess(0x1000, False, pid)
-        if not process:
-            # Error 5 (ERROR_ACCESS_DENIED) means process exists under another token.
-            return ctypes.GetLastError() == 5  # type: ignore[attr-defined]
-        try:
-            exit_code = ctypes.c_ulong()
-            if kernel32.GetExitCodeProcess(process, ctypes.byref(exit_code)):
-                return int(exit_code.value) == 259  # STILL_ACTIVE
-            return True
-        finally:
-            kernel32.CloseHandle(process)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
 
 
 def _clear_stale_excl_lock(path: str) -> bool:

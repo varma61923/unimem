@@ -4,6 +4,7 @@ const perform = async (z, bundle) => {
   const body = {
     query: bundle.inputData.query || '',
     limit: bundle.inputData.limit || 20,
+    tail: true,
   };
   const context = parseCsv(bundle.inputData.context);
   if (context.length > 0) {

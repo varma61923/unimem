@@ -1,65 +1,65 @@
 {
-	"name": "n8n-nodes-unimem",
-	"version": "1.0.0",
-	"description": "UniMem integration for n8n: governed memory, causal measurement, AI Agent tool support, AI memory node, and signed webhooks",
-	"license": "MIT",
-	"homepage": "https://github.com/varma61923/unimem/tree/main/distribution/n8n",
-	"keywords": [
-		"n8n-community-node-package",
-		"unimem",
-		"memory",
-		"ai-agent",
-		"causal-evaluation"
-	],
-	"author": {
-		"name": "UniMem",
-		"email": "support@unimem.dev"
-	},
-	"repository": {
-		"type": "git",
-		"url": "git+https://github.com/varma61923/unimem.git",
-		"directory": "distribution/n8n"
-	},
-	"scripts": {
-		"build": "n8n-node build",
-		"build:watch": "tsc --watch",
-		"dev": "n8n-node dev",
-		"lint": "n8n-node lint",
-		"lint:fix": "n8n-node lint --fix",
-		"release": "n8n-node release",
-		"prepublishOnly": "n8n-node prerelease",
-		"test": "vitest run"
-	},
-	"files": [
-		"dist",
-		"README.md",
-		"LICENSE"
-	],
-	"n8n": {
-		"n8nNodesApiVersion": 1,
-		"aiNodeSdkVersion": 1,
-		"strict": true,
-		"credentials": [
-			"dist/credentials/UniMemApi.credentials.js"
-		],
-		"nodes": [
-			"dist/nodes/UniMem/UniMem.node.js",
-			"dist/nodes/UniMem/UniMemTrigger.node.js",
-			"dist/nodes/UniMem/UniMemMemory.node.js"
-		]
-	},
-	"devDependencies": {
-		"@n8n/ai-node-sdk": "^1.5.6",
-		"@n8n/node-cli": "^1.5.6",
-		"@types/node": "^22.0.0",
-		"eslint": "9.32.0",
-		"n8n-workflow": "*",
-		"prettier": "3.6.2",
-		"typescript": "5.9.2",
-		"vitest": "^3.0.0"
-	},
-	"peerDependencies": {
-		"n8n-workflow": "*",
-		"@n8n/ai-node-sdk": "*"
-	}
+  "name": "n8n-nodes-unimem",
+  "version": "1.0.0",
+  "description": "UniMem integration for n8n: governed memory, causal measurement, AI Agent tool support, AI memory node, and signed webhooks",
+  "license": "MIT",
+  "homepage": "https://github.com/varma61923/unimem/tree/main/distribution/n8n",
+  "keywords": [
+    "n8n-community-node-package",
+    "unimem",
+    "memory",
+    "ai-agent",
+    "causal-evaluation"
+  ],
+  "author": {
+    "name": "UniMem",
+    "email": "support@unimem.dev"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/varma61923/unimem.git",
+    "directory": "distribution/n8n"
+  },
+  "scripts": {
+    "build": "n8n-node build",
+    "build:watch": "tsc --watch",
+    "dev": "n8n-node dev",
+    "lint": "n8n-node lint",
+    "lint:fix": "n8n-node lint --fix",
+    "release": "n8n-node release",
+    "prepublishOnly": "n8n-node prerelease",
+    "test": "vitest run"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "aiNodeSdkVersion": 1,
+    "strict": true,
+    "credentials": [
+      "dist/credentials/UniMemApi.credentials.js"
+    ],
+    "nodes": [
+      "dist/nodes/UniMem/UniMem.node.js",
+      "dist/nodes/UniMem/UniMemTrigger.node.js",
+      "dist/nodes/UniMem/UniMemMemory.node.js"
+    ]
+  },
+  "devDependencies": {
+    "@n8n/ai-node-sdk": "^1.5.6",
+    "@n8n/node-cli": "^1.5.6",
+    "@types/node": "^22.0.0",
+    "eslint": "^9.32.0",
+    "n8n-workflow": "^3.5.3",
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.2",
+    "vitest": "^5.1.2"
+  },
+  "peerDependencies": {
+    "@n8n/ai-node-sdk": "*",
+    "n8n-workflow": "*"
+  }
 }

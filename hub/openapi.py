@@ -1677,6 +1677,28 @@ def _operations() -> dict[tuple[str, str], dict]:
             },
             errors=("400", "401", "403", "429", "503"),
         ),
+        ("PATCH", "/api/v1/webhooks/{endpoint_id}"): _api(
+            "updateWebhook",
+            "REST",
+            "Update an outbound webhook endpoint's subscription, destination, or enabled state",
+            body=_json_body(
+                _object(
+                    {
+                        "events": _array(_string(enum=list(events.EVENT_TYPES))),
+                        "enabled": _boolean(),
+                        "url": _string(),
+                    },
+                    (),
+                )
+            ),
+            ok={
+                "200": _json(
+                    "Updated endpoint summary; signing secrets are never returned.",
+                    _free_object("Webhook endpoint."),
+                )
+            },
+            errors=("400", "401", "403", "404", "429"),
+        ),
         ("DELETE", "/api/v1/webhooks/{endpoint_id}"): _api(
             "deleteWebhook",
             "REST",

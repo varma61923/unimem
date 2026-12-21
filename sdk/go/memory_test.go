@@ -34,6 +34,20 @@ func TestScopedMemoryAndRedirect(t *testing.T) {
 	if _, err = New("http://remote.example", "", "", nil); err == nil {
 		t.Fatal("insecure remote URL")
 	}
+	for _, raw := range []string{
+		"https://user:secret@example.com",
+		"https://example.com/path?next=internal",
+		"https://example.com/path#fragment",
+		"https://example.com/a b",
+		"https://169.254.169.254",
+		"https://[fe80::1]",
+		"https://[fd00:ec2::254]",
+		"https://[::ffff:169.254.169.254]",
+	} {
+		if _, err = New(raw, "secret", "", nil); err == nil {
+			t.Fatalf("accepted unsafe gateway URL %q", raw)
+		}
+	}
 	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "https://example.invalid", 302) }))
 	defer redirect.Close()
 	c, _ = New(redirect.URL, "secret", "alice", nil)
@@ -124,6 +138,13 @@ func TestRecordAndTurnWrappers(t *testing.T) {
 	}
 	request = <-requests
 	if request["query"] != "temporary" || request["limit"] != float64(3) {
+		t.Fatal(request)
+	}
+	if _, err = client.SearchRecordsTail(ctx, "temporary", 3); err != nil {
+		t.Fatal(err)
+	}
+	request = <-requests
+	if request["query"] != "temporary" || request["limit"] != float64(3) || request["tail"] != true {
 		t.Fatal(request)
 	}
 	if _, err = client.ForgetRecord(ctx, "fact-1", "retention"); err != nil {

@@ -209,7 +209,7 @@ def test_codex_post_tool_events_route_failures_through_supported_native_hook(tmp
             scope={"agent": "codex"},
         )
     )
-    reply = HookKit(root, "codex", embedder="none").handle(event, payload)
+    reply = HookKit(root, "codex", embedder="none").handle(event, payload, deadline_ms=1000)
     assert reply["injected"] == ["retry-after-assertion"]
 
 

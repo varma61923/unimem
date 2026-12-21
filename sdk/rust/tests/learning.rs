@@ -8,7 +8,8 @@ fn learning_negotiates_version_and_preserves_scoped_wire_contract() {
     let address=listener.local_addr().unwrap();
     let server=thread::spawn(move || {
         let mut posts=Vec::new();
-        for index in 0..15 {
+        let mut capability_requests=0;
+        for index in 0..10 {
             let (mut stream,_)=listener.accept().unwrap();
             let mut reader=BufReader::new(stream.try_clone().unwrap());
             let mut first=String::new();reader.read_line(&mut first).unwrap();
@@ -27,16 +28,17 @@ fn learning_negotiates_version_and_preserves_scoped_wire_contract() {
                 assert!(first.contains("context=user%3Au"));
                 assert!(first.contains("context=agent%3Aa"));
                 assert_eq!(length,0);
+                if first.contains("/v1/learning/capabilities") {capability_requests+=1;}
             }else{
                 let mut raw=vec![0;length];reader.read_exact(&mut raw).unwrap();
                 let body:Value=serde_json::from_slice(&raw).unwrap();
                 assert_eq!(body["context"],json!(["user:u","agent:a"]));
                 posts.push((first,body));
             }
-            let reply=json!({"schema":if index==14{"old"}else{LEARNING_SCHEMA},"operations":["configure","assign","delivery","outcome","run","status","rollback"]}).to_string();
+            let reply=json!({"schema":if index>=8{"old"}else{LEARNING_SCHEMA},"operations":["configure","assign","delivery","outcome","run","status","rollback"]}).to_string();
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",reply.len(),reply).unwrap();
         }
-        posts
+        (posts,capability_requests)
     });
     let client=MemoryClient::new(&format!("http://{address}"),"key","a",vec!["user:u".into()]).unwrap();
     let learning=client.learning();
@@ -48,8 +50,10 @@ fn learning_negotiates_version_and_preserves_scoped_wire_contract() {
     learning.status_experiment("e").unwrap();
     learning.rollback("regression",json!({})).unwrap();
     assert!(learning.run(json!({})).is_err());
-    let posts=server.join().unwrap();
-    assert_eq!(posts.len(),6);
+    assert!(learning.run(json!({})).is_err());
+    let (posts,capability_requests)=server.join().unwrap();
+    assert_eq!(capability_requests,2);
+    assert_eq!(posts.len(),7);
     assert!(posts[2].0.contains("/v1/learning/delivery"));
     assert_eq!(posts[2].1["memory_ids"],json!([]));
     assert_eq!(posts[3].1["reward"],0.8);

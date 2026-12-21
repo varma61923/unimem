@@ -2,54 +2,38 @@
 # (the Hub is a service you deploy from a checkout, not a pip-installed
 # library). Install with: pip install -r hub/requirements.txt
 #
-# Exact-pinned direct dependencies: a floor like "mcp>=1.2" means a fresh
-# install can silently resolve a different mcp than the one this Hub was
-# actually built and tested against -- concretely, the request-body-size
-# guard hub/config.py's max_request_body_bytes relies on
-# (StreamableHTTPSessionManager.max_request_body_size) comes from the mcp
-# SDK itself, so which version resolves is a real behavioral question, not
-# just a version-number one. Bump these deliberately (test against the new
-# version, then edit the pin) rather than letting them float.
+# Direct dependencies use bounded forward-compatible ranges: the lower bound
+# is the tested/security floor and the upper bound excludes the next breaking
+# major series. Fresh source installs can therefore pick up compatible fixes,
+# while incompatible major-version adoption remains an explicit reviewed change.
 #
-# Exact-pinning this list alone still isn't full transitive-dependency
-# reproducibility -- see hub/requirements-lock.txt (a pip constraints file
-# covering every indirect dependency too, generated against the Python
-# version the Dockerfile actually ships) for the install the shipped image
-# uses: `pip install -r hub/requirements.txt -c hub/requirements-lock.txt`.
-# That file's own header explains why it's scoped to one Python version
-# rather than covering CI's whole 3.10/3.11/3.12 matrix.
+# Reproducible Hub image and CI installs use hub/requirements-lock.txt as a
+# pip constraints file covering every direct and indirect dependency actually
+# resolved for the shipped Python version:
+# `pip install -r hub/requirements.txt -c hub/requirements-lock.txt`.
+# That file's own header explains why it is scoped to the one Python version
+# the shipped Hub image runs rather than every interpreter the client supports.
 
-mcp==2.3.0                 # MCP server transport (streamable-http), also pulls starlette + uvicorn
-httpx==0.29.0               # direct HTTP integrations outside the MCP transport
-httpx2==2.16.2             # MCP 2.3's native transport client; also pinned in the transitive lock
-# 2.0.54 is the newest release that still supports Python 3.10, which this
-# project's CI matrix and ruff target-version both include. sqlalchemy >= 2.1.0
-# is Python >= 3.11 only, so pinning higher silently drops 3.10 support.
-sqlalchemy[asyncio]==2.0.57
-asyncpg==0.32.0            # async Postgres driver
-alembic==1.20.1
-argon2-cffi==25.1.0        # API key hashing
-jsonschema==4.26.0         # protocol/schemas/*.json validation
-PyJWT==2.15.1              # OIDC bearer-token verification (hub/sso.py) -- was
-                           # only ever a transitive dependency before; now
-                           # imported directly, so it is pinned directly too
-cryptography==51.0.1       # AES-256-GCM envelope encryption for WebhookEndpoint.url
-                           # (hub/encryption.py) -- same story as PyJWT above: this was
-                           # already resolving as a transitive dependency (underneath
-                           # mcp/httpx2's own TLS stack; see hub/requirements-lock.txt,
-                           # already pinned to this exact version) and is now imported
-                           # directly, so it moves to a direct, version-pinned dependency
-                           # here too rather than staying an unpinned implicit one.
+mcp>=2.3.0,<3.0            # MCP server transport (streamable-http), also pulls starlette + uvicorn
+httpx>=0.29.0,<1.0         # direct HTTP integrations outside the MCP transport
+httpx2>=2.16.2,<3.0        # MCP 2.3's native transport client
+sqlalchemy[asyncio]>=2.0.57,<3.0
+asyncpg>=0.32.0,<1.0       # async Postgres driver
+alembic>=1.20.1,<2.0
+argon2-cffi>=25.1.0,<26.0  # API key hashing
+jsonschema>=4.26.0,<5.0    # protocol/schemas/*.json validation
+PyJWT>=2.15.1,<3.0         # OIDC bearer-token verification (hub/sso.py), declared directly
+cryptography>=51.0.1,<52.0 # AES-256-GCM envelope encryption for WebhookEndpoint.url
 # commons_overlap compares every submitted failure signature against the
 # commons corpus. Measured on this codebase, numpy vectorizes that ~24x:
 # the worst-case bounded query is 1.6s with it and ~46s without. hub/commons.py
 # keeps an exact pure-Python fallback (and tests that the two agree), so this
 # is a performance dependency, not a correctness one -- but a Hub serving the
 # commons should have it.
-# 2.2.6 is the newest release that still supports Python 3.10, which this
-# project's CI matrix and ruff target-version both include. numpy >= 2.3.0
-# is Python >= 3.11 only, so pinning higher silently drops 3.10 support.
-numpy==2.5.5
+# numpy 2.5.5 publishes CPython 3.12-3.15 wheels. This floor therefore limits
+# direct Hub installations to Python 3.12+, independent of the client library's
+# wider Python 3.10 floor.
+numpy>=2.5.5,<3.0
 
-PyYAML==6.0.3
-pydantic==2.14.4          # validated provider configurations; already pinned transitively in the image lock
+PyYAML>=6.0.5,<7.0       # cp315 wheels; 6.0.5 also fixes CVE-2026-142207 base60 parsing
+pydantic>=2.14.4,<3.0    # validated provider configurations; exact image version comes from the lock

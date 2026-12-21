@@ -39,8 +39,8 @@ class _ActiveTexts(list):
         self.fingerprint = hashlib.sha256(json.dumps(self, ensure_ascii=False).encode("utf-8")).digest()
 
 
-def _identity(st: os.stat_result) -> tuple:
-    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+def _identity(path: str, st: os.stat_result) -> tuple:
+    return paths.file_cache_identity(path, st)
 
 
 def _cached_lesson(path: str, stamp: tuple, *, isolated: bool = True) -> tuple[dict, str]:
@@ -61,7 +61,7 @@ def _cached_lesson(path: str, stamp: tuple, *, isolated: bool = True) -> tuple[d
 
     fm, body = frontmatter.read(path)
     try:
-        if _identity(os.stat(path)) != stamp:
+        if _identity(path, os.stat(path)) != stamp:
             return fm, body  # A concurrent writer changed it while we read.
         size = len(body.encode("utf-8")) + len(json.dumps(fm, default=str).encode("utf-8"))
     except (OSError, ValueError, TypeError):
@@ -72,7 +72,7 @@ def _cached_lesson(path: str, stamp: tuple, *, isolated: bool = True) -> tuple[d
     # behind disk IO or YAML decoding. Revalidate before publishing the result.
     stored = copy.deepcopy(fm)
     with _LESSON_CACHE_LOCK:
-        if _identity(os.stat(path)) != stamp:
+        if _identity(path, os.stat(path)) != stamp:
             return fm, body
         prior = _LESSON_CACHE.pop(path, None)
         if prior is not None:
@@ -104,7 +104,7 @@ def _lessons(root: str, *, isolated: bool = True) -> list[tuple[str, dict, str]]
                 try:
                     if not entry.is_file(follow_symlinks=False):
                         continue
-                    files.append((entry.name, entry.path, _identity(entry.stat())))
+                    files.append((entry.name, entry.path, _identity(entry.path, entry.stat())))
                 except OSError:
                     continue
             files.sort()
@@ -268,7 +268,7 @@ def _load_single_lesson(root: str, path: str, entry_name: str) -> tuple[str, dic
         if os.path.islink(path):
             return None
         lesson_admission.validate_path(root, path)
-        fm, body = _cached_lesson(os.path.abspath(path), _identity(st), isolated=True)
+        fm, body = _cached_lesson(os.path.abspath(path), _identity(path, st), isolated=True)
     except Exception:  # noqa: BLE001
         return None
     slug = str(fm.get("name") or entry_name.removesuffix(".md"))
@@ -506,7 +506,7 @@ _HISTORY_METRICS = {
 
 
 def _history_files(root: str, directory: str, suffix: str) -> tuple[list[str], bool]:
-    from unimem.ingest import _open_directory
+    from unimem.ingest.core import _open_directory
 
     names: list[str] = []
     try:
@@ -528,7 +528,7 @@ def _history_files(root: str, directory: str, suffix: str) -> tuple[list[str], b
 
 
 def _history_read(root: str, directory: str, name: str, suffix: str, *, max_prefix_bytes: int | None = None) -> str:
-    from unimem.ingest import _open_regular, _read_bytes
+    from unimem.ingest.core import _open_regular, _read_bytes
 
     if not _HISTORY_NAME.fullmatch(name) or not name.endswith(suffix):
         raise WorkbenchError(400, "invalid_history_id", "invalid history file identifier")

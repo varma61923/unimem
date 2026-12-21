@@ -206,6 +206,8 @@ class TestHealthAndReadiness:
         assert json.loads(response.body)["status"] == "ok"
 
     async def test_readyz_reports_ready_when_database_is_reachable(self, session_factory):
+        async with session_factory() as session:
+            await session.execute(text("SELECT 1"))
         response = await self._endpoint(session_factory, "/readyz")(None)
         assert response.status_code == 200
         assert json.loads(response.body)["database"] == "ok"

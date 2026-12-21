@@ -9,7 +9,10 @@ from unimem.memory_record import MemoryRecord
 
 
 def _hosted_graph(monkeypatch, records, candidates):
-    rows = {record.id: SimpleNamespace(id=record.id, record=record.to_dict()) for record in records}
+    rows = {
+        record.id: SimpleNamespace(id=record.id, record=record.to_dict(), change_seq=index + 1)
+        for index, record in enumerate(records)
+    }
 
     class Result:
         def scalars(self):

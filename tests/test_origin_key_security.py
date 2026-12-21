@@ -129,6 +129,39 @@ def test_cached_key_is_dropped_when_the_file_is_swapped_replaced_or_loosened(tmp
     assert memory_authority._key(root) is None
 
 
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows DACL semantics")
+def test_legacy_windows_origin_key_with_only_privileged_inheritance_is_migrated(tmp_path):
+    directory = tmp_path / "memory"
+    directory.mkdir()
+    path = directory / ".origin-key"
+    secret = b"legacy" * 5 + b"xy"
+    path.write_bytes(secret)
+    from unimem import windows_acl
+
+    assert len(windows_acl.file_dacl(path)) > 1  # normal inherited profile ACL
+    assert memory_authority._key(str(tmp_path)) == secret
+    sid = windows_acl.current_user_sid()
+    entries = windows_acl.file_dacl(path)
+    assert len(entries) == 1 and entries[0][2] == sid
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows DACL semantics")
+def test_loosened_windows_origin_key_acl_invalidates_cache_and_is_rejected(tmp_path):
+    root = str(tmp_path)
+    key = memory_authority._key(root, create=True)
+    assert memory_authority._key(root) == key  # cached signer bytes
+    path = tmp_path / "memory" / ".origin-key"
+    result = subprocess.run(
+        ["icacls", str(path), "/grant", "*S-1-1-0:R"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    with pytest.raises(PermissionError, match="owner-only"):
+        memory_authority._key(root)
+
+
 def test_concurrent_first_signers_wait_for_key_initialization(tmp_path, monkeypatch):
     root = str(tmp_path)
     reserved = threading.Event()
@@ -277,7 +310,9 @@ def test_boundary_memo_skips_repeat_resolution_only_inside_a_scope_and_never_cac
     (base / "inside.json").write_text("{}")
     resolutions = []
     original = paths._resolve_boundary
-    monkeypatch.setattr(paths, "_resolve_boundary", lambda *args: resolutions.append(args) or original(*args))
+    monkeypatch.setattr(
+        paths, "_resolve_boundary", lambda *args, **kwargs: resolutions.append(args) or original(*args, **kwargs)
+    )
 
     for _ in range(3):
         paths.enforce_boundary(str(base), str(base / "inside.json"))

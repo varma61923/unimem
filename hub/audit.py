@@ -112,7 +112,7 @@ class audit_context:
         self.start_time = time.monotonic()
         return self
 
-    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+    async def __aexit__(self, exc_type, _exc_val, _exc_tb) -> None:
         import time
 
         duration_ms = round((time.monotonic() - self.start_time) * 1000)

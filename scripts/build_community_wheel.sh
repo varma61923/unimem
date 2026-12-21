@@ -22,7 +22,7 @@ if [ -z "${UNIMEM_VENDOR_LICENSE_PUBLIC_KEY:-}" ] && [ "${UNIMEM_ALLOW_UNPINNED:
   exit 1
 fi
 
-"$python" -m pip install --quiet "build==1.6.1" "Cython>=3.1,<4.0" "setuptools>=84.2.1" "wheel>=0.46,<1.0"
+"$python" -m pip install --quiet "build>=1.6.1,<2.0" "Cython>=3.1,<4.0" "setuptools>=84.2.1" "wheel>=0.46,<1.0"
 
 mkdir -p "$work/pkg"
 tar -C "$here" --exclude=__pycache__ -cf - unimem protocol pyproject.toml README.md LICENSE | tar -C "$work/pkg" -xf -

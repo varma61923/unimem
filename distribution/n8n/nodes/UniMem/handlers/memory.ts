@@ -1,6 +1,7 @@
 import type { IDataObject, IExecuteFunctions } from 'n8n-workflow';
+import { NodeOperationError } from 'n8n-workflow';
 
-import { parseJsonInput, uniMemRequest } from '../GenericFunctions';
+import { parseCsv, parseJsonInput, uniMemRequest } from '../GenericFunctions';
 import {
 	buildContextList,
 	optionalJsonObject,
@@ -126,24 +127,39 @@ export async function executeMemory(
 			return uniMemRequest(this, 'POST', '/v1/memory/batch', { body, itemIndex: i });
 		}
 		case 'propose': {
-			const body: IDataObject = { text: this.getNodeParameter('text', i) as string };
+			const sources = parseCsv(this.getNodeParameter('proposeSources', i));
+			if (!sources.length) {
+				throw new NodeOperationError(this.getNode(), 'At least one evidence source ID is required', {
+					itemIndex: i,
+				});
+			}
+			const body: IDataObject = {
+				text: this.getNodeParameter('text', i) as string,
+				sources,
+			};
 			if (context) body.context = context;
 			return uniMemRequest(this, 'POST', '/v1/memory/propose', { body, itemIndex: i });
 		}
 		case 'checkAction': {
-			const actionPayload = requireJsonObject(
-				this,
-				this.getNodeParameter('actionPayloadJson', i),
-				'Action Payload',
-				i,
-			);
-			const body: IDataObject = { ...actionPayload };
+			const body: IDataObject = {
+				tool: this.getNodeParameter('actionTool', i) as string,
+			};
+			const tags = parseCsv(this.getNodeParameter('actionTags', i, ''));
+			if (tags.length) body.tags = tags;
 			if (context) body.context = context;
 			return uniMemRequest(this, 'POST', '/v1/memory/check-action', { body, itemIndex: i });
 		}
 		case 'teamRead': {
-			const body: IDataObject = { limit: (opts.limit as number) ?? 20 };
-			if (opts.optionalQuery) body.query = opts.optionalQuery;
+			const identities = parseCsv(this.getNodeParameter('teamIdentityIds', i));
+			if (!identities.length) {
+				throw new NodeOperationError(this.getNode(), 'At least one team fact ID is required', {
+					itemIndex: i,
+				});
+			}
+			const body: IDataObject = {
+				identities,
+				team_space: (this.getNodeParameter('teamSpace', i, 'default') as string) || 'default',
+			};
 			if (context) body.context = context;
 			return uniMemRequest(this, 'POST', '/v1/memory/team-read', { body, itemIndex: i });
 		}

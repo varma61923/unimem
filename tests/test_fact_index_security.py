@@ -35,12 +35,13 @@ def rewrite_in_another_process(path: Path, old: str, new: str, *, atomic: bool) 
 import os, sys
 path, old, new, atomic = sys.argv[1:]
 before = os.stat(path)
-with open(path, 'r', encoding='utf-8') as source:
+with open(path, 'rb') as source:
     content = source.read()
-assert old in content and len(old.encode()) == len(new.encode())
+old_b, new_b = old.encode(), new.encode()
+assert old_b in content and len(old_b) == len(new_b)
 target = path + '.next' if atomic == '1' else path
-with open(target, 'w', encoding='utf-8') as output:
-    output.write(content.replace(old, new))
+with open(target, 'wb') as output:
+    output.write(content.replace(old_b, new_b))
     output.flush()
     os.fsync(output.fileno())
 os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))

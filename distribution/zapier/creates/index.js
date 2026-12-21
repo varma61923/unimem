@@ -1,4 +1,4 @@
-const { parseCsv, parseJson, request } = require('../lib/client');
+const { booleanValue, integerValue, numberValue, parseCsv, parseJson, request } = require('../lib/client');
 
 const contributeTrace = {
   key: 'contribute_trace',
@@ -183,7 +183,7 @@ const memoryTurn = {
       const body = {
         session_id: d.session_id,
         query: d.query,
-        budget: d.budget !== undefined ? d.budget : 600,
+        budget: integerValue(d.budget, 'budget', 600),
       };
       if (d.text) body.text = d.text;
       if (d.event) body.event = d.event;
@@ -240,7 +240,7 @@ const putMemoryRecord = {
         record: {
           id: d.id,
           kind: d.kind || 'fact',
-          version: d.version || 1,
+          version: integerValue(d.version, 'version', 1),
           payload,
           scope: {},
           relations: {},
@@ -341,16 +341,24 @@ const recordOutcome = {
         label: 'Target Endpoint',
         type: 'string',
         required: false,
-        default: 'hub',
-        choices: { hub: 'UniMem Hub (/api/v1/outcomes)', gateway: 'Local Gateway (/v1/memory/outcome)' },
+        default: 'auto',
+        choices: {
+          auto: 'Automatic (match credential deployment)',
+          hub: 'UniMem Hub (/api/v1/outcomes)',
+          gateway: 'Local Gateway (/v1/memory/outcome)',
+        },
       },
       { key: 'context', label: 'Context Scope Labels (CSV)', type: 'string', required: false },
     ],
     perform: async (z, bundle) => {
       const d = bundle.inputData;
-      const mode = d.target || bundle.authData.deploymentMode || 'hub';
+      const requestedTarget = d.target || 'auto';
+      if (!['auto', 'hub', 'gateway'].includes(requestedTarget)) {
+        throw new Error('target must be auto, hub, or gateway');
+      }
+      const mode = requestedTarget === 'auto' ? bundle.authData.deploymentMode || 'hub' : requestedTarget;
       const path = mode === 'gateway' ? '/v1/memory/outcome' : '/api/v1/outcomes';
-      const body = { occasion_id: d.occasion_id, succeeded: Boolean(d.succeeded) };
+      const body = { occasion_id: d.occasion_id, succeeded: booleanValue(d.succeeded, 'succeeded') };
       const context = parseCsv(d.context);
       if (mode === 'gateway' && context.length) body.context = context;
       return request(z, bundle, { method: 'POST', path, body });
@@ -377,9 +385,11 @@ const holdoutAssign = {
     ],
     perform: async (z, bundle) => {
       const d = bundle.inputData;
+      const traceIds = parseCsv(d.trace_ids);
+      if (!traceIds.length) throw new Error('At least one trace ID is required');
       const body = {
         occasion_id: d.occasion_id,
-        trace_ids: parseCsv(d.trace_ids),
+        trace_ids: traceIds,
       };
       const pinned = parseCsv(d.pinned);
       if (pinned.length) body.pinned = pinned;
@@ -410,9 +420,11 @@ const learningAssign = {
     ],
     perform: async (z, bundle) => {
       const d = bundle.inputData;
+      const memoryIds = parseCsv(d.memory_ids);
+      if (!memoryIds.length) throw new Error('At least one memory ID is required');
       const body = {
         occasion_id: d.occasion_id,
-        memory_ids: parseCsv(d.memory_ids),
+        memory_ids: memoryIds,
       };
       if (d.task_context) body.task_context = d.task_context;
       if (d.experiment_id) body.experiment_id = d.experiment_id;
@@ -434,13 +446,23 @@ const learningDelivery = {
   operation: {
     inputFields: [
       { key: 'occasion_id', label: 'Occasion ID', type: 'string', required: true },
-      { key: 'payload', label: 'Payload (JSON)', type: 'text', required: true, default: '{}' },
+      {
+        key: 'memory_ids',
+        label: 'Delivered Memory IDs (CSV)',
+        type: 'string',
+        required: false,
+        helpText: 'Comma-separated memory IDs actually delivered for this assignment. Leave blank to record an empty delivery.',
+      },
+      { key: 'experiment_id', label: 'Experiment ID', type: 'string', required: false },
       { key: 'context', label: 'Context Scope Labels (CSV)', type: 'string', required: false },
     ],
     perform: async (z, bundle) => {
       const d = bundle.inputData;
-      const extra = parseJson(d.payload, 'payload') || {};
-      const body = { ...extra, occasion_id: d.occasion_id };
+      const body = {
+        occasion_id: d.occasion_id,
+        memory_ids: parseCsv(d.memory_ids),
+      };
+      if (d.experiment_id) body.experiment_id = d.experiment_id;
       const context = parseCsv(d.context);
       if (context.length) body.context = context;
       return request(z, bundle, { method: 'POST', path: '/v1/learning/delivery', body });
@@ -459,13 +481,37 @@ const learningOutcome = {
   operation: {
     inputFields: [
       { key: 'occasion_id', label: 'Occasion ID', type: 'string', required: true },
-      { key: 'payload', label: 'Outcome Payload (JSON)', type: 'text', required: true, default: '{"succeeded": true}' },
+      {
+        key: 'outcome_type',
+        label: 'Outcome Type',
+        type: 'string',
+        required: true,
+        default: 'succeeded',
+        choices: { succeeded: 'Succeeded', reward: 'Reward', metrics: 'Metrics' },
+      },
+      { key: 'succeeded', label: 'Succeeded', type: 'boolean', required: false, default: 'true' },
+      { key: 'reward', label: 'Reward (0 to 1)', type: 'number', required: false },
+      { key: 'metrics', label: 'Metrics (JSON Object)', type: 'text', required: false },
+      { key: 'experiment_id', label: 'Experiment ID', type: 'string', required: false },
       { key: 'context', label: 'Context Scope Labels (CSV)', type: 'string', required: false },
     ],
     perform: async (z, bundle) => {
       const d = bundle.inputData;
-      const extra = parseJson(d.payload, 'payload') || {};
-      const body = { ...extra, occasion_id: d.occasion_id };
+      const body = { occasion_id: d.occasion_id };
+      if (d.outcome_type === 'reward') {
+        const reward = numberValue(d.reward, 'reward');
+        if (reward === undefined) throw new Error('reward is required when Outcome Type is reward');
+        body.reward = reward;
+      } else if (d.outcome_type === 'metrics') {
+        const metrics = parseJson(d.metrics, 'metrics');
+        if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics) || Object.keys(metrics).length === 0) {
+          throw new Error('metrics must be a non-empty JSON object when Outcome Type is metrics');
+        }
+        body.metrics = metrics;
+      } else {
+        body.succeeded = booleanValue(d.succeeded, 'succeeded');
+      }
+      if (d.experiment_id) body.experiment_id = d.experiment_id;
       const context = parseCsv(d.context);
       if (context.length) body.context = context;
       return request(z, bundle, { method: 'POST', path: '/v1/learning/outcome', body });
@@ -500,11 +546,16 @@ const learningConfigure = {
       const d = bundle.inputData;
       const body = {
         mode: d.mode,
-        holdout_rate: d.holdout_rate !== undefined ? d.holdout_rate : 0.5,
-        min_arm: d.min_arm !== undefined ? d.min_arm : 10,
+        holdout_rate: numberValue(d.holdout_rate, 'holdout_rate', 0.5),
+        min_arm: integerValue(d.min_arm, 'min_arm', 10),
       };
       const utility = parseJson(d.utility, 'utility');
-      if (utility !== undefined) body.utility = utility;
+      if (utility !== undefined) {
+        if (!utility || typeof utility !== 'object' || Array.isArray(utility)) {
+          throw new Error('utility must be a JSON object');
+        }
+        body.utility = utility;
+      }
       const context = parseCsv(d.context);
       if (context.length) body.context = context;
       return request(z, bundle, { method: 'POST', path: '/v1/learning/configure', body });
@@ -553,7 +604,7 @@ const learningRollback = {
       const d = bundle.inputData;
       const body = { experiment_id: d.experiment_id, reason: d.reason };
       if (d.decision_revision !== undefined && d.decision_revision !== '') {
-        body.decision_revision = d.decision_revision;
+        body.decision_revision = integerValue(d.decision_revision, 'decision_revision');
       }
       const context = parseCsv(d.context);
       if (context.length) body.context = context;
@@ -718,6 +769,33 @@ const conversationAdd = {
   },
 };
 
+const conversationDelete = {
+  key: 'conversation_delete',
+  noun: 'Conversation Session',
+  display: {
+    label: 'Delete Conversation Session (Gateway)',
+    description: 'Delete one conversation session and its derived memory state on a Local Gateway.',
+  },
+  operation: {
+    inputFields: [
+      { key: 'session_id', label: 'Session ID', type: 'string', required: true },
+      { key: 'space', label: 'Space', type: 'string', required: false },
+    ],
+    perform: async (z, bundle) => {
+      const d = bundle.inputData;
+      return request(z, bundle, {
+        method: 'POST',
+        path: '/v1/conversation/delete',
+        body: {
+          space: d.space || d.session_id,
+          session: d.session_id,
+        },
+      });
+    },
+    sample: { space: 's1', session: 's1', deleted: 3 },
+  },
+};
+
 const workingMemory = {
   key: 'working_memory',
   noun: 'Working Memory',
@@ -738,7 +816,7 @@ const workingMemory = {
         space: d.space || d.session_id,
         session: d.session_id,
         question: d.query,
-        budget: d.budget || 600,
+        budget: integerValue(d.budget, 'budget', 600),
       };
       return request(z, bundle, { method: 'POST', path: '/v1/working-memory', body });
     },
@@ -792,6 +870,7 @@ const creates = [
   purgeSubjectTraces,
   submitKbEntry,
   conversationAdd,
+  conversationDelete,
   workingMemory,
   freezeIncident,
 ];

@@ -12,7 +12,7 @@ import shlex
 import sys
 import time
 
-from unimem import injection_guard, kg_similarity, memory_guard, paths, telemetry
+from unimem import frontier_protocol, injection_guard, kg_similarity, memory_guard, paths, telemetry
 from unimem._lexical import STOPWORDS as LEXICAL_STOPWORDS
 from unimem.configuration import getenv as _configuration_getenv
 from unimem.context_template import render_context as render_context
@@ -74,6 +74,14 @@ class HookKit:
         self.embedder = embedder
 
     def handle(
+        self, event: str, payload: dict, *, deadline_ms: float = 50, defer_delivery=False, capture_only=False
+    ) -> dict:
+        with frontier_protocol.memoized_paths():
+            return self._handle(
+                event, payload, deadline_ms=deadline_ms, defer_delivery=defer_delivery, capture_only=capture_only
+            )
+
+    def _handle(
         self, event: str, payload: dict, *, deadline_ms: float = 50, defer_delivery=False, capture_only=False
     ) -> dict:
         started = time.monotonic()

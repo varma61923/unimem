@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
@@ -20,6 +21,25 @@ class CLIResult:
     @property
     def output(self) -> str:
         return self.stdout + self.stderr
+
+
+@lru_cache(maxsize=1)
+def _bash_is_linux() -> bool:
+    probe = subprocess.run(["bash", "-lc", "echo $OSTYPE"], capture_output=True, text=True, check=False)
+    return probe.stdout.strip().startswith("linux")
+
+
+def bash_path(path: str | Path) -> str:
+    raw = str(path)
+    if os.name != "nt":
+        return raw
+    drive, tail = os.path.splitdrive(raw)
+    posix_tail = tail.replace("\\", "/")
+    if drive and _bash_is_linux() and len(drive) == 2 and drive[1] == ":":
+        return f"/mnt/{drive[0].lower()}{posix_tail}"
+    if drive:
+        return drive + posix_tail
+    return raw.replace("\\", "/")
 
 
 @pytest.fixture

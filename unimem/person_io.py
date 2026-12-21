@@ -853,9 +853,11 @@ def present(
     import os
     import stat
 
-    from unimem import credentials
+    from unimem import credentials, windows_acl
 
     _store().operator()
+    if os.name == "nt":
+        windows_acl.ensure_private_credential(holder_key_file)
     fd = os.open(holder_key_file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -888,13 +890,14 @@ def holder_key(root: str, output: str) -> dict[str, Any]:
     import os
     import secrets
 
-    from unimem import credentials, paths
+    from unimem import credentials, paths, windows_acl
 
     _store().operator()
     key = secrets.token_bytes(32)
     public = credentials.public_key(key)
     filename = paths.safe_prepare_output_path(output)
     fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    windows_acl.make_owner_only(filename)
     with os.fdopen(fd, "wb") as stream:
         stream.write(key)
         stream.flush()

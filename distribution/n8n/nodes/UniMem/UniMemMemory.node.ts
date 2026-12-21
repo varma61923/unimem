@@ -13,7 +13,7 @@ import type {
 	JsonObject,
 	SupplyData,
 } from 'n8n-workflow';
-import { NodeApiError, NodeConnectionTypes } from 'n8n-workflow';
+import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
 import { parseCsv, uniMemRequest } from './GenericFunctions';
 
@@ -36,6 +36,7 @@ class UniMemChatHistory extends BaseChatHistory {
 		private readonly sessionId: string,
 		private readonly extraContext: string[],
 		private readonly recallBudget: number,
+		private readonly windowSize: number,
 		private readonly includeGovernedMemory: boolean,
 		private readonly captureTurns: boolean,
 		private readonly deploymentMode: 'hub' | 'gateway',
@@ -78,20 +79,21 @@ class UniMemChatHistory extends BaseChatHistory {
 		}
 
 		if (this.deploymentMode === 'gateway') {
-			const recalled = await uniMemRequest(this.context, 'POST', '/v1/conversation/recall', {
+			const stored = await uniMemRequest(this.context, 'POST', '/v1/conversation/messages', {
 				body: {
 					space: this.sessionId,
-					question: this.sessionId,
-					budget: this.recallBudget,
+					session: this.sessionId,
+					limit: Math.max(1, Math.min(500, this.windowSize * 2 - messages.length)),
+					tail: true,
 				},
 			});
-			const turns = Array.isArray(recalled.turns) ? (recalled.turns as IDataObject[]) : [];
-			for (const turn of turns) {
+			const storedMessages = Array.isArray(stored.messages) ? (stored.messages as IDataObject[]) : [];
+			for (const storedMessage of storedMessages) {
 				const role =
-					turn.role === 'assistant' || turn.role === 'system' || turn.role === 'user'
-						? turn.role
+					storedMessage.role === 'assistant' || storedMessage.role === 'system' || storedMessage.role === 'user'
+						? storedMessage.role
 						: 'user';
-				const text = typeof turn.text === 'string' ? turn.text : String(turn.content ?? '');
+				const text = typeof storedMessage.text === 'string' ? storedMessage.text : '';
 				if (text) {
 					messages.push({
 						role,
@@ -105,7 +107,8 @@ class UniMemChatHistory extends BaseChatHistory {
 		const found = await uniMemRequest(this.context, 'POST', '/v1/memory/record-search', {
 			body: {
 				query: '',
-				limit: 100,
+				limit: Math.max(1, Math.min(1000, this.windowSize * 2 - messages.length)),
+				tail: true,
 				context,
 			},
 		});
@@ -193,22 +196,38 @@ class UniMemChatHistory extends BaseChatHistory {
 	}
 
 	async clear(): Promise<void> {
+		if (this.deploymentMode === 'gateway') {
+			await uniMemRequest(this.context, 'POST', '/v1/conversation/delete', {
+				body: {
+					space: this.sessionId,
+					session: this.sessionId,
+				},
+			});
+			return;
+		}
+
 		const context = this.sessionContext();
-		const found = await uniMemRequest(this.context, 'POST', '/v1/memory/record-search', {
-			body: {
-				query: '',
-				limit: 100,
-				context,
-			},
-		});
-		const records = Array.isArray(found.results) ? (found.results as StoredEpisodeRecord[]) : [];
-		for (const rec of records) {
-			if (
-				rec.id &&
-				rec.id.startsWith('msg-') &&
-				rec.kind === 'episode' &&
-				rec.payload?.session_id === this.sessionId
-			) {
+		for (let batch = 0; batch < 100; batch++) {
+			const found = await uniMemRequest(this.context, 'POST', '/v1/memory/record-search', {
+				body: {
+					query: '',
+					limit: 1000,
+					tail: true,
+					context,
+				},
+			});
+			const records = Array.isArray(found.results) ? (found.results as StoredEpisodeRecord[]) : [];
+			const targets = records.filter(
+				(rec) =>
+					rec.id &&
+					rec.id.startsWith('msg-') &&
+					rec.kind === 'episode' &&
+					rec.payload?.session_id === this.sessionId,
+			);
+			if (targets.length === 0) {
+				return;
+			}
+			for (const rec of targets) {
 				await uniMemRequest(this.context, 'POST', '/v1/memory/record-forget', {
 					body: {
 						id: rec.id,
@@ -218,6 +237,10 @@ class UniMemChatHistory extends BaseChatHistory {
 				});
 			}
 		}
+		throw new NodeOperationError(
+			this.context.getNode(),
+			'UniMem memory clear did not converge after 100,000 records',
+		);
 	}
 }
 
@@ -305,7 +328,8 @@ export class UniMemMemory implements INodeType {
 	async supplyData(this: ISupplyDataFunctions, itemIndex: number): Promise<SupplyData> {
 		try {
 			const sessionId = (this.getNodeParameter('sessionId', itemIndex) as string).trim() || 'default';
-			const windowSize = this.getNodeParameter('contextWindowLength', itemIndex, 10) as number;
+			const configuredWindowSize = this.getNodeParameter('contextWindowLength', itemIndex, 10) as number;
+			const windowSize = Math.max(1, Math.min(100, Math.floor(Number(configuredWindowSize) || 10)));
 			const extraContext = parseCsv(this.getNodeParameter('contextLabels', itemIndex, ''));
 			const includeGovernedMemory = this.getNodeParameter(
 				'includeGovernedMemory',
@@ -323,6 +347,7 @@ export class UniMemMemory implements INodeType {
 				sessionId,
 				extraContext,
 				recallBudget,
+				windowSize,
 				includeGovernedMemory,
 				captureTurns,
 				deploymentMode,

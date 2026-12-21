@@ -12,8 +12,9 @@ import secrets
 import time
 import uuid
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-from typing import Any, SupportsIndex, SupportsInt
+from typing import Any, SupportsIndex, SupportsInt, cast
 
 from sqlalchemy import (
     Boolean,
@@ -53,6 +54,7 @@ from hub.models import (
     VALID_VOTE_TYPES,
     Assignment,
     Comment,
+    HoldoutEvidenceRevision,
     HoldoutObservation,
     KnowledgeBaseSubmission,
     Notification,
@@ -98,6 +100,10 @@ def _clamp_int(value: object, lo: int, hi: int, default: int) -> int:
         return max(lo, min(int(value), hi))
     except (TypeError, ValueError, OverflowError):
         return default
+
+
+def _database_int(value: object) -> int:
+    return int(cast(SupportsInt, value))
 
 
 async def _votes_by_trace(session: AsyncSession, trace_ids: list[str]) -> dict[str, list[dict]]:
@@ -727,7 +733,7 @@ async def console_activity(
 
     week = func.date_trunc("week", Trace.created_at)
     trace_counts = {
-        _key(w): int(n)
+        _key(w): _database_int(n)
         for w, n in (
             await session.execute(
                 select(week, func.count(Trace.id))
@@ -766,7 +772,7 @@ async def console_activity(
             ).group_by(occasion_week, per_occasion.c.treated)
         )
     ).all():
-        arms[(_key(w), bool(treated))] = (int(n), int(ok or 0))
+        arms[(_key(w), bool(treated))] = (_database_int(n), _database_int(ok or 0))
 
     keys = [s.date().isoformat() for s in starts]
     return {
@@ -1569,7 +1575,7 @@ async def _concerns_for(session: AsyncSession, trace_ids: list[str]) -> dict[str
     rows = (await session.execute(stmt.group_by(Vote.trace_id, Vote.feedback_tag))).all()
     concerns: dict[str, dict[str, int]] = {}
     for trace_id, tag, count in rows:
-        concerns.setdefault(trace_id, {})[tag] = int(count)
+        concerns.setdefault(cast(str, trace_id), {})[cast(str, tag)] = _database_int(count)
     return concerns
 
 
@@ -1680,7 +1686,9 @@ async def amendment_chain(session: AsyncSession, trace_id: str) -> set[str]:
     descendants = descendants.union(
         select(Trace.id.label("id")).join(descendants, Trace.supersedes_trace_id == descendants.c.id)
     )
-    rows = (await session.execute(union(select(ancestors.c.id), select(descendants.c.id)))).scalars().all()
+    rows: Sequence[str] = (
+        (await session.execute(union(select(ancestors.c.id), select(descendants.c.id)))).scalars().all()
+    )
     return set(rows)
 
 
@@ -2058,7 +2066,7 @@ async def amend_trace(
 
 async def list_tags(session: AsyncSession, org_id: str) -> list[str]:
     stmt = select(func.unnest(Trace.tags)).distinct().where(Trace.org_id == org_id, Trace.quarantined.is_(False))
-    tags = (await session.execute(stmt)).scalars().all()
+    tags: Sequence[str] = (await session.execute(stmt)).scalars().all()
     return sorted(tags)
 
 
@@ -2266,7 +2274,8 @@ async def record_occasion_outcome(
 
     if not isinstance(result, CursorResult):
         raise RuntimeError("outcome update did not return a cursor result")
-    return {"occasion_id": occasion_id, "observations_resolved": result.rowcount or 0}
+    resolved = result.rowcount or 0
+    return {"occasion_id": occasion_id, "observations_resolved": resolved}
 
 
 def _integrity_wire(report: integrity.IntegrityReport) -> dict:
@@ -2308,20 +2317,34 @@ _EVIDENCE_CACHE_MAX_ORGS = 1024
 _evidence_cache: dict[str, tuple[tuple, float, dict]] = {}
 
 
+HOLDOUT_ASSIGNMENT_LIMIT = 10_000
+
+
 async def _evidence_key(session: AsyncSession, org_id: str) -> tuple:
-    org = await session.get(Organization, org_id)
-    salt = org.holdout_salt if org else ""
-    observed, resolved, last_resolved = (
+    row = (
         await session.execute(
             select(
-                func.count(),
-                func.count(HoldoutObservation.succeeded),
-                func.max(HoldoutObservation.resolved_at),
-            ).where(HoldoutObservation.org_id == org_id, HoldoutObservation.salt == salt)
+                Organization.holdout_salt,
+                Organization.holdout_rate,
+                Organization.holdout_prereg,
+                HoldoutEvidenceRevision.revision,
+            )
+            .outerjoin(
+                HoldoutEvidenceRevision,
+                and_(
+                    HoldoutEvidenceRevision.org_id == Organization.id,
+                    HoldoutEvidenceRevision.salt == Organization.holdout_salt,
+                ),
+            )
+            .where(Organization.id == org_id)
         )
-    ).one()
-    prereg = json.dumps(org.holdout_prereg, sort_keys=True, default=str) if org and org.holdout_prereg else ""
-    return (salt, org.holdout_rate if org else 0.0, prereg, observed > 0, resolved, last_resolved)
+    ).one_or_none()
+    if row is None:
+        return ("", 0.0, "", False, 0)
+    salt, rate, registered, revision = row
+    prereg = json.dumps(registered, sort_keys=True, default=str) if registered else ""
+    revision = _database_int(revision or 0)
+    return (salt, rate, prereg, revision > 0, revision)
 
 
 def _round(value: float | None) -> float | None:
@@ -2394,7 +2417,7 @@ async def _attach_evidence(session: AsyncSession, org_id: str, result: dict) -> 
         trace["evidence"] = evidence["by_trace"].get(trace.get("id"), {"verdict": "NOT_MEASURED"})
 
 
-async def holdout_assignments(session: AsyncSession, org_id: str, *, limit: int = 10_000) -> list:
+async def holdout_assignments(session: AsyncSession, org_id: str, *, limit: int = HOLDOUT_ASSIGNMENT_LIMIT) -> list:
     bounded_limit = max(1, min(int(limit), 50_000))
     rows = (
         await session.execute(

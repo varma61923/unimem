@@ -54,9 +54,12 @@ async def _index(root, model, dimension, backend="sqlite"):
         os.close(descriptor)
     except FileExistsError:
         pass
-    index = await SQLiteVectorIndex.open(filename, tenant="local", namespace="facts", model=model, dimension=dimension)
-    os.chmod(filename, 0o600)
-    return index
+    from unimem import windows_acl
+
+    # Restrict the empty SQLite file before private vector data or schema pages
+    # enter it; Windows creation modes do not express DACLs.
+    windows_acl.make_owner_only(filename)
+    return await SQLiteVectorIndex.open(filename, tenant="local", namespace="facts", model=model, dimension=dimension)
 
 
 def drain(root: str, *, model="bge-small", limit=128) -> dict:

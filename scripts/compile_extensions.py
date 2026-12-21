@@ -43,6 +43,9 @@ UNIMEM_RUNNABLE_MODULES = frozenset(
     }
 )
 MAX_TRAMPOLINE_BYTES = 512
+# Package facades may stay interpretable so package initialization remains portable,
+# but they must be small re-export shims rather than implementation modules.
+MAX_SHIM_BYTES = 2048
 
 
 def _trampoline_source(target_dotted: str) -> str:
@@ -307,8 +310,12 @@ def audit_no_source(
                 target = cur_path / filename
                 if target.suffix in FORBIDDEN_SUFFIXES:
                     violations.append(f"forbidden artifact/intermediate: {target}")
-                elif target.suffix == ".py" and filename not in allow_shims and not _is_trampoline_file(target):
-                    violations.append(f"uncompiled Python source: {target}")
+                elif target.suffix == ".py":
+                    if filename in allow_shims:
+                        if target.stat().st_size > MAX_SHIM_BYTES:
+                            violations.append(f"oversized uncompiled Python shim: {target}")
+                    elif not _is_trampoline_file(target):
+                        violations.append(f"uncompiled Python source: {target}")
     return violations
 
 

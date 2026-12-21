@@ -141,9 +141,7 @@ class SubjectVault:
             if not prior:
                 # Commit non-reuse before deleting. A crash cannot recreate the
                 # same reference; retry completes unlink before returning proof.
-                _jsonl.append_row(self.tombstones, tombstone)
-                with open(self.tombstones, "rb") as stream:
-                    os.fsync(stream.fileno())
+                _jsonl.append_row(self.tombstones, tombstone, fsync=True)
             try:
                 os.unlink(path)
             except FileNotFoundError:

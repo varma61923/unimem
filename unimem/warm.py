@@ -75,6 +75,8 @@ def _idle_seconds() -> float:
 
 
 def runtime_dir() -> str | None:
+    if os.name != "posix":
+        return None
     base = os.environ.get("XDG_RUNTIME_DIR") or ""
     if base and os.path.isdir(base):
         path = os.path.join(base, "unimem")
@@ -603,12 +605,15 @@ def serve(script: str, path: str, warm_root: str | None, idle: float) -> int:
         server.bind(path)
     finally:
         os.umask(old_umask)
-    os.chmod(path, 0o600)
+    from unimem import windows_acl
+
+    windows_acl.make_owner_only(path)
     server.listen(16)
     inode = os.lstat(path).st_ino
     try:
         loaded = _Script(script)
     except BaseException:  # noqa: BLE001 - cannot serve; clients fall back to the subprocess
+        server.close()
         with contextlib.suppress(OSError):
             os.unlink(path)
         return 1

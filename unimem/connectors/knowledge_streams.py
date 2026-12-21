@@ -324,7 +324,9 @@ def configure_github_webhook(
             "account": account,
         },
     )
-    os.chmod(path, 0o600)
+    from unimem import windows_acl
+
+    windows_acl.make_owner_only(path)
 
 
 def github_push(root: str, body: bytes, signature: str, delivery: str, event: str, *, fetch=None) -> dict:

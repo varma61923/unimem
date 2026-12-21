@@ -19,6 +19,12 @@ export const gatewayOperations: INodeProperties[] = [
 				action: 'Add conversation messages',
 			},
 			{
+				name: 'Conversation Delete',
+				value: 'conversationDelete',
+				description: 'Delete one conversation session and its derived memory state',
+				action: 'Delete conversation session',
+			},
+			{
 				name: 'Conversation Recall',
 				value: 'conversationRecall',
 				description: 'Recall dated conversation turns relevant to a query on a Local Gateway',
@@ -93,7 +99,7 @@ export const gatewayFields: INodeProperties[] = [
 		displayOptions: {
 			show: {
 				resource: ['gateway'],
-				operation: ['conversationAdd', 'conversationSummarize', 'workingMemory'],
+				operation: ['conversationAdd', 'conversationDelete', 'conversationSummarize', 'workingMemory'],
 			},
 		},
 		description: 'Conversation session identifier',
@@ -151,6 +157,7 @@ export const gatewayFields: INodeProperties[] = [
 				resource: ['gateway'],
 				operation: [
 					'conversationAdd',
+					'conversationDelete',
 					'conversationRecall',
 					'conversationSessions',
 					'workingMemory',
@@ -166,7 +173,7 @@ export const gatewayFields: INodeProperties[] = [
 				type: 'number',
 				typeOptions: { minValue: 50, maxValue: 8000 },
 				default: 600,
-				description: 'Token budget for recalled context',
+				description: 'Token budget for Conversation Recall and Working Memory',
 			},
 			{
 				displayName: 'Days',
@@ -197,6 +204,14 @@ export const gatewayFields: INodeProperties[] = [
 				type: 'string',
 				default: '',
 				description: 'Conversation space namespace',
+			},
+			{
+				displayName: 'Top K',
+				name: 'topK',
+				type: 'number',
+				typeOptions: { minValue: 1, maxValue: 50 },
+				default: 5,
+				description: 'Maximum store memory candidates for measured Recall',
 			},
 		],
 	},

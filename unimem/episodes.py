@@ -18,6 +18,7 @@ import hashlib
 import math
 import os
 import re
+import tempfile
 
 from unimem import paths, trace_io
 
@@ -95,10 +96,19 @@ def _store_media(root: str, item: dict, n: int) -> dict:
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, f"{described['sha256']}.{_EXT[mime]}")
     if not os.path.exists(path):
-        tmp = path + ".tmp"
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, path)
+        fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            paths.replace_file(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     return described
 
 

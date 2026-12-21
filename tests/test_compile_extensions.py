@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 from scripts import compile_extensions as ce
 
@@ -89,6 +90,24 @@ def test_cli_check_no_source_and_nuitka_invocation(tmp_path, monkeypatch):
 
     ce.strip_python_sources(pkg, built)
     assert ce.main(["check-no-source", str(pkg)]) == 0
+
+
+def test_shim_size_limit_rejects_implementation_in_package_facades(tmp_path):
+    pkg = tmp_path / "unimem"
+    pkg.mkdir()
+    oversized = "# facade\n" + ("# implementation detail\n" * 200)
+    (pkg / "__init__.py").write_text(oversized, encoding="utf-8")
+    assert any("oversized uncompiled Python shim" in v for v in ce.audit_no_source([pkg]))
+
+
+def test_shipped_package_facades_stay_below_the_compiled_shim_limit():
+    root = Path(__file__).resolve().parent.parent
+    offenders = []
+    for package in (root / "unimem", root / "hub"):
+        for path in package.rglob("__init__.py"):
+            if "__pycache__" not in path.parts and path.stat().st_size > ce.MAX_SHIM_BYTES:
+                offenders.append(str(path.relative_to(root)))
+    assert not offenders
 
 
 def test_every_engine_module_loaded_by_path_or_run_as_a_script_gets_a_trampoline():

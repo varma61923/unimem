@@ -1,7 +1,8 @@
 import type { IDataObject, IExecuteFunctions } from 'n8n-workflow';
+import { NodeOperationError } from 'n8n-workflow';
 
 import { parseCsv, parseJsonInput, uniMemRequest } from '../GenericFunctions';
-import { buildContextList, setIfTruthy } from './common';
+import { buildContextList, requireJsonObject, setIfTruthy } from './common';
 
 export async function executeLearning(
 	this: IExecuteFunctions,
@@ -27,14 +28,25 @@ export async function executeLearning(
 				min_arm: (opts.minArm as number) ?? 10,
 			};
 			const utility = parseJsonInput(this, opts.utilityJson, 'Utility', i);
-			if (utility !== undefined) body.utility = utility as IDataObject;
+			if (utility !== undefined) {
+				if (!utility || typeof utility !== 'object' || Array.isArray(utility)) {
+					throw new NodeOperationError(this.getNode(), 'Utility must be a JSON object', { itemIndex: i });
+				}
+				body.utility = utility as IDataObject;
+			}
 			if (context) body.context = context;
 			return uniMemRequest(this, 'POST', '/v1/learning/configure', { body, itemIndex: i });
 		}
 		case 'assign': {
+			const memoryIds = parseCsv(this.getNodeParameter('memoryIds', i));
+			if (!memoryIds.length) {
+				throw new NodeOperationError(this.getNode(), 'At least one memory ID is required for assignment', {
+					itemIndex: i,
+				});
+			}
 			const body: IDataObject = {
 				occasion_id: this.getNodeParameter('learningOccasionId', i) as string,
-				memory_ids: parseCsv(this.getNodeParameter('memoryIds', i)),
+				memory_ids: memoryIds,
 			};
 			setIfTruthy(body, opts, [
 				['taskContext', 'task_context'],
@@ -45,20 +57,33 @@ export async function executeLearning(
 		}
 		case 'delivery':
 		case 'learningOutcome': {
-			const rawPayload = parseJsonInput(
-				this,
-				this.getNodeParameter('learningPayloadJson', i),
-				'Payload',
-				i,
-			);
-			const extraObj =
-				rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
-					? (rawPayload as IDataObject)
-					: {};
 			const body: IDataObject = {
-				...extraObj,
 				occasion_id: this.getNodeParameter('learningOccasionId', i) as string,
 			};
+			if (opts.optionalExperimentId) body.experiment_id = opts.optionalExperimentId;
+			if (operation === 'delivery') {
+				body.memory_ids = parseCsv(this.getNodeParameter('deliveredMemoryIds', i));
+			} else {
+				const outcomeType = this.getNodeParameter('learningOutcomeType', i, 'succeeded') as string;
+				if (outcomeType === 'reward') {
+					body.reward = this.getNodeParameter('learningReward', i) as number;
+				} else if (outcomeType === 'metrics') {
+					const metrics = requireJsonObject(
+						this,
+						this.getNodeParameter('learningMetricsJson', i),
+						'Metrics',
+						i,
+					);
+					if (!Object.keys(metrics).length) {
+						throw new NodeOperationError(this.getNode(), 'Metrics must be a non-empty JSON object', {
+							itemIndex: i,
+						});
+					}
+					body.metrics = metrics;
+				} else {
+					body.succeeded = this.getNodeParameter('learningSucceeded', i) as boolean;
+				}
+			}
 			if (context) body.context = context;
 			const path = operation === 'delivery' ? '/v1/learning/delivery' : '/v1/learning/outcome';
 			return uniMemRequest(this, 'POST', path, { body, itemIndex: i });

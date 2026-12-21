@@ -12,10 +12,12 @@ def test_local_image_is_pinned_non_root_and_health_checked():
     dockerfile = (ROOT / "Dockerfile.local").read_text()
     images = re.findall(r"^FROM\s+(\S+)", dockerfile, flags=re.M)
     assert images and all(re.search(r"@sha256:[0-9a-f]{64}$", i) for i in images)
-    assert re.search(r"^USER unimem$", dockerfile, flags=re.M)
+    assert re.search(r"^USER nonroot$", dockerfile, flags=re.M)
     assert "/v1/health/live" in dockerfile and "UNIMEM_ROOT=/data" in dockerfile
     assert "compile_extensions.py compile" in dockerfile and "--strip-sources" in dockerfile
     assert "compile_extensions.py check-no-source" in dockerfile
+    assert "python -m venv --without-pip /venv" in dockerfile
+    assert "cgr.dev/chainguard/python:latest@sha256:" in dockerfile
 
 
 def test_build_context_ships_only_the_package():
@@ -32,7 +34,10 @@ def test_build_context_ships_only_the_package():
         *sources, _destination = [part for part in line.split()[1:] if not part.startswith("--")]
         for source in sources:
             assert any(source.rstrip("/") == a.rstrip("/") for a in allowed), f"{source} is not in the context"
-    assert not {"memory/", "tests/", "hub/", "benchmarks/"} & allowed
+    assert not {"memory/", "tests/", "benchmarks/"} & allowed
+    if "hub/" in allowed:
+        assert ignore.index("hub/*") > ignore.index("!hub/")
+        assert ignore.index("!hub/requirements-lock.txt") > ignore.index("hub/*")
 
 
 def test_compose_local_profile_shares_one_store_and_publishes_on_loopback_only():

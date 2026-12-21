@@ -63,6 +63,48 @@ def test_memory_envelope_has_a_bounded_json_wire_size():
         MemoryRecord("large", "fact", 1, {"text": "x" * MAX_RECORD_BYTES})
 
 
+def test_record_search_tail_returns_newest_writes_first(tmp_path):
+    from unimem.memory_journal import Journal
+
+    journal = Journal(str(tmp_path))
+    for identity in ("rec-a", "rec-b", "rec-c"):
+        journal.put(MemoryRecord(identity, "fact", 1, {"text": "ordered"}))
+    assert [record.id for record in journal.search("", limit=2)] == ["rec-a", "rec-b"]
+    assert [record.id for record in journal.search("", limit=2, tail=True)] == ["rec-c", "rec-b"]
+    assert [record.id for record in journal.search("ordered", limit=2, tail=True)] == ["rec-c", "rec-b"]
+
+    journal.put(MemoryRecord("rec-a", "fact", 2, {"text": "ordered again"}))
+    assert [record.id for record in journal.search("", limit=2, tail=True)] == ["rec-a", "rec-c"]
+    assert [record.id for record in journal.search("ordered", limit=2, tail=True)] == ["rec-a", "rec-c"]
+
+
+def test_scoped_principal_can_erase_a_retracted_record(tmp_path):
+    from unimem.memory_journal import Journal
+    from unimem.record_api import operate
+
+    scope = {"agent": "agent-a"}
+    journal = Journal(str(tmp_path))
+    journal.put(
+        MemoryRecord(
+            "retracted",
+            "fact",
+            1,
+            {"text": "obsolete but still stored"},
+            scope=scope,
+            retracted_at="2020-01-01T00:00:00+00:00",
+        )
+    )
+    result = operate(
+        str(tmp_path),
+        "record-forget",
+        {"id": "retracted", "reason": "erasure"},
+        context=["agent:agent-a"],
+        untrusted=True,
+    )
+    assert result["deleted"] == ["retracted"]
+    assert journal.history("retracted") == []
+
+
 @pytest.mark.parametrize(
     "changes",
     [

@@ -14,6 +14,8 @@ import math
 import os
 import threading
 from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -52,7 +54,7 @@ if hasattr(os, "register_at_fork"):
 def _stamp(path: str) -> Stamp:
     try:
         info = os.stat(path)
-        return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+        return paths.file_cache_identity(path, info)
     except FileNotFoundError:
         return None
 
@@ -244,6 +246,17 @@ def moment(value: str) -> str:
 FILENAME_MEMO: ContextVar[dict[tuple[str, str], str] | None] = ContextVar("unimem_journal_filename_memo", default=None)
 
 
+@contextmanager
+def memoized_paths() -> Iterator[None]:
+    boundary_token = paths.BOUNDARY_MEMO.set({})
+    filename_token = FILENAME_MEMO.set({})
+    try:
+        yield
+    finally:
+        FILENAME_MEMO.reset(filename_token)
+        paths.BOUNDARY_MEMO.reset(boundary_token)
+
+
 def filename(root: str, name: str) -> str:
     memo = FILENAME_MEMO.get()
     if memo is not None and (known := memo.get((root, name))) is not None:
@@ -342,6 +355,38 @@ def append(root: str, name: str, record: dict[str, Any], *, durable: bool = True
         state.weight += frontmatter._retained_size(signed, set()) + 64
         _remember(path, state)
     return copy.deepcopy(signed)
+
+
+def append_many(root: str, name: str, records: list[dict[str, Any]], *, durable: bool = True) -> list[dict[str, Any]]:
+    path = filename(root, name)
+    with _jsonl.locked(path), _GUARD:
+        state = _state(root, name)
+        count(len(records), 0, MAX_ROWS - len(state.signed), "journal append batch")
+        if not records:
+            return []
+        sequence = len(state.signed)
+        previous = state.tip
+        total = state.stamp[-1] if state.stamp else 0
+        signed_rows: list[dict[str, Any]] = []
+        for record in records:
+            body = {**record, "sequence": sequence, "previous": previous, "recorded_at": now()}
+            signed = sign(root, body, durable=durable)
+            wire(signed)
+            encoded = json.dumps(signed, ensure_ascii=False, allow_nan=False).encode()
+            if len(encoded) > MAX_BYTES:
+                raise ValueError("serialized journal record exceeds 1 MiB")
+            total += len(encoded) + 1
+            if total > 64 * MAX_BYTES:
+                raise ValueError("journal exceeds 64 MiB; rotate it")
+            signed_rows.append(signed)
+            sequence += 1
+            previous = digest(signed)
+        _jsonl.append_rows(path, signed_rows, fsync=durable, nofollow=True)
+        state.signed.extend(signed_rows)
+        state.tip, state.stamp, state.pins = previous, _stamp(path), _pins(root)
+        state.weight += sum(frontmatter._retained_size(row, set()) + 64 for row in signed_rows)
+        _remember(path, state)
+        return copy.deepcopy(signed_rows)
 
 
 def rotate(root: str, name: str, carry: list[dict[str, Any]], *, durable: bool = True) -> None:

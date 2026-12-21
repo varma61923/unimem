@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from unimem import frontier_protocol as fp
+from unimem.http_integrity import require_consistent_content_length
 
 CONFIG = "memory-relation-provider.json"
 MAX_IDS = 8192
@@ -161,6 +162,7 @@ def _transport(url: str, body: dict[str, Any], credential_env: str) -> bytes:
     )
     try:
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=2) as response:
+            require_consistent_content_length(response)
             raw = response.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise PermissionError("UniMem relationship response exceeds its bound")

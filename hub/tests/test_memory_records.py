@@ -51,6 +51,36 @@ async def test_hosted_inactive_candidates_cannot_displace_current_memory(session
 
 
 @pytest.mark.asyncio
+async def test_hosted_record_search_tail_returns_newest_writes_first(session_factory):
+    org = str(uuid.uuid4())
+    async with session_scope(session_factory) as session:
+        session.add(Organization(id=org, name=org))
+    store = PostgresJournal(session_factory, org)
+    for identity in ("rec-a", "rec-b", "rec-c"):
+        await store.put(MemoryRecord(identity, "fact", 1, {"text": "ordered"}, scope={"user": "u"}))
+
+    assert [record.id for record in await store.search("", scope={"user": "u"}, limit=2)] == ["rec-a", "rec-b"]
+    assert [record.id for record in await store.search("", scope={"user": "u"}, limit=2, tail=True)] == [
+        "rec-c",
+        "rec-b",
+    ]
+    assert [record.id for record in await store.search("ordered", scope={"user": "u"}, limit=2, tail=True)] == [
+        "rec-c",
+        "rec-b",
+    ]
+
+    await store.put(MemoryRecord("rec-a", "fact", 2, {"text": "ordered again"}, scope={"user": "u"}))
+    assert [record.id for record in await store.search("", scope={"user": "u"}, limit=2, tail=True)] == [
+        "rec-a",
+        "rec-c",
+    ]
+    assert [record.id for record in await store.search("ordered", scope={"user": "u"}, limit=2, tail=True)] == [
+        "rec-a",
+        "rec-c",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_hosted_dense_candidates_respect_kind_scope_and_lifecycle(session_factory):
     from types import SimpleNamespace
 
@@ -79,6 +109,28 @@ async def test_hosted_dense_candidates_respect_kind_scope_and_lifecycle(session_
 
 
 @pytest.mark.asyncio
+async def test_hosted_tail_orders_hybrid_matches_by_write_time_not_dense_rank(session_factory):
+    from types import SimpleNamespace
+
+    org = str(uuid.uuid4())
+    async with session_scope(session_factory) as session:
+        session.add(Organization(id=org, name=org))
+
+    class Vector:
+        tenant = org
+
+        async def search(self, vector, *, top_k):
+            return [SimpleNamespace(key=identity) for identity in ("lexical", "dense")]
+
+    store = PostgresJournal(session_factory, org, vector_index=Vector())
+    await store.put(MemoryRecord("lexical", "fact", 1, {"text": "needle lexical"}, scope={"user": "u"}))
+    await store.put(MemoryRecord("dense", "fact", 1, {"text": "semantic only"}, scope={"user": "u"}))
+
+    results = await store.search("needle", scope={"user": "u"}, limit=2, tail=True, vector=[1.0])
+    assert [record.id for record in results] == ["dense", "lexical"]
+
+
+@pytest.mark.asyncio
 async def test_hosted_dense_candidate_rows_load_in_bounded_queries(monkeypatch):
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
@@ -98,7 +150,7 @@ async def test_hosted_dense_candidate_rows_load_in_bounded_queries(monkeypatch):
         MemoryRecord(f"fact-{index}", "fact", 1, {"text": "semantic result"}, scope={"tenant": org, "user": "u"})
         for index in range(501)
     ]
-    rows = {record.id: SimpleNamespace(id=record.id, record=record.to_dict()) for record in records}
+    rows = {record.id: SimpleNamespace(id=record.id, record=record.to_dict(), change_seq=1) for record in records}
 
     class Result:
         def __init__(self, values):
@@ -377,6 +429,26 @@ async def test_hosted_turn_profiles_buffer_scope_and_source_erasure(session_fact
     await store.forget(source, reason="owner erased source")
     profile = await store.runtime_profile("", scope={"user": "u", "agent": "a"})
     assert not profile["static"] and not profile["dynamic"]
+
+
+@pytest.mark.asyncio
+async def test_hosted_turn_buffer_uses_write_order_when_timestamps_tie(session_factory, monkeypatch):
+    from types import SimpleNamespace
+
+    import hub.memory_records as memory_records
+
+    org = str(uuid.uuid4())
+    async with session_scope(session_factory) as session:
+        session.add(Organization(id=org, name=org))
+    store = PostgresJournal(session_factory, org)
+    ids = [SimpleNamespace(hex="0" * 32), SimpleNamespace(hex="f" * 32)]
+    monkeypatch.setattr(memory_records, "_uuid4", lambda: ids.pop(0))
+    monkeypatch.setattr(memory_records, "now", lambda: "2026-01-01T00:00:00+00:00")
+
+    await store.runtime_turn("s", "first", scope={"user": "u", "agent": "a"})
+    result = await store.runtime_turn("s", "second", scope={"user": "u", "agent": "a"})
+
+    assert [row["payload"]["query"] for row in result["buffer"][:2]] == ["second", "first"]
 
 
 @pytest.mark.asyncio

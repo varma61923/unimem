@@ -9,7 +9,7 @@ import (
 
 const LearningSchema = "unimem.learning.v1"
 
-const defaultCapabilitiesTTL time.Duration = 0
+const defaultCapabilitiesTTL = 60 * time.Second
 
 type LearningClient struct {
 	client          *Client
@@ -63,6 +63,9 @@ func (l *LearningClient) Capabilities(ctx context.Context) (map[string]any, erro
 	caps, err := learningReply(l.client.request(ctx, "learning", "capabilities", nil))
 	if err != nil {
 		return nil, err
+	}
+	if operations, ok := caps["operations"].([]any); !ok || operations == nil {
+		return nil, fmt.Errorf("peer returned malformed learning capabilities")
 	}
 	l.mu.Lock()
 	if l.capabilitiesTTL > 0 {

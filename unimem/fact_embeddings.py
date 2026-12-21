@@ -48,6 +48,8 @@ class _Adapter:
         self.key = ("provider", self.provider.spec.tag)
 
     def encode(self, texts, normalize_embeddings=True, query=False):
+        if not normalize_embeddings:
+            raise ValueError("unimem embedding providers always return unit-normalized vectors")
         return self.provider.embed(list(texts), query=query)
 
 

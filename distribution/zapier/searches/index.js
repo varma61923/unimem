@@ -1,4 +1,4 @@
-const { parseCsv, parseJson, request } = require('../lib/client');
+const { integerValue, numberValue, parseCsv, parseJson, request } = require('../lib/client');
 
 const searchTraces = {
   key: 'search_traces',
@@ -17,7 +17,7 @@ const searchTraces = {
     perform: async (z, bundle) => {
       const body = {
         q: bundle.inputData.q,
-        limit: bundle.inputData.limit || 10,
+        limit: integerValue(bundle.inputData.limit, 'limit', 10),
       };
       if (bundle.inputData.scope) body.scope = bundle.inputData.scope;
       if (bundle.inputData.as_of) body.as_of = bundle.inputData.as_of;
@@ -85,7 +85,7 @@ const searchMemoryRecords = {
     perform: async (z, bundle) => {
       const body = {
         query: bundle.inputData.query || '',
-        limit: bundle.inputData.limit || 20,
+        limit: integerValue(bundle.inputData.limit, 'limit', 20),
       };
       const context = parseCsv(bundle.inputData.context);
       if (context.length) body.context = context;
@@ -154,7 +154,7 @@ const recallMemory = {
     perform: async (z, bundle) => {
       const body = {
         query: bundle.inputData.query,
-        budget: bundle.inputData.budget || 600,
+        budget: integerValue(bundle.inputData.budget, 'budget', 600),
       };
       const context = parseCsv(bundle.inputData.context);
       if (context.length) body.context = context;
@@ -221,7 +221,7 @@ const searchCommons = {
     perform: async (z, bundle) => {
       const body = {
         query_signature: parseJson(bundle.inputData.query_signature, 'query_signature') || [],
-        limit: bundle.inputData.limit || 10,
+        limit: integerValue(bundle.inputData.limit, 'limit', 10),
       };
       if (bundle.inputData.agent_type) body.agent_type = bundle.inputData.agent_type;
       const res = await request(z, bundle, {
@@ -367,7 +367,7 @@ const getValueDelivered = {
     perform: async (z, bundle) => {
       const params = {};
       if (bundle.inputData.value_per_occasion) {
-        params.value_per_occasion = bundle.inputData.value_per_occasion;
+        params.value_per_occasion = numberValue(bundle.inputData.value_per_occasion, 'value_per_occasion');
       }
       const res = await request(z, bundle, {
         method: 'GET',
@@ -424,7 +424,7 @@ const conversationRecall = {
       const body = {
         space: bundle.inputData.space || 'default',
         question: bundle.inputData.query,
-        budget: bundle.inputData.budget || 600,
+        budget: integerValue(bundle.inputData.budget, 'budget', 600),
       };
       const res = await request(z, bundle, {
         method: 'POST',
@@ -481,14 +481,21 @@ const gatewayRecall = {
   operation: {
     inputFields: [
       { key: 'query', label: 'Query', type: 'string', required: true },
-      { key: 'budget', label: 'Token Budget', type: 'integer', required: false, default: '600' },
+      {
+        key: 'top_k',
+        label: 'Top K',
+        type: 'integer',
+        required: false,
+        default: '5',
+        helpText: 'Maximum store memory candidates to rank before causal assignment.',
+      },
       { key: 'occasion_id', label: 'Occasion ID', type: 'string', required: false },
     ],
     perform: async (z, bundle) => {
       const body = {
         occasion_id: bundle.inputData.occasion_id || `zap-${Date.now()}`,
         query: bundle.inputData.query,
-        budget: bundle.inputData.budget || 600,
+        top_k: integerValue(bundle.inputData.top_k, 'top_k', 5),
       };
       const res = await request(z, bundle, {
         method: 'POST',

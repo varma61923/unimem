@@ -283,6 +283,8 @@ def test_live_responses_match_the_declared_schemas(tmp_path):
         {"space": "u1", "session": "s1", "question": "Where did A move?", "budget": 400, "recent_turns": 1},
     )
     call("POST", "/v1/working-memory", {"space": "u1", "session": "s1", "question": "x", "budget": 10}, status=400)
+    call("POST", "/v1/conversation/messages", {"space": "u1", "session": "s1", "limit": 1, "tail": True})
+    call("POST", "/v1/conversation/delete", {"space": "u1", "session": "s1"})
     call("POST", "/v1/lesson/edit", {"slug": "draft", "rule": "Draft rule, edited."})
     call("POST", "/v1/lesson/approve", {"slug": "draft-two", "rationale": "measured"}, status=409)
     call("POST", "/v1/lesson/reject", {"slug": "draft", "reason": "duplicate"})

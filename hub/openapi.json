@@ -8118,6 +8118,127 @@
         "tags": [
           "REST"
         ]
+      },
+      "patch": {
+        "operationId": "updateWebhook",
+        "parameters": [
+          {
+            "description": "Webhook endpoint id (UUID).",
+            "in": "path",
+            "name": "endpoint_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "events": {
+                    "items": {
+                      "enum": [
+                        "trace.created",
+                        "trace.quarantined",
+                        "trace.deleted",
+                        "experiment.started",
+                        "experiment.stopped",
+                        "experiment.verdict",
+                        "retention.purged",
+                        "legal_hold.placed",
+                        "legal_hold.released",
+                        "usage.limit_reached",
+                        "alert.triggered",
+                        "report.generated",
+                        "user.privileged_role_granted"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Webhook endpoint.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Updated endpoint summary; signing secrets are never returned."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed body or invalid field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found."
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Overloaded"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "apiKeyBearer": []
+          },
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Update an outbound webhook endpoint's subscription, destination, or enabled state",
+        "tags": [
+          "REST"
+        ]
       }
     },
     "/api/v1/webhooks/{endpoint_id}/rotate": {

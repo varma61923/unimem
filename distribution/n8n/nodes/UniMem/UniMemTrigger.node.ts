@@ -8,7 +8,7 @@ import type {
 	IWebhookResponseData,
 	JsonObject,
 } from 'n8n-workflow';
-import { NodeApiError, NodeConnectionTypes } from 'n8n-workflow';
+import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
 import { uniMemRequest } from './GenericFunctions';
 
@@ -41,6 +41,22 @@ function verifyUniMemSignature(secret: string, header: string, rawBody: string):
 		return false;
 	}
 	return timingSafeEqual(actualBuf, expectedBuf);
+}
+
+function normalizedEventList(value: unknown): string[] {
+	if (!Array.isArray(value)) {
+		return [];
+	}
+	return [...new Set(value.filter((item): item is string => typeof item === 'string'))].sort();
+}
+
+function sameEventSet(left: unknown, right: string[]): boolean {
+	const normalizedLeft = normalizedEventList(left);
+	const normalizedRight = [...new Set(right)].sort();
+	return (
+		normalizedLeft.length === normalizedRight.length &&
+		normalizedLeft.every((item, index) => item === normalizedRight[index])
+	);
 }
 
 export class UniMemTrigger implements INodeType {
@@ -137,13 +153,51 @@ export class UniMemTrigger implements INodeType {
 				const webhooks = Array.isArray(response.webhooks)
 					? (response.webhooks as IDataObject[])
 					: [];
-				const match = webhooks.find((ep) => ep.enabled === true && ep.matches_url === true);
-				if (match && typeof match.id === 'string') {
-					staticData.webhookId = match.id;
-					return true;
+				const candidates = webhooks.filter((ep) => ep.matches_url === true);
+				const desiredEvents = this.getNodeParameter('events', []) as string[];
+				const exact = candidates.find((ep) => sameEventSet(ep.events, desiredEvents));
+				const match = exact ?? candidates.find((ep) => ep.enabled === true) ?? candidates[0];
+				if (!match || typeof match.id !== 'string') {
+					delete staticData.webhookId;
+					delete staticData.webhookSecret;
+					return false;
 				}
-				delete staticData.webhookId;
-				return false;
+
+				const isSameEndpoint = staticData.webhookId === match.id;
+				staticData.webhookId = match.id;
+				const patch: IDataObject = {};
+				if (!sameEventSet(match.events, desiredEvents)) {
+					patch.events = desiredEvents;
+				}
+				if (match.enabled !== true) {
+					patch.enabled = true;
+				}
+				if (Object.keys(patch).length > 0) {
+					await uniMemRequest(
+						this,
+						'PATCH',
+						`/api/v1/webhooks/${encodeURIComponent(match.id)}`,
+						{ body: patch },
+					);
+				}
+
+				const options = this.getNodeParameter('options', {}) as IDataObject;
+				const verificationEnabled = options.verifySignature !== false;
+				if (verificationEnabled && (!isSameEndpoint || typeof staticData.webhookSecret !== 'string')) {
+					const rotated = await uniMemRequest(
+						this,
+						'POST',
+						`/api/v1/webhooks/${encodeURIComponent(match.id)}/rotate`,
+					);
+					if (typeof rotated.secret !== 'string' || !rotated.secret) {
+						throw new NodeOperationError(
+							this.getNode(),
+							'UniMem Hub did not return a rotated webhook signing secret',
+						);
+					}
+					staticData.webhookSecret = rotated.secret;
+				}
+				return true;
 			},
 
 			async create(this: IHookFunctions): Promise<boolean> {
@@ -197,17 +251,40 @@ export class UniMemTrigger implements INodeType {
 		const staticData = this.getWorkflowStaticData('node');
 		const secret = typeof staticData.webhookSecret === 'string' ? staticData.webhookSecret : '';
 
-		const rawBody =
-			typeof (req as unknown as { rawBody?: Buffer | string }).rawBody === 'string'
-				? (req as unknown as { rawBody: string }).rawBody
-				: Buffer.isBuffer((req as unknown as { rawBody?: Buffer }).rawBody)
-					? (req as unknown as { rawBody: Buffer }).rawBody.toString('utf8')
-					: JSON.stringify(req.body ?? {});
+		if (verify) {
+			if (!secret) {
+				const res = this.getResponseObject();
+				res.status(401).json({ error: 'webhook_secret_missing' });
+				return { noWebhookResponse: true };
+			}
 
-		if (verify && secret) {
-			const sigHeader = String(
-				req.headers['x-unimem-signature'] ?? req.headers['X-UniMem-Signature'] ?? '',
-			);
+			const requestWithRawBody = req as unknown as {
+				rawBody?: Buffer | string;
+				readRawBody?: () => Promise<void>;
+			};
+			if (
+				requestWithRawBody.rawBody === undefined &&
+				typeof requestWithRawBody.readRawBody === 'function'
+			) {
+				try {
+					await requestWithRawBody.readRawBody();
+				} catch {
+					// Verification fails closed below when the exact signed bytes remain unavailable.
+				}
+			}
+			const rawBodyValue = requestWithRawBody.rawBody;
+			const rawBody = Buffer.isBuffer(rawBodyValue)
+				? rawBodyValue.toString('utf8')
+				: typeof rawBodyValue === 'string'
+					? rawBodyValue
+					: undefined;
+			if (rawBody === undefined) {
+				const res = this.getResponseObject();
+				res.status(401).json({ error: 'raw_body_unavailable' });
+				return { noWebhookResponse: true };
+			}
+
+			const sigHeader = String(req.headers['x-unimem-signature'] ?? '');
 			if (!verifyUniMemSignature(secret, sigHeader, rawBody)) {
 				const res = this.getResponseObject();
 				res.status(401).json({ error: 'invalid_signature' });

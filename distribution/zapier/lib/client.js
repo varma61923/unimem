@@ -1,15 +1,116 @@
-const normalizeBaseUrl = (raw) => {
-  const trimmed = String(raw || '').trim();
-  let end = trimmed.length;
-  while (end > 0 && trimmed.charCodeAt(end - 1) === 47) {
-    end -= 1;
+const dnsLookup = require('node:dns').lookup;
+const dns = require('node:dns').promises;
+const http = require('node:http');
+const https = require('node:https');
+const net = require('node:net');
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+
+const isLinkLocalOrMetadata = (hostname) => {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  const mappedDotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host);
+  const v4 = mappedHex
+    ? [
+        parseInt(mappedHex[1], 16) >> 8,
+        parseInt(mappedHex[1], 16) & 255,
+        parseInt(mappedHex[2], 16) >> 8,
+        parseInt(mappedHex[2], 16) & 255,
+      ].join('.')
+    : mappedDotted
+      ? mappedDotted[1]
+      : host;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(v4)) return true;
+  if (/^fe[89ab][0-9a-f]:/.test(host)) return true;
+  return host === 'fd00:ec2::254';
+};
+
+const createValidatingLookup = (lookup = dnsLookup) => (hostname, options, callback) => {
+  if (typeof options === 'function') {
+    callback = options;
+    options = {};
   }
-  const url = trimmed.slice(0, end);
-  if (!url) {
+  lookup(hostname, { ...(options || {}), all: true }, (error, resolved) => {
+    if (error) {
+      callback(error);
+      return;
+    }
+    const addresses = (Array.isArray(resolved) ? resolved : [{ address: resolved, family: net.isIP(resolved) }]).filter(
+      (entry) => entry && entry.address,
+    );
+    const blocked = addresses.find((entry) => isLinkLocalOrMetadata(entry.address));
+    if (blocked) {
+      const refusal = new Error('Refusing to send UniMem credentials to a link-local or cloud-metadata address');
+      refusal.code = 'EDISALLOWEDADDRESS';
+      callback(refusal);
+      return;
+    }
+    if (addresses.length === 0) {
+      const empty = new Error(`UniMem hostname ${hostname} resolved no usable addresses`);
+      empty.code = 'ENOTFOUND';
+      callback(empty);
+      return;
+    }
+    if (options && options.all) {
+      callback(null, addresses);
+      return;
+    }
+    callback(null, addresses[0].address, addresses[0].family);
+  });
+};
+
+const pinnedLookup = createValidatingLookup();
+const pinnedHttpAgent = new http.Agent({ lookup: pinnedLookup, maxSockets: 32 });
+const pinnedHttpsAgent = new https.Agent({ lookup: pinnedLookup, maxSockets: 32 });
+const pinnedAgentForUrl = (parsedURL) => (parsedURL.protocol === 'https:' ? pinnedHttpsAgent : pinnedHttpAgent);
+
+const parseBaseUrl = (raw) => {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
     throw new Error('UniMem Base URL is required');
   }
-  return url;
+  if (/\s/.test(trimmed)) {
+    throw new Error('UniMem Base URL must not contain whitespace');
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch (_err) {
+    throw new Error('UniMem Base URL must be a valid http:// or https:// URL');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !host) {
+    throw new Error('UniMem Base URL must use http:// or https://');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('UniMem Base URL must not contain embedded credentials');
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('UniMem Base URL must not contain a query string or fragment');
+  }
+  if (parsed.protocol === 'http:' && !LOOPBACK_HOSTS.has(host)) {
+    throw new Error('Remote UniMem URLs must use https://; plaintext http:// is restricted to loopback');
+  }
+  if (isLinkLocalOrMetadata(host)) {
+    throw new Error('Refusing to send UniMem credentials to a link-local or cloud-metadata address');
+  }
+  return parsed;
 };
+
+const assertSafeBaseUrlResolution = async (parsed) => {
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const addresses = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true, verbatim: true });
+  if (addresses.some((entry) => isLinkLocalOrMetadata(entry.address))) {
+    throw new Error('Refusing to send UniMem credentials to a link-local or cloud-metadata address');
+  }
+};
+
+const formatBaseUrl = (parsed) => {
+  const path = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${path}`;
+};
+
+const normalizeBaseUrl = (raw) => formatBaseUrl(parseBaseUrl(raw));
 
 const parseCsv = (raw) => {
   if (Array.isArray(raw)) {
@@ -38,9 +139,72 @@ const parseJson = (raw, fieldName) => {
   }
 };
 
+const booleanValue = (raw, fieldName = 'boolean field') => {
+  if (typeof raw === 'boolean') {
+    return raw;
+  }
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase();
+    if (['true', '1', 'yes', 'y', 'on'].includes(normalized)) return true;
+    if (['false', '0', 'no', 'n', 'off'].includes(normalized)) return false;
+  }
+  throw new Error(`${fieldName} must be true or false`);
+};
+
+const numberValue = (raw, fieldName, fallback = undefined) => {
+  if (raw === undefined || raw === null || raw === '') {
+    return fallback;
+  }
+  const value = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(value)) {
+    throw new Error(`${fieldName} must be a finite number`);
+  }
+  return value;
+};
+
+const integerValue = (raw, fieldName, fallback = undefined) => {
+  const value = numberValue(raw, fieldName, fallback);
+  if (value === undefined) {
+    return value;
+  }
+  if (!Number.isInteger(value)) {
+    throw new Error(`${fieldName} must be a whole number`);
+  }
+  return value;
+};
+
+const SHARED_MEMORY_OPERATIONS = new Set([
+  'turn',
+  'profile',
+  'record-put',
+  'record-search',
+  'record-forget',
+  'record-reap-due',
+]);
+
+const HUB_BARE_V1_PREFIXES = ['/v1/attestation', '/v1/evidence', '/v1/incidents', '/v1/log', '/v1/policy', '/v1/traces'];
+
+const assertDeploymentSupportsPath = (path, mode) => {
+  const normalizedMode = mode || 'hub';
+  const sharedMemory =
+    path.startsWith('/v1/memory/') && SHARED_MEMORY_OPERATIONS.has(path.slice('/v1/memory/'.length));
+  const shared = sharedMemory || path.startsWith('/v1/learning/');
+  const hubOnly = path.startsWith('/api/v1/') || HUB_BARE_V1_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+  const gatewayOnly = path.startsWith('/v1/') && !shared && !hubOnly;
+  if (normalizedMode === 'gateway' && hubOnly) {
+    throw new Error(`${path} is available only on UniMem Hub; these credentials are configured for a Local Gateway`);
+  }
+  if (normalizedMode === 'hub' && gatewayOnly) {
+    throw new Error(`${path} is available only on a UniMem Local Gateway; these credentials are configured for Hub`);
+  }
+};
+
 const request = async (z, bundle, { method = 'GET', path, params, body }) => {
-  const url = `${normalizeBaseUrl(bundle.authData.baseUrl)}${path.startsWith('/') ? path : `/${path}`}`;
-  const options = { method, url };
+  assertDeploymentSupportsPath(path, bundle.authData && bundle.authData.deploymentMode);
+  const parsedBase = parseBaseUrl(bundle.authData && bundle.authData.baseUrl);
+  await assertSafeBaseUrlResolution(parsedBase);
+  const url = `${formatBaseUrl(parsedBase)}${path.startsWith('/') ? path : `/${path}`}`;
+  const options = { method, url, redirect: 'manual', agent: pinnedAgentForUrl };
   if (params && Object.keys(params).length > 0) {
     options.params = params;
   }
@@ -93,8 +257,16 @@ const handleApiError = (response, z) => {
 
 module.exports = {
   normalizeBaseUrl,
+  parseBaseUrl,
+  assertSafeBaseUrlResolution,
+  createValidatingLookup,
+  pinnedAgentForUrl,
   parseCsv,
   parseJson,
+  booleanValue,
+  numberValue,
+  integerValue,
+  assertDeploymentSupportsPath,
   request,
   attachAuthHeader,
   handleApiError,

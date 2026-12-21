@@ -45,6 +45,21 @@ def test_a_short_write_is_completed_not_truncated(tmp_path, monkeypatch):
     assert _jsonl.read_rows(path) == [row, {"id": "b"}]
 
 
+def test_appended_rows_use_exact_lf_bytes_on_every_platform(tmp_path):
+    path = str(tmp_path / "rows.jsonl")
+    _jsonl.append_row(path, {"id": "a"})
+    with open(path, "rb") as fh:
+        assert fh.read() == b'{"id": "a"}\n'
+
+
+def test_batch_appends_write_each_row_once_in_order(tmp_path):
+    path = str(tmp_path / "rows.jsonl")
+    _jsonl.append_rows(path, [{"n": 1}, {"n": 2}, {"n": 3}])
+    assert _jsonl.read_rows(path) == [{"n": 1}, {"n": 2}, {"n": 3}]
+    with open(path, "rb") as fh:
+        assert fh.read() == b'{"n": 1}\n{"n": 2}\n{"n": 3}\n'
+
+
 def test_a_write_that_makes_no_progress_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(_jsonl.os, "write", lambda fd, data: 0)
     with pytest.raises(OSError, match="no progress"):

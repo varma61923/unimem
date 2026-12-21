@@ -445,7 +445,7 @@ def configure(
                 fh.write("\n")
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, target)
+            paths.replace_file(tmp, target)
         except BaseException:
             try:
                 os.unlink(tmp)

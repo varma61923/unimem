@@ -847,6 +847,10 @@
           "query": {
             "maxLength": 20000,
             "type": "string"
+          },
+          "tail": {
+            "description": "return the newest matching writes first",
+            "type": "boolean"
           }
         },
         "type": "object"

@@ -1,12 +1,16 @@
+const crypto = require('node:crypto');
 const http = require('node:http');
 const zapier = require('zapier-platform-core');
 const App = require('../index');
+const { createValidatingLookup, normalizeBaseUrl, request } = require('../lib/client');
 
 const appTester = zapier.createAppTester(App);
 
 let server;
 let baseUrl;
 const requests = [];
+let webhookList = [];
+let redirectProfile = false;
 
 beforeAll(async () => {
   server = http.createServer((req, res) => {
@@ -31,6 +35,26 @@ beforeAll(async () => {
       }
       if (req.url.startsWith('/v1/whoami')) {
         res.end(JSON.stringify({ actor: 'gateway-token', mode: 'gateway' }));
+        return;
+      }
+      if (req.url.startsWith('/api/v1/webhooks') && req.method === 'GET' && !req.url.includes('/events')) {
+        res.end(JSON.stringify({ webhooks: webhookList }));
+        return;
+      }
+      if (req.url.startsWith('/api/v1/webhooks/') && req.method === 'PATCH') {
+        const id = decodeURIComponent(req.url.split('/api/v1/webhooks/')[1]);
+        const endpoint = webhookList.find((item) => item.id === id);
+        if (endpoint) {
+          Object.assign(endpoint, body || {});
+          res.end(JSON.stringify({ ...endpoint }));
+        } else {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ error: 'not_found' }));
+        }
+        return;
+      }
+      if (req.url.startsWith('/api/v1/webhooks/') && req.url.endsWith('/rotate') && req.method === 'POST') {
+        res.end(JSON.stringify({ secret: 'rotated-secret' }));
         return;
       }
       if (req.url === '/api/v1/webhooks' && req.method === 'POST') {
@@ -63,7 +87,17 @@ beforeAll(async () => {
         return;
       }
       if (req.url === '/v1/memory/profile') {
-        res.end(JSON.stringify({ static: [], dynamic: [{ id: 'd1', text: 'prefers json' }] }));
+        if (redirectProfile) {
+          res.statusCode = 302;
+          res.setHeader('Location', '/v1/memory/profile-final');
+          res.end('{}');
+        } else {
+          res.end(JSON.stringify({ static: [], dynamic: [{ id: 'd1', text: 'prefers json' }] }));
+        }
+        return;
+      }
+      if (req.url === '/v1/memory/profile-final') {
+        res.end(JSON.stringify({ static: [], dynamic: [{ id: 'd1', text: 'redirected' }] }));
         return;
       }
       if (req.url.startsWith('/api/v1/market/listings')) {
@@ -93,6 +127,8 @@ afterAll(async () => {
 
 beforeEach(() => {
   requests.length = 0;
+  webhookList = [];
+  redirectProfile = false;
 });
 
 const authBundle = (mode = 'hub', inputData = {}) => ({
@@ -120,11 +156,31 @@ describe('zapier-unimem integration', () => {
     });
     expect(sub.id).toBe('wh-1');
 
-    const hookItems = await appTester(App.triggers.new_trace.operation.perform, {
+    const envelope = { event_id: 'ev-1', type: 'trace.created', data: { trace_id: 'tr-1' } };
+    const rawBody = JSON.stringify(envelope);
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = crypto.createHmac('sha256', 'sec-1').update(`${timestamp}.${rawBody}`, 'utf8').digest('hex');
+    const signedHook = {
       ...authBundle('hub', { hydrateTrace: true }),
-      cleanedRequest: { event_id: 'ev-1', type: 'trace.created', data: { trace_id: 'tr-1' } },
-    });
+      subscribeData: sub,
+      cleanedRequest: envelope,
+      rawRequest: {
+        content: rawBody,
+        headers: { 'Http-X-Unimem-Signature': `t=${timestamp},v1=${signature}` },
+      },
+    };
+    const hookItems = await appTester(App.triggers.new_trace.operation.perform, signedHook);
     expect(hookItems[0].trace.title).toBe('Hydrated Trace');
+
+    await expect(
+      appTester(App.triggers.new_trace.operation.perform, {
+        ...signedHook,
+        rawRequest: {
+          content: rawBody,
+          headers: { 'Http-X-Unimem-Signature': `t=${timestamp},v1=deadbeef` },
+        },
+      }),
+    ).rejects.toThrow('Invalid UniMem webhook signature');
 
     const listed = await appTester(App.triggers.new_trace.operation.performList, authBundle());
     expect(listed[0].id).toBe('tr-1');
@@ -136,15 +192,45 @@ describe('zapier-unimem integration', () => {
     expect(unsub.deleted).toBe(true);
   });
 
-  it('executes every search action cleanly', async () => {
+  it('reuses and re-enables an existing webhook for the same Zap hook URL', async () => {
+    webhookList.push({
+      id: 'wh-existing',
+      events: ['trace.created'],
+      enabled: false,
+      matches_url: true,
+      destination: 'https://hooks.zapier.com/[redacted]',
+    });
+
+    const sub = await appTester(App.triggers.new_trace.operation.performSubscribe, {
+      ...authBundle(),
+      targetUrl: 'https://hooks.zapier.com/hooks/catch/1/2',
+    });
+
+    expect(sub.id).toBe('wh-existing');
+    expect(sub.secret).toBe('rotated-secret');
+    expect(webhookList[0].enabled).toBe(true);
+    expect(requests.some((r) => r.method === 'PATCH' && r.url === '/api/v1/webhooks/wh-existing')).toBe(true);
+    expect(requests.some((r) => r.method === 'POST' && r.url === '/api/v1/webhooks')).toBe(false);
+    expect(requests.some((r) => r.method === 'POST' && r.url === '/api/v1/webhooks/wh-existing/rotate')).toBe(true);
+  });
+
+  it('polls memory records newest-first for Zapier deduplication', async () => {
+    const results = await appTester(App.triggers.new_memory_record.operation.perform, {
+      ...authBundle(),
+      inputData: { query: '', limit: 20 },
+    });
+
+    expect(Array.isArray(results)).toBe(true);
+    const search = requests.find((r) => r.url === '/v1/memory/record-search');
+    expect(search.body.tail).toBe(true);
+  });
+
+  it('executes Hub search actions cleanly', async () => {
     const searchCases = [
       ['search_traces', { q: 'retry' }],
       ['get_trace', { trace_id: 'tr-1' }],
       ['search_memory_records', { query: 'hi', context: 'agent:a' }],
       ['get_profile', { context: 'user:alice' }],
-      ['recall_memory', { query: 'retry' }],
-      ['search_facts', { query: 'retry' }],
-      ['gateway_recall', { query: 'retry' }],
       ['search_marketplace', { q: 'retry' }],
       ['search_commons', { query_signature: '[1,2,3]' }],
       ['get_learning_status', {}],
@@ -153,7 +239,6 @@ describe('zapier-unimem integration', () => {
       ['get_working_set', {}],
       ['get_value_delivered', { value_per_occasion: 10 }],
       ['find_subject_traces', { subject_id: 'sub-1' }],
-      ['conversation_recall', { query: 'hello', space: 's1' }],
     ];
 
     for (const [key, inputData] of searchCases) {
@@ -163,7 +248,32 @@ describe('zapier-unimem integration', () => {
     }
   });
 
-  it('executes every create action cleanly', async () => {
+  it('executes Local Gateway search actions cleanly and rejects Hub-only paths', async () => {
+    const searchCases = [
+      ['search_memory_records', { query: 'hi', context: 'agent:a' }],
+      ['get_profile', { context: 'user:alice' }],
+      ['recall_memory', { query: 'retry' }],
+      ['search_facts', { query: 'retry' }],
+      ['gateway_recall', { query: 'retry' }],
+      ['get_learning_status', {}],
+      ['conversation_recall', { query: 'hello', space: 's1' }],
+    ];
+
+    for (const [key, inputData] of searchCases) {
+      const results = await appTester(App.searches[key].operation.perform, authBundle('gateway', inputData));
+      expect(Array.isArray(results)).toBe(true);
+      expect(results.length).toBeGreaterThan(0);
+    }
+
+    await expect(appTester(App.searches.search_traces.operation.perform, authBundle('gateway', { q: 'x' }))).rejects.toThrow(
+      'available only on UniMem Hub',
+    );
+    await expect(appTester(App.searches.recall_memory.operation.perform, authBundle('hub', { query: 'x' }))).rejects.toThrow(
+      'available only on a UniMem Local Gateway',
+    );
+  });
+
+  it('executes Hub create actions cleanly', async () => {
     const createCases = [
       ['contribute_trace', { title: 't', context_text: 'c', solution_text: 's', tags: 'a,b' }],
       ['amend_trace', { trace_id: 'tr-1', title: 't2', outcome: '{"resolved":true}' }],
@@ -172,12 +282,11 @@ describe('zapier-unimem integration', () => {
       ['memory_turn', { session_id: 's1', query: 'q', context: 'user:alice' }],
       ['put_memory_record', { id: 'rec-1', kind: 'fact', text: 'fact text' }],
       ['forget_memory_record', { id: 'rec-1', reason: 'erasure' }],
-      ['add_memory', { text: 'user prefers dark mode', memory_type: 'preference' }],
       ['record_outcome', { occasion_id: 'occ-1', succeeded: true }],
       ['holdout_assign', { occasion_id: 'occ-1', trace_ids: 'tr-1' }],
       ['learning_assign', { occasion_id: 'occ-1', memory_ids: 'tr-1' }],
-      ['learning_delivery', { occasion_id: 'occ-1', payload: '{"delivered":["tr-1"]}' }],
-      ['learning_outcome', { occasion_id: 'occ-1', payload: '{"succeeded":true}' }],
+      ['learning_delivery', { occasion_id: 'occ-1', memory_ids: 'tr-1' }],
+      ['learning_outcome', { occasion_id: 'occ-1', outcome_type: 'succeeded', succeeded: true }],
       ['learning_configure', { mode: 'adaptive' }],
       ['learning_run', { experiment_id: 'exp-1' }],
       ['learning_rollback', { experiment_id: 'exp-1', reason: 'regression' }],
@@ -186,8 +295,6 @@ describe('zapier-unimem integration', () => {
       ['tag_trace_subjects', { trace_id: 'tr-1', subject_ids: 'sub-1' }],
       ['purge_subject_traces', { subject_id: 'sub-1' }],
       ['submit_kb_entry', { title: 't', context_text: 'c', solution_text: 's' }],
-      ['conversation_add', { session_id: 's1', messages: '[{"role":"user","content":"hi"}]' }],
-      ['working_memory', { session_id: 's1', query: 'q' }],
       ['freeze_incident', { id: 'inc-1', valid_time: '2026-12-15T00:00:00Z' }],
     ];
 
@@ -197,5 +304,112 @@ describe('zapier-unimem integration', () => {
       expect(typeof result).toBe('object');
       expect(Array.isArray(result)).toBe(false);
     }
+  });
+
+  it('executes Local Gateway create actions cleanly and targets outcome automatically', async () => {
+    const createCases = [
+      ['memory_turn', { session_id: 's1', query: 'q', context: 'user:alice' }],
+      ['put_memory_record', { id: 'rec-1', kind: 'fact', text: 'fact text' }],
+      ['forget_memory_record', { id: 'rec-1', reason: 'erasure' }],
+      ['add_memory', { text: 'user prefers dark mode', memory_type: 'preference' }],
+      ['record_outcome', { occasion_id: 'occ-1', succeeded: true }],
+      ['learning_assign', { occasion_id: 'occ-1', memory_ids: 'tr-1' }],
+      ['learning_delivery', { occasion_id: 'occ-1', memory_ids: 'tr-1' }],
+      ['learning_outcome', { occasion_id: 'occ-1', outcome_type: 'reward', reward: 0.75 }],
+      ['learning_configure', { mode: 'adaptive' }],
+      ['learning_run', { experiment_id: 'exp-1' }],
+      ['learning_rollback', { experiment_id: 'exp-1', reason: 'regression' }],
+      ['conversation_add', { session_id: 's1', messages: '[{"role":"user","content":"hi"}]' }],
+      ['conversation_delete', { session_id: 's1' }],
+      ['working_memory', { session_id: 's1', query: 'q' }],
+    ];
+
+    for (const [key, inputData] of createCases) {
+      const result = await appTester(App.creates[key].operation.perform, authBundle('gateway', inputData));
+      expect(result).toBeTruthy();
+      expect(typeof result).toBe('object');
+      expect(Array.isArray(result)).toBe(false);
+    }
+
+    const outcomeRequest = requests.find((r) => r.url === '/v1/memory/outcome');
+    expect(outcomeRequest).toBeTruthy();
+    expect(outcomeRequest.body).toMatchObject({ occasion_id: 'occ-1', succeeded: true });
+    const rewardRequest = requests.find((r) => r.url === '/v1/learning/outcome');
+    expect(rewardRequest.body).toMatchObject({ occasion_id: 'occ-1', reward: 0.75 });
+    expect(rewardRequest.body).not.toHaveProperty('succeeded');
+
+    await expect(
+      appTester(App.creates.contribute_trace.operation.perform, authBundle('gateway', { title: 't', context_text: 'c', solution_text: 's' })),
+    ).rejects.toThrow('available only on UniMem Hub');
+    await expect(
+      appTester(App.creates.conversation_add.operation.perform, authBundle('hub', { session_id: 's1', messages: '[]' })),
+    ).rejects.toThrow('available only on a UniMem Local Gateway');
+  });
+
+  it('refuses redirects instead of forwarding bearer credentials across them', async () => {
+    redirectProfile = true;
+    await expect(appTester(App.searches.get_profile.operation.perform, authBundle('gateway', { context: 'user:alice' }))).rejects.toThrow();
+    expect(requests.some((r) => r.url === '/v1/memory/profile-final')).toBe(false);
+  });
+
+  it('validates deployment base URLs before credentials are attached', () => {
+    expect(normalizeBaseUrl('http://127.0.0.1:8787/')).toBe('http://127.0.0.1:8787');
+    expect(normalizeBaseUrl('https://hub.example.com/unimem/')).toBe('https://hub.example.com/unimem');
+    for (const url of [
+      'ftp://127.0.0.1',
+      'http://hub.example.com',
+      'https://user:pass@hub.example.com',
+      'https://hub.example.com/?next=internal',
+      'https://169.254.169.254',
+      'https://0xa9fea9fe',
+      'https://[fd00:ec2::254]',
+    ]) {
+      expect(() => normalizeBaseUrl(url)).toThrow();
+    }
+  });
+
+  it('validates every connect-time DNS answer and wires the validating agents into requests', async () => {
+    const lookupOnce = (lookup, hostname) =>
+      new Promise((resolve, reject) => {
+        lookup(hostname, {}, (error, address, family) => (error ? reject(error) : resolve({ address, family })));
+      });
+    const unsafeSystemLookup = (_hostname, options, callback) => {
+      expect(options.all).toBe(true);
+      callback(null, [
+        { address: '203.0.113.10', family: 4 },
+        { address: '169.254.169.254', family: 4 },
+      ]);
+    };
+    await expect(lookupOnce(createValidatingLookup(unsafeSystemLookup), 'hub.example.com')).rejects.toThrow(
+      'link-local or cloud-metadata',
+    );
+
+    const safeSystemLookup = (_hostname, _options, callback) => {
+      callback(null, [
+        { address: '203.0.113.10', family: 4 },
+        { address: '203.0.113.11', family: 4 },
+      ]);
+    };
+    await expect(lookupOnce(createValidatingLookup(safeSystemLookup), 'hub.example.com')).resolves.toEqual({
+      address: '203.0.113.10',
+      family: 4,
+    });
+
+    let captured;
+    const z = {
+      request: async (options) => {
+        captured = options;
+        return { data: { ok: true } };
+      },
+    };
+    await expect(
+      request(z, authBundle('gateway'), { method: 'GET', path: '/v1/memory/profile' }),
+    ).resolves.toEqual({ ok: true });
+    expect(captured.redirect).toBe('manual');
+    expect(typeof captured.agent).toBe('function');
+  });
+
+  it('preserves empty input values instead of letting the platform silently drop them', () => {
+    expect(App.flags).toMatchObject({ cleanInputData: false });
   });
 });

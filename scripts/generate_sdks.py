@@ -84,7 +84,16 @@ def checked_jar(path: Path) -> Path:
                 time.sleep(min(16, 2**attempt))
             if digest.hexdigest() != SHA256:
                 raise ValueError("OpenAPI Generator checksum mismatch")
-            os.replace(temporary, path)
+            for replace_attempt in range(100):
+                try:
+                    os.replace(temporary, path)
+                    break
+                except (FileExistsError, PermissionError):
+                    if path.is_file():
+                        break
+                    if replace_attempt == 99:
+                        raise
+                    time.sleep(0.01)
     if _jar_digest(path) != SHA256:
         raise ValueError("OpenAPI Generator checksum mismatch")
     return path

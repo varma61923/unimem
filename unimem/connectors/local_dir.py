@@ -17,28 +17,31 @@ from unimem.connectors.base import (
     save_connector_state,
     scoped_key,
 )
-from unimem.ingest import IngestionResult, _read_text, _walk_files
+from unimem.ingest.core import IngestionResult, _read_text, _walk_files
 
 
-def _file_stamp(st: os.stat_result) -> dict[str, int]:
+def _file_stamp(st: os.stat_result, path: str) -> dict[str, int | str]:
+    from unimem import paths
+
+    identity = paths.file_cache_identity(path, st)
     return {
         "mtime_ns": st.st_mtime_ns,
         "size": st.st_size,
-        "ctime_ns": st.st_ctime_ns,
+        "ctime_ns": identity[3],
         "dev": st.st_dev,
         "inode": st.st_ino,
     }
 
 
-def _scan_markdown_files(source_dir: str) -> dict[str, dict[str, int]]:
-    out: dict[str, dict[str, int]] = {}
+def _scan_markdown_files(source_dir: str) -> dict[str, dict[str, int | str]]:
+    out: dict[str, dict[str, int | str]] = {}
     for fpath in _walk_files(source_dir, (".md", ".markdown"), None, strict=True):
         st = os.stat(fpath)
-        out[os.path.relpath(fpath, source_dir)] = _file_stamp(st)
+        out[os.path.relpath(fpath, source_dir)] = _file_stamp(st, fpath)
     return out
 
 
-def _changed_files(previous: dict[str, Any], current: dict[str, dict[str, int]]) -> list[str]:
+def _changed_files(previous: dict[str, Any], current: dict[str, dict[str, int | str]]) -> list[str]:
     return [rel for rel in sorted(current) if previous.get(rel) != current[rel]]
 
 
@@ -113,7 +116,7 @@ class LocalDirConnector(Connector):
             path = os.path.join(src, rel)
             try:
                 file_chunks = chunk_markdown_text(_read_text(path), path)
-                if _file_stamp(os.stat(path)) != current[rel]:
+                if _file_stamp(os.stat(path), path) != current[rel]:
                     raise ValueError("source changed during read; retry required")
             except (OSError, ValueError) as exc:
                 result.errors.append("local_dir: read failed for %r: %s" % (rel, exc))

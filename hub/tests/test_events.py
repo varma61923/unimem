@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import socket
 from datetime import datetime, timedelta, timezone
 
@@ -105,6 +106,15 @@ class TestPayloadWhitelist:
     async def test_a_prose_length_string_is_refused(self):
         with pytest.raises(events.EventError, match="prose"):
             events.check_payload("trace.quarantined", {"reason": "x" * 500})
+
+    @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+    async def test_a_non_finite_number_is_refused(self, value):
+        with pytest.raises(events.EventError, match="finite"):
+            events.check_payload("experiment.verdict", {"effect": value})
+
+    async def test_a_json_unsafe_integer_is_refused(self):
+        with pytest.raises(events.EventError, match="integer range"):
+            events.check_payload("usage.limit_reached", {"used": 2**53})
 
     async def test_an_unknown_event_type_lists_the_real_ones(self):
         with pytest.raises(events.EventError) as exc:
@@ -283,6 +293,34 @@ class TestAtRestEncryption:
         assert result.delivered == 0
         assert result.retrying == 1
         assert transport.calls == []
+
+    async def test_decoupled_delivery_isolates_an_undecryptable_endpoint(self, session_factory, org):
+        cipher = EnvelopeCipher.from_config(generate_key(), "")
+        async with session_scope(session_factory) as session:
+            good, _ = await events.add_endpoint(session, org, URL, signing_key=KEY, cipher=cipher)
+            bad, _ = await events.add_endpoint(session, org, URL + "/bad", signing_key=KEY, cipher=cipher)
+            bad.url = "ctenc:v2:not-valid-base64"
+            await events.emit(session, org, "trace.created", {"trace_id": "t1"}, now=NOW)
+
+        transport = Recorder()
+        result = await events.deliver_pending_decoupled(
+            session_factory,
+            transport,
+            signing_key=KEY,
+            now=NOW,
+            cipher=cipher,
+        )
+        assert result.delivered == 1
+        assert result.retrying == 1
+        assert [call[0] for call in transport.calls] == [URL]
+
+        async with session_scope(session_factory) as session:
+            rows = list((await session.execute(select(WebhookDelivery))).scalars())
+        by_endpoint = {row.endpoint_id: row for row in rows}
+        assert by_endpoint[good.id].status == events.STATUS_DELIVERED
+        assert by_endpoint[bad.id].status == events.STATUS_PENDING
+        assert by_endpoint[bad.id].attempts == 1
+        assert by_endpoint[bad.id].last_error == "EncryptionError"
 
 
 @pytest.mark.asyncio

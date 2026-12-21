@@ -6,7 +6,10 @@ const performList = async (z, bundle) => {
     method: 'GET',
     path: '/api/v1/outcomes/fleet',
   });
-  const verdicts = (fleet.causal && Array.isArray(fleet.causal.verdicts)) ? fleet.causal.verdicts : [];
+  const effects = (fleet.causal && Array.isArray(fleet.causal.effects)) ? fleet.causal.effects : [];
+  const verdicts = effects.filter(
+    (effect) => effect && ['HELPS', 'HURTS', 'NO_MEASURABLE_EFFECT', 'UNDERPOWERED'].includes(effect.verdict),
+  );
   if (verdicts.length === 0) {
     return [
       {
@@ -38,7 +41,7 @@ module.exports = {
   noun: 'Experiment Verdict',
   display: {
     label: 'New Experiment Verdict',
-    description: 'Triggers when a UniMem randomized holdout reaches a statistical verdict (HELPS / HURTS) for a memory.',
+    description: 'Triggers when a UniMem randomized holdout reaches a statistical verdict for a memory.',
   },
   operation: {
     type: 'hook',

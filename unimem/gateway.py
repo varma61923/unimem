@@ -119,7 +119,7 @@ def _cached_body(path: str, *, expected_identity: tuple | None = None) -> str:
 
     try:
         st = os.stat(path)
-        ident = (path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        ident = (path, *paths.file_cache_identity(path, st))
     except OSError:
         if expected_identity is not None:
             raise frontmatter.FrontmatterError("lesson source changed during retrieval") from None
@@ -140,7 +140,7 @@ def _cached_body(path: str, *, expected_identity: tuple | None = None) -> str:
             if expected_identity is not None:
                 raise frontmatter.FrontmatterError("lesson source changed during retrieval") from None
             return body
-        current = (path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        current = (path, *paths.file_cache_identity(path, st))
         if current != ident:
             if expected_identity is not None:
                 raise frontmatter.FrontmatterError("lesson source changed during retrieval")
@@ -798,6 +798,30 @@ class Gateway:
         )
         self._route(
             "POST",
+            "/v1/conversation/messages",
+            self._conversation_messages,
+            request={
+                "space": "string",
+                "session": "string: read this session's ordered source messages",
+                "after_idx": "integer: optional exclusive lower-bound message index checkpoint, default -1",
+                "before_idx": "integer: optional exclusive upper-bound message index checkpoint",
+                "limit": "integer: maximum messages, 1..500, default 100",
+                "tail": "boolean: return the latest matching messages instead of the first page",
+            },
+            summary="Read one conversation session's ordered source messages.",
+        )
+        self._route(
+            "POST",
+            "/v1/conversation/delete",
+            self._conversation_delete,
+            request={
+                "space": "string",
+                "session": "string: delete this session and its derived facts/summaries",
+            },
+            summary="Delete one conversation session and its derived memory state.",
+        )
+        self._route(
+            "POST",
             "/v1/working-memory",
             self._working_memory,
             request={
@@ -926,9 +950,12 @@ class Gateway:
         except ApiError:
             container_tag = ""
         path_label = urlsplit(target).path if (method, urlsplit(target).path) in self.routes else "other"
+        from unimem import frontier_protocol
+
         with (
             telemetry.bind(request_id=request_id, container_tag=container_tag, surface="gateway"),
             telemetry.span(f"gateway {method} {path_label}") as handle,
+            frontier_protocol.memoized_paths(),
         ):
             response = self._handle(method, target, headers, body, trusted=trusted)
             handle.set(status=response.status)
@@ -1750,7 +1777,7 @@ class Gateway:
                 try:
                     with open(self._events_path(), "rb") as fh:
                         st = os.fstat(fh.fileno())
-                        source = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                        source = paths.file_cache_identity(self._events_path(), st)
                         fh.seek(max(0, st.st_size - EVENTS_TAIL_BYTES))
                         chunk = fh.read(EVENTS_TAIL_BYTES)
                 except OSError:
@@ -1782,7 +1809,7 @@ class Gateway:
             st = os.stat(self._events_path())
         except OSError:
             return None
-        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        return paths.file_cache_identity(self._events_path(), st)
 
     def _events_truncated(self) -> bool:
         try:
@@ -2190,11 +2217,12 @@ class Gateway:
                 f"this store measures {self.config.env!r}, not {asked!r}; simulation and reality are never pooled",
             )
 
-    def _protected(self, item: dict) -> bool:
+    def _protected(self, item: dict, protected_registry: dict | None = None) -> bool:
         from unimem import safety
 
+        registry = safety.protected(self.root) if protected_registry is None else protected_registry
         return (
-            item["id"] in safety.protected(self.root)
+            item["id"] in registry
             or bool(item.get("protected"))
             or any(item["id"].startswith(prefix) for prefix in self.config.protected_prefixes)
         )
@@ -2427,6 +2455,71 @@ class Gateway:
         except llm.LLMUnavailable as exc:
             raise ApiError(503, "llm_unavailable", str(exc)) from None
 
+    def _conversation_messages(self, req: dict, _query) -> dict:
+        from unimem.conversation import ConversationError, Store
+
+        space = _ident(req.get("space"), "space")
+        session = _ident(req.get("session"), "session")
+        after_idx = req.get("after_idx", -1)
+        if isinstance(after_idx, bool) or not isinstance(after_idx, int) or not -1 <= after_idx <= 2**63 - 1:
+            raise _bad("after_idx must be an integer message index from -1 upward")
+        before_idx = req.get("before_idx")
+        if before_idx is not None and (
+            isinstance(before_idx, bool) or not isinstance(before_idx, int) or not 0 <= before_idx <= 2**63 - 1
+        ):
+            raise _bad("before_idx must be an integer message index from 0 upward")
+        limit = req.get("limit", 100)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise _bad("limit must be an integer from 1 to 500")
+        tail = req.get("tail", False)
+        if not isinstance(tail, bool):
+            raise _bad("tail must be true or false")
+        try:
+            with Store(self.root, self._scoped_space(space), create=False, read_only=True) as store:
+                rows = store.session_turns(
+                    session,
+                    after_idx=after_idx,
+                    through_idx=before_idx - 1 if before_idx is not None else None,
+                    limit=limit + 1,
+                    tail=tail,
+                )
+        except ConversationError as exc:
+            if "no conversations" not in str(exc):
+                raise self._conversation_error(exc) from None
+            rows = []
+        visible = rows[-limit:] if tail else rows[:limit]
+        return {
+            "space": space,
+            "session": session,
+            "messages": [
+                {
+                    "id": turn.id,
+                    "idx": turn.idx,
+                    "at": turn.at.isoformat() if turn.at else None,
+                    "speaker": turn.speaker,
+                    "role": turn.role,
+                    "text": turn.text,
+                    "ref": turn.ref,
+                }
+                for turn in visible
+            ],
+            "has_more": len(rows) > limit,
+        }
+
+    def _conversation_delete(self, req: dict, _query) -> dict:
+        from unimem.conversation import ConversationError, Store
+
+        space = _ident(req.get("space"), "space")
+        session = _ident(req.get("session"), "session")
+        try:
+            with Store(self.root, self._scoped_space(space), create=False) as store:
+                deleted = store.delete_session(session)
+        except ConversationError as exc:
+            if "no conversations stored" not in str(exc):
+                raise self._conversation_error(exc) from None
+            deleted = 0
+        return {"space": space, "session": session, "deleted": deleted}
+
     def _working_memory(self, req: dict, _query) -> dict:
         from unimem import working_memory
         from unimem.conversation import ConversationError
@@ -2511,7 +2604,10 @@ class Gateway:
             (quarantined if labels else clean).append(
                 {"id": item["id"], "reason": "injection screen: " + ", ".join(labels)} if labels else item
             )
-        protected = {i["id"] for i in clean if self._protected(i)}
+        from unimem import safety
+
+        protected_registry = safety.protected(self.root) if clean else {}
+        protected = {i["id"] for i in clean if self._protected(i, protected_registry)}
         by_id = {i["id"]: i for i in clean}
 
         config = holdout_io.load_config(self.root)
@@ -2538,7 +2634,7 @@ class Gateway:
         for item in delivered:  # the caller has its vectors; echoing them back only costs bandwidth
             item.pop("embedding", None)
             item.pop("embedding_model", None)
-        delivered = [memory_ifc.safe_label(self.root, item) for item in delivered]
+        delivered = memory_ifc.safe_label_many(self.root, delivered)
         withheld = [i["id"] for i in clean if i["id"] not in out_ids and i["id"] not in withdrawn]
         response = {
             "occasion_id": occasion,
@@ -2720,7 +2816,7 @@ class Gateway:
         ):
             try:
                 st = os.stat(path)
-                key.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+                key.append(paths.file_cache_identity(path, st))
             except OSError:
                 key.append(None)
         return tuple(key)

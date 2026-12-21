@@ -142,17 +142,81 @@ export const learningFields: INodeProperties[] = [
 		description: 'Operator reason for policy rollback',
 	},
 	{
-		displayName: 'Payload (JSON)',
-		name: 'learningPayloadJson',
+		displayName: 'Delivered Memory IDs',
+		name: 'deliveredMemoryIds',
+		type: 'string',
+		default: '',
+		displayOptions: {
+			show: {
+				resource: ['learning'],
+				operation: ['delivery'],
+			},
+		},
+		placeholder: 'memory-1,memory-2',
+		description:
+			'Comma-separated memory IDs actually delivered for this assignment. Leave blank to record an empty delivery.',
+	},
+	{
+		displayName: 'Outcome Type',
+		name: 'learningOutcomeType',
+		type: 'options',
+		options: [
+			{ name: 'Succeeded', value: 'succeeded' },
+			{ name: 'Reward', value: 'reward' },
+			{ name: 'Metrics', value: 'metrics' },
+		],
+		default: 'succeeded',
+		required: true,
+		displayOptions: {
+			show: {
+				resource: ['learning'],
+				operation: ['learningOutcome'],
+			},
+		},
+		description: 'The single outcome measurement type accepted by the learning contract',
+	},
+	{
+		displayName: 'Succeeded',
+		name: 'learningSucceeded',
+		type: 'boolean',
+		default: true,
+		displayOptions: {
+			show: {
+				resource: ['learning'],
+				operation: ['learningOutcome'],
+				learningOutcomeType: ['succeeded'],
+			},
+		},
+		description: 'Whether the occasion succeeded',
+	},
+	{
+		displayName: 'Reward',
+		name: 'learningReward',
+		type: 'number',
+		typeOptions: { minValue: 0, maxValue: 1, numberPrecision: 3 },
+		default: 1,
+		displayOptions: {
+			show: {
+				resource: ['learning'],
+				operation: ['learningOutcome'],
+				learningOutcomeType: ['reward'],
+			},
+		},
+		description: 'Continuous reward from 0 to 1',
+	},
+	{
+		displayName: 'Metrics (JSON)',
+		name: 'learningMetricsJson',
 		type: 'json',
 		default: '{}',
 		displayOptions: {
 			show: {
 				resource: ['learning'],
-				operation: ['delivery', 'learningOutcome'],
+				operation: ['learningOutcome'],
+				learningOutcomeType: ['metrics'],
 			},
 		},
-		description: 'Additional JSON payload fields required by the learning contract',
+		description: 'Named numeric metrics scored by the experiment utility',
 	},
 	{
 		displayName: 'Context Scope Labels',
@@ -176,7 +240,7 @@ export const learningFields: INodeProperties[] = [
 		displayOptions: {
 			show: {
 				resource: ['learning'],
-				operation: ['status', 'configure', 'assign', 'rollback'],
+				operation: ['status', 'configure', 'assign', 'delivery', 'learningOutcome', 'rollback'],
 			},
 		},
 		options: [

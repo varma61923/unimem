@@ -31,7 +31,9 @@ Training-Free GRPO and normalized exports remain format unverified. See
 
 ## Finite policy and relationship adapters
 
-Cedar uses the actual pinned `cedarpy==4.12.2` native SDK (Cedar engine 4.12.0), schema validation and exhaustive batch decisions over the explicit bounded domain. This is a finite projection and does not claim formal verification of UniMem.
+Cedar uses the actual bounded compatible `cedarpy>=4.12.2,<5.0` native SDK
+(Cedar engine 4.12.x), schema validation and exhaustive batch decisions over the
+explicit bounded domain. This is a finite projection and does not claim formal verification of UniMem.
 
 OpenFGA ListObjects wire fields are pinned to `openfga/api@c0650ce2169bcb39a72d73841fb531c200e32248` (`openfga/v1/openfga_service.proto`). SpiceDB LookupResources streaming fields are pinned to `authzed/api@3270b08244f3e97e2a57a7ee2d9c649c88b861d3` (`authzed/api/v1/permission_service.proto`). Authored fixtures exercise the wire contracts, full-consistency requests and conditional-grant rejection. No live vendor service interoperability or remote-model proof is claimed.
 
@@ -43,7 +45,7 @@ Credentials follow RFC 9901 (November 2025) object disclosures, mandatory KB-JWT
 
 ## Robot site synchronization
 
-The optional Automerge Python API is pinned to `0.2.0.dev4` on Python 3.12+ and used to merge peer operation-list documents before UniMem's policy reducer. Its development release, document history and cross-language wire compatibility remain unverified. Cryptographic robot signatures and the reference OR-set/value-register semantics are tested locally. Open-RMF remains an injected adapter rather than a pinned protocol. Its normalized adapter contract has fixture coverage, while native RMF message and transport interoperability remain unverified.
+The optional Automerge Python API is pinned to `1.0.0rc1` on Python 3.12 and used to merge peer operation-list documents before UniMem's policy reducer. Its release-candidate status, document history and cross-language wire compatibility remain unverified. Cryptographic robot signatures and the reference OR-set/value-register semantics are tested locally. Open-RMF remains an injected adapter rather than a pinned protocol. Its normalized adapter contract has fixture coverage, while native RMF message and transport interoperability remain unverified.
 
 Purpose and consent use a bounded [DPV 2.1](https://w3id.org/dpv/2.1) vocabulary
 profile and consent-record concepts from ISO/IEC TS 27560:2023. The

@@ -228,7 +228,8 @@ def _post_json(url: str, headers: dict, payload: dict, *, timeout: float | None 
     body = json.dumps(payload).encode("utf-8")
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+        def redirect_request(self, req, fp, code, msg, _hdrs, newurl):
+            # urllib's redirect interface passes response headers here.
             return None
 
     opener = urllib.request.build_opener(NoRedirect)

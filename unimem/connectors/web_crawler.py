@@ -26,7 +26,7 @@ from unimem.connectors.base import (
     save_connector_state,
     scoped_key,
 )
-from unimem.ingest import Chunk, IngestionResult, _fingerprint, _redact_secrets
+from unimem.ingest.core import Chunk, IngestionResult, _fingerprint, _redact_secrets
 from unimem.retry import read_within
 
 STATE_KEY = "web_crawler:default"

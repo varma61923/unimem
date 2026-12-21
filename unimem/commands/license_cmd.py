@@ -76,10 +76,15 @@ def _activate(args: argparse.Namespace) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
+        from unimem import windows_acl
+
+        # Restrict the empty temporary file before license bytes enter it.
+        windows_acl.make_owner_only(tmp_path)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(token + "\n")
-        os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, path)
+        from unimem import paths
+
+        paths.replace_file(tmp_path, path)
     except BaseException:
         try:
             os.unlink(tmp_path)

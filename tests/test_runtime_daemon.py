@@ -118,11 +118,11 @@ def test_watch_detects_changed_file(tmp_path):
     with open(lpath, "a", encoding="utf-8") as fh:
         fh.write("\nMore.\n")
     third = watch_mod.scan(root, state)
-    assert third == [os.path.join("memory", "lessons", "lesson_beta.md")]
+    assert third == ["memory/lessons/lesson_beta.md"]
 
     os.unlink(lpath)
     fourth = watch_mod.scan(root, state)
-    assert os.path.join("memory", "lessons", "lesson_beta.md") in fourth
+    assert "memory/lessons/lesson_beta.md" in fourth
 
 
 def test_reconcile_rebuilds_lesson_cache(tmp_path):
@@ -140,7 +140,7 @@ def test_reconcile_rebuilds_lesson_cache(tmp_path):
     with open(os.path.join(root, "memory", "graph", "edges.jsonl"), "a", encoding="utf-8") as fh:
         fh.write('{"source": "b", "target": "c"}\n')
     again = watch_mod.reconcile(root, state)
-    assert again["changed"] == [os.path.join("memory", "graph", "edges.jsonl")]
+    assert again["changed"] == ["memory/graph/edges.jsonl"]
 
 
 def test_should_run_semantics():

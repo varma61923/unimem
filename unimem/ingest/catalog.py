@@ -44,18 +44,18 @@ _MANIFEST_LOADING: OrderedDict = OrderedDict()
 _MANIFEST_GENERATIONS = itertools.count()
 
 
-def _manifest_signature(info) -> tuple[int, ...]:
-    return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+def _manifest_signature(path: str, info) -> tuple[int, ...]:
+    return paths.file_cache_identity(path, info)
 
 
 def _registered_documents(root: str):
     """Immutable, bounded registry cache validated against a pinned manifest."""
-    from unimem.ingest import _open_regular
+    from unimem.ingest.core import _open_regular
 
     path = os.path.abspath(_docs_file(root))
     for _ in range(2):
         with _open_regular(path, MAX_DOCUMENT_BYTES) as fh:
-            signature = _manifest_signature(os.fstat(fh.fileno()))
+            signature = _manifest_signature(path, os.fstat(fh.fileno()))
             with _MANIFEST_CACHE_LOCK:
                 cached = _MANIFEST_CACHE.get(path)
                 if cached is not None and cached[0] == signature:
@@ -69,7 +69,7 @@ def _registered_documents(root: str):
             payload = fh.read(MAX_DOCUMENT_BYTES + 1)
             if len(payload) > MAX_DOCUMENT_BYTES:
                 raise ValueError("document manifest exceeds byte budget")
-            if _manifest_signature(os.fstat(fh.fileno())) != signature:
+            if _manifest_signature(path, os.fstat(fh.fileno())) != signature:
                 continue
         ids: set[str] = set()
         sources: dict[str, str] = {}
@@ -93,7 +93,7 @@ def _registered_documents(root: str):
         # A raced parse is never published as a newer generation. Every next
         # reader checks full identity, so atomic replacements invalidate it.
         with _open_regular(path, MAX_DOCUMENT_BYTES) as current:
-            if _manifest_signature(os.fstat(current.fileno())) != signature:
+            if _manifest_signature(path, os.fstat(current.fileno())) != signature:
                 continue
             with _MANIFEST_CACHE_LOCK:
                 if _MANIFEST_LOADING.get(path) == generation:
@@ -314,7 +314,7 @@ def record_document(
 
     # Store the payload atomically before publishing its manifest entry. Pin
     # the directory and replace the leaf rather than following an existing link.
-    from unimem.ingest import _open_directory
+    from unimem.ingest.core import _open_directory
 
     d_dir = _docs_dir(root)
     os.makedirs(d_dir, exist_ok=True)
@@ -335,9 +335,15 @@ def record_document(
         raise ValueError(f"document payload exceeds {MAX_DOCUMENT_BYTES} bytes")
     with _open_directory(d_dir) as directory_fd:
         temp_name = f".{doc_id}.{uuid.uuid4().hex}.tmp"
-        fd = os.open(
-            temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=directory_fd
-        )
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        if isinstance(directory_fd, str):
+            temp_path = os.path.join(directory_fd, temp_name)
+            final_path = os.path.join(directory_fd, f"{doc_id}.json")
+            fd = os.open(temp_path, flags, 0o600)
+        else:
+            temp_path = temp_name
+            final_path = f"{doc_id}.json"
+            fd = os.open(temp_path, flags, 0o600, dir_fd=directory_fd)
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(payload)
@@ -345,13 +351,19 @@ def record_document(
                 os.fsync(f.fileno())
             path = _docs_file(root)
             with _jsonl.locked(path):
-                os.replace(temp_name, f"{doc_id}.json", src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+                if isinstance(directory_fd, str):
+                    os.replace(temp_path, final_path)
+                else:
+                    os.replace(temp_path, final_path, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
                 rows = [r for r in _jsonl.read_rows(path) if isinstance(r, dict) and r.get("id") != doc_id]
                 rows.append(doc.to_dict())
                 _jsonl.write_rows(path, rows)
         finally:
             try:
-                os.unlink(temp_name, dir_fd=directory_fd)
+                if isinstance(directory_fd, str):
+                    os.unlink(temp_path)
+                else:
+                    os.unlink(temp_path, dir_fd=directory_fd)
             except FileNotFoundError:
                 pass
 
@@ -409,7 +421,7 @@ def get_document(
     else:
         doc_id = ""
 
-    from unimem.ingest import _read_bytes
+    from unimem.ingest.core import _read_bytes
 
     try:
         ids, sources = _registered_documents(root)

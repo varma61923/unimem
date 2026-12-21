@@ -32,6 +32,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import tempfile
 import threading
 from datetime import datetime, timezone
 from typing import Any, TypedDict
@@ -70,11 +71,22 @@ def _load_state(root: str) -> dict[str, Any]:
 
 def _save_state(root: str, state: dict[str, Any]) -> None:
     path = state_path(root)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(state, fh, sort_keys=True)
-    os.replace(tmp, path)
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(state, fh, sort_keys=True)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        paths.replace_file(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _store_stamp(root: str) -> list[int]:

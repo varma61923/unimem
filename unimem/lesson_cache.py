@@ -279,16 +279,14 @@ def _scan_listing(ldir: str) -> _Listing:
                 continue
             path = prefix + name
             old = previous.get(path)
-            if old is not None and (
-                st.st_dev == old[0]
-                and st.st_ino == old[1]
-                and st.st_mtime_ns == old[2]
-                and st.st_ctime_ns == old[3]
-                and st.st_size == old[4]
-            ):
+            try:
+                current = _identity(st, path)
+            except OSError:
+                continue
+            if old == current:
                 identities[path] = old
             else:
-                identities[path] = _identity(st)
+                identities[path] = current
                 unchanged = False
     if prior is not None and unchanged and len(identities) == len(previous):
         with _LISTINGS_LOCK:
@@ -322,13 +320,13 @@ _CACHE_LOCK = threading.Lock()
 def _file_identity(path: str) -> tuple | None:
     try:
         st = os.stat(path)
+        return _identity(st, path)
     except OSError:
         return None
-    return _identity(st)
 
 
-def _identity(st: os.stat_result) -> tuple:
-    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+def _identity(st: os.stat_result, path: str) -> tuple:
+    return paths.file_cache_identity(path, st)
 
 
 def _read_cache(path: str) -> dict:
@@ -353,7 +351,7 @@ def _write_cache(path: str, entries: dict) -> tuple | None:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump({"format_version": FORMAT_VERSION, "entries": entries}, fh)
                 fh.flush()
-            os.replace(tmp, path)
+            paths.replace_file(tmp, path)
             return _file_identity(path)
         except BaseException:
             try:

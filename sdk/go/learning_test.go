@@ -9,12 +9,30 @@ import (
 	"testing"
 )
 
+func TestMalformedLearningCapabilitiesAreRefused(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"schema": LearningSchema, "operations": "configure"})
+	}))
+	defer server.Close()
+	client, err := New(server.URL, "key", "a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Learning().Configure(context.Background(), "observe", nil); err == nil || !strings.Contains(err.Error(), "malformed learning capabilities") {
+		t.Fatalf("malformed capabilities accepted: %v", err)
+	}
+}
+
 func TestLearningWireAndVersionNegotiation(t *testing.T) {
 	var requests []map[string]any
+	capabilityRequests := 0
 	schema := LearningSchema
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/v1/learning/") {
 			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		if r.URL.Path == "/v1/learning/capabilities" {
+			capabilityRequests++
 		}
 		if r.Header.Get("Authorization") != "Bearer key" {
 			t.Error("missing authorization")
@@ -65,12 +83,22 @@ func TestLearningWireAndVersionNegotiation(t *testing.T) {
 	if requests[3]["reward"] != 0.8 || requests[3]["experiment_id"] != "e" {
 		t.Error(requests[3])
 	}
+	if capabilityRequests != 1 {
+		t.Fatalf("capabilities were not cached across the batch: %d requests", capabilityRequests)
+	}
 	before := len(requests)
 	schema = "unimem.learning.v0"
 	if _, err := learning.Run(ctx, nil); err == nil {
 		t.Fatal("version downgrade accepted")
 	}
-	if len(requests) != before {
-		t.Fatal("mutation before successful negotiation")
+	if len(requests) != before+1 {
+		t.Fatal("schema downgrade did not surface from the mutation response")
+	}
+	schema = LearningSchema
+	if _, err := learning.Run(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if capabilityRequests != 2 {
+		t.Fatal("failed learning call did not invalidate cached capabilities")
 	}
 }

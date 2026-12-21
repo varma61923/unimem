@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import random
-import shlex
 import subprocess
 import sys
 import urllib.error
@@ -16,7 +15,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Callable
 
-from unimem import experiment, frontmatter, learning_contract, paths, raw_export, revision, validate, value
+from unimem import _argv, experiment, frontmatter, learning_contract, paths, raw_export, revision, validate, value
+from unimem.http_integrity import require_consistent_content_length
 
 SUITE_VERSION = "2"
 OPS = ("assign", "ledger", "digest", "revision", "allocate", "learning")
@@ -293,6 +293,10 @@ def load_vectors(path: str | None = None) -> dict:
         return json.load(fh)
 
 
+def _command_argv(command: str) -> list[str]:
+    return _argv.split_command(command)
+
+
 def run_exec(command: str, vectors: dict, timeout: float = 30.0, only: tuple[str, ...] | None = None) -> list[Result]:
     """Run `command` as a stdio program against every vector. One process, one JSON object per line."""
     ops = only or OPS
@@ -330,7 +334,7 @@ def run_exec(command: str, vectors: dict, timeout: float = 30.0, only: tuple[str
     if not requests:
         return missing
     try:
-        argv = shlex.split(command)
+        argv = _command_argv(command)
         if not argv:
             return [Result("exec", False, "no command given")]
         proc = subprocess.run(
@@ -463,6 +467,7 @@ def _call(base: str, method: str, path: str, token: str | None, body: dict | Non
     request = urllib.request.Request(base.rstrip("/") + path, data=data, headers=headers, method=method)
     try:
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=10) as resp:  # nosec B310
+            require_consistent_content_length(resp)
             payload = resp.read(MAX_GATEWAY_RESPONSE_BYTES + 1)
             if len(payload) > MAX_GATEWAY_RESPONSE_BYTES:
                 return 0, {"error": "gateway response exceeds 8 MiB"}
@@ -475,6 +480,7 @@ def _call(base: str, method: str, path: str, token: str | None, body: dict | Non
             return resp.status, result
     except urllib.error.HTTPError as exc:
         with exc:
+            require_consistent_content_length(exc)
             payload = exc.read(MAX_GATEWAY_RESPONSE_BYTES + 1)
             if len(payload) > MAX_GATEWAY_RESPONSE_BYTES:
                 return exc.code, {}

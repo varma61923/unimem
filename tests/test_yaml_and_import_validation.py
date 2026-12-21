@@ -712,10 +712,16 @@ class TestHoldoutLogIntegrity:
                 cwd=REPO_ROOT,
                 capture_output=True,
                 text=True,
-            ).returncode
+            )
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            assert all(rc == 0 for rc in pool.map(one, range(8)))
+            results = list(pool.map(one, range(8)))
+        failures = [
+            f"occ-{n} exited {result.returncode}:\n{result.stderr}"
+            for n, result in enumerate(results)
+            if result.returncode
+        ]
+        assert not failures, "\n".join(failures)
 
         log = tmp_path / "memory" / "holdout_log.jsonl"
         lines = [ln for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]

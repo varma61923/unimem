@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from hub import alerts, events
+from hub import alerts, events, monitors
 from hub.db import operator_session_scope as session_scope
 
 logger = logging.getLogger(__name__)
@@ -55,6 +55,21 @@ async def _deliver_webhooks_once(session_factory, *, signing_key: str, cipher, b
             result.gave_up,
             result.deferred,
         )
+
+
+async def run_event_monitor(session_factory, *, interval_seconds: int, stop_event: asyncio.Event) -> None:
+    """Materialize transition-based events before the delivery loop sends them."""
+    while not stop_event.is_set():
+        try:
+            result = await monitors.scan_due(session_factory)
+            if result["scanned"] or result["failed"]:
+                logger.info("event monitor sweep: %s", result)
+        except Exception:
+            logger.exception("event monitor scheduler sweep failed")
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
+        except asyncio.TimeoutError:
+            pass
 
 
 async def run_webhook_delivery(

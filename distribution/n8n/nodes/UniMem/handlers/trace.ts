@@ -51,10 +51,11 @@ export async function executeTrace(
 			};
 			setIfTruthy(qs, extra, [
 				['listQuery', 'q'],
-				['tags', 'tags'],
 				['scope', 'scope'],
 				['asOf', 'as_of'],
 			]);
+			const tags = parseCsv(extra.tags);
+			if (tags.length) qs.tags = tags;
 			return uniMemRequest(this, 'GET', '/api/v1/traces', { qs, itemIndex: i });
 		}
 		case 'get':

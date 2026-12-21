@@ -45,6 +45,7 @@ from typing import TypeGuard
 
 from unimem.configuration import getenv as _configuration_getenv
 from unimem.exceptions import CapabilityError, ConfigurationError, InfrastructureError
+from unimem.http_integrity import require_consistent_content_length
 
 SCOPE_ADMIN = "unimem:admin"
 SCOPE_MEMORY = "unimem:memory"
@@ -219,6 +220,7 @@ class JWKSCache:
 
         opener = urllib.request.build_opener(NoRedirect)
         with opener.open(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout=10) as response:  # nosec B310 - https (or loopback) checked in OAuthConfig
+            require_consistent_content_length(response)
             raw = response.read(MAX_JWKS_BYTES + 1)
         if len(raw) > MAX_JWKS_BYTES:
             raise InvalidToken("JWKS document is too large")

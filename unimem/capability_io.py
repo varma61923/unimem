@@ -79,7 +79,7 @@ def _private(filename: str) -> bytes:
     with os.fdopen(fd, "rb") as stream:
         stat = os.fstat(stream.fileno())
         key = stream.read(33)
-    if stat.st_mode & 0o077 or len(key) != 32:
+    if (os.name != "nt" and stat.st_mode & 0o077) or len(key) != 32:
         raise PermissionError("UniMem agent key must contain 32 bytes and have private file permissions")
     return key
 
@@ -262,7 +262,9 @@ def consume_nonce(root: str, identity: str, expires_at: str) -> None:
         pass
     db = sqlite3.connect(filename, timeout=2, isolation_level=None)
     try:
-        os.chmod(filename, 0o600)
+        from unimem import windows_acl
+
+        windows_acl.make_owner_only(filename)
         db.execute("CREATE TABLE IF NOT EXISTS nonces(id TEXT PRIMARY KEY,expires REAL NOT NULL)")
         db.execute("BEGIN IMMEDIATE")
         db.execute("DELETE FROM nonces WHERE expires<=?", (now,))

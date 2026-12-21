@@ -99,8 +99,15 @@ async def session_factory(config: HubConfig, _schema):
         yield make_session_factory(engine)
     finally:
         async with engine.begin() as conn:
+            # TRUNCATE needs ACCESS EXCLUSIVE on every table. A service test that
+            # leaves even a short-lived worker/connection transaction open can then
+            # block cleanup until the PostgreSQL statement timeout kills it. Row
+            # deletes use ordinary ROW EXCLUSIVE locks and therefore coexist with
+            # readers while still giving each test an empty database. Delete in
+            # reverse dependency order so foreign keys are satisfied without CASCADE.
+            await conn.execute(text("SELECT set_config('app.operator_scope', 'all_orgs', true)"))
             for table in reversed(Base.metadata.sorted_tables):
-                await conn.execute(text(f'TRUNCATE TABLE "{table.name}" CASCADE'))
+                await conn.execute(table.delete())
         await engine.dispose()
 
 

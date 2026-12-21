@@ -61,7 +61,7 @@ def _save_state(root: str, state: dict) -> None:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(state, fh, indent=2, sort_keys=True)
                 fh.write("\n")
-            os.replace(tmp, target)
+            paths.replace_file(tmp, target)
         except BaseException:
             if os.path.exists(tmp):
                 os.unlink(tmp)

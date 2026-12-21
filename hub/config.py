@@ -213,6 +213,7 @@ class HubConfig:
     webhook_scheduler_enabled: bool = False
     webhook_scheduler_interval_seconds: int = 30
     webhook_scheduler_batch_size: int = 100
+    event_monitor_interval_seconds: int = 300
     webhook_allowlist_hosts: tuple[str, ...] = ()
     webhook_allowlist_cidrs: tuple[str, ...] = ()
     webhook_allow_insecure_http: bool = False
@@ -413,6 +414,7 @@ class HubConfig:
                 "HUB_WEBHOOK_SCHEDULER_INTERVAL_SECONDS", 30, 5, 86_400
             ),
             webhook_scheduler_batch_size=_env_int_in_range("HUB_WEBHOOK_SCHEDULER_BATCH_SIZE", 100, 1, 10_000),
+            event_monitor_interval_seconds=_env_int_in_range("HUB_EVENT_MONITOR_INTERVAL_SECONDS", 300, 30, 86_400),
             webhook_allowlist_hosts=tuple(
                 item.strip().lower()
                 for item in _configuration_getenv("HUB_WEBHOOK_ALLOWLIST_HOSTS", "").split(",")

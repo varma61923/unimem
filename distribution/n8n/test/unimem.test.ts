@@ -14,13 +14,18 @@ import { UniMemApi } from '../credentials/UniMemApi.credentials';
 import { UniMem } from '../nodes/UniMem/UniMem.node';
 import { UniMemMemory } from '../nodes/UniMem/UniMemMemory.node';
 import { UniMemTrigger } from '../nodes/UniMem/UniMemTrigger.node';
+import { normalizeBaseUrl } from '../nodes/UniMem/GenericFunctions';
 
 interface RecordedCall {
 	credentialType: string;
 	options: IHttpRequestOptions;
 }
 
-function makeFakeContext(params: Record<string, unknown>, handler: (call: RecordedCall) => unknown) {
+function makeFakeContext(
+	params: Record<string, unknown>,
+	handler: (call: RecordedCall) => unknown,
+	credentialMode: 'hub' | 'gateway' = 'hub',
+) {
 	const calls: RecordedCall[] = [];
 	const staticData: Record<string, unknown> = {};
 	const node = {
@@ -36,7 +41,7 @@ function makeFakeContext(params: Record<string, unknown>, handler: (call: Record
 		getNode: () => node,
 		getInputData: () => [{ json: { ok: true } }],
 		getCredentials: async () => ({
-			deploymentMode: 'hub',
+			deploymentMode: credentialMode,
 			baseUrl: 'https://hub.example.test/',
 			apiKey: 'unimem_test_key',
 		}),
@@ -57,6 +62,9 @@ function makeFakeContext(params: Record<string, unknown>, handler: (call: Record
 			error: () => undefined,
 		},
 		helpers: {
+			getSecureEgressFilter: () => ({
+				validateUrl: async () => ({ ok: true, result: undefined }),
+			}),
 			httpRequestWithAuthentication: async function (
 				credentialType: string,
 				options: IHttpRequestOptions,
@@ -114,7 +122,50 @@ describe('n8n-nodes-unimem package & verification compliance', () => {
 				},
 			},
 		});
-		expect(cred.test.request.method).toBe('GET');
+		expect(typeof cred.test).toBe('function');
+	});
+
+	it('validates deployment base URLs before credentials are attached', () => {
+		expect(normalizeBaseUrl('http://127.0.0.1:8787/')).toBe('http://127.0.0.1:8787');
+		expect(normalizeBaseUrl('https://hub.example.com/unimem/')).toBe('https://hub.example.com/unimem');
+		for (const url of [
+			'ftp://127.0.0.1',
+			'http://hub.example.com',
+			'https://user:pass@hub.example.com',
+			'https://hub.example.com/?next=internal',
+			'https://169.254.169.254',
+			'https://0xa9fea9fe',
+			'https://[fd00:ec2::254]',
+		]) {
+			expect(() => normalizeBaseUrl(url)).toThrow();
+		}
+	});
+
+	it('credential test validates before probing and disables redirects', async () => {
+		const cred = new UniMemApi();
+		if (typeof cred.test !== 'function') throw new Error('credential test must be custom');
+		const requests: object[] = [];
+		const helpers = {
+			getSecureEgressFilter: () => ({ validateUrl: async () => ({ ok: true, result: undefined }) }),
+			request: async (options: object) => {
+				requests.push(options);
+				return { ok: true };
+			},
+		};
+		const invoke = (baseUrl: string) =>
+			cred.test!.call({ helpers } as never, {
+				data: { deploymentMode: 'hub', baseUrl, apiKey: 'secret' },
+			} as never);
+
+		expect((await invoke('http://hub.example.com')).status).toBe('Error');
+		expect(requests).toHaveLength(0);
+		expect((await invoke('https://hub.example.com')).status).toBe('OK');
+		expect(requests[0]).toMatchObject({
+			method: 'GET',
+			uri: 'https://hub.example.com/api/v1/whoami',
+			followRedirect: false,
+			timeout: 30_000,
+		});
 	});
 });
 
@@ -197,16 +248,6 @@ describe('UniMem action & AI tool node', () => {
 			},
 			{
 				params: {
-					resource: 'gateway',
-					operation: 'workingMemory',
-					gwSessionId: 's-1',
-					gwQuery: 'deploy checklist',
-				},
-				method: 'POST',
-				path: '/v1/working-memory',
-			},
-			{
-				params: {
 					resource: 'webhook',
 					operation: 'createWebhook',
 					webhookUrl: 'https://hooks.example.test/unimem',
@@ -226,7 +267,84 @@ describe('UniMem action & AI tool node', () => {
 			expect(calls[0].credentialType).toBe('uniMemApi');
 			expect(calls[0].options.method).toBe(testCase.method);
 			expect(calls[0].options.url).toBe(`https://hub.example.test${testCase.path}`);
+			expect(calls[0].options.disableFollowRedirect).toBe(true);
+			expect(calls[0].options.timeout).toBe(30_000);
+			expect(calls[0].options.maxResponseBodyBytes).toBe(8 * 1024 * 1024);
 		}
+	});
+
+	it('executes gateway operations with gateway credentials and applies deployment guardrails', async () => {
+		const node = new UniMem();
+		const cases: Array<{ params: Record<string, unknown>; path: string; method?: string }> = [
+			{
+				params: {
+					resource: 'gateway',
+					operation: 'workingMemory',
+					gwSessionId: 's-1',
+					gwQuery: 'deploy checklist',
+					gatewayOptions: { budget: 500 },
+				},
+				path: '/v1/working-memory',
+			},
+			{
+				params: {
+					resource: 'gateway',
+					operation: 'recall',
+					gwQuery: 'retry policy',
+					gatewayOptions: { topK: 3, occasionId: 'occ-gw' },
+				},
+				path: '/v1/recall',
+			},
+			{
+				params: {
+					resource: 'gateway',
+					operation: 'conversationAdd',
+					gwSessionId: 's-1',
+					messagesJson: '[{"role":"user","content":"hello"}]',
+				},
+				path: '/v1/conversation/add',
+			},
+			{
+				params: {
+					resource: 'gateway',
+					operation: 'conversationDelete',
+					gwSessionId: 's-1',
+				},
+				path: '/v1/conversation/delete',
+			},
+			{
+				params: {
+					resource: 'learning',
+					operation: 'configure',
+					learningMode: 'adaptive',
+					learningOptions: { holdoutRate: 0.5, minArm: 10 },
+				},
+				path: '/v1/learning/configure',
+			},
+		];
+
+		for (const testCase of cases) {
+			const { ctx, calls } = makeFakeContext(testCase.params, () => ({ ok: true }), 'gateway');
+			const output = await node.execute.call(ctx as unknown as IExecuteFunctions);
+			expect(output[0][0].json).toEqual({ ok: true });
+			expect(calls).toHaveLength(1);
+			expect(calls[0].options.method).toBe(testCase.method || 'POST');
+			expect(calls[0].options.url).toBe(`https://hub.example.test${testCase.path}`);
+		}
+
+		const { ctx } = makeFakeContext(
+			{
+				resource: 'gateway',
+				operation: 'workingMemory',
+				gwSessionId: 's-1',
+				gwQuery: 'deploy checklist',
+			},
+			() => ({ ok: true }),
+			'hub',
+		);
+		await expect(node.execute.call(ctx as unknown as IExecuteFunctions)).rejects.toThrow(
+			'available only on a UniMem Local Gateway',
+		);
 	});
 
 	it('respects continueOnFail on errors', async () => {
@@ -323,6 +441,41 @@ describe('UniMemTrigger node', () => {
 		expect(await trigger.webhookMethods.default.delete.call(ctx as unknown as IHookFunctions)).toBe(true);
 		expect(calls.some((c) => c.options.method === 'DELETE' && c.options.url?.endsWith('/wh-1'))).toBe(true);
 	});
+
+	it('adopts, re-enables, updates, and rotates a matching webhook endpoint', async () => {
+		const trigger = new UniMemTrigger();
+		const { ctx, calls, staticData } = makeFakeContext(
+			{ events: ['trace.created'], options: {} },
+			(call) => {
+				if (call.options.method === 'GET' && call.options.url?.endsWith('/api/v1/webhooks')) {
+					return {
+						webhooks: [
+							{
+								id: 'wh-disabled',
+								enabled: false,
+								events: ['experiment.verdict'],
+								matches_url: true,
+							},
+						],
+					};
+				}
+				if (call.options.method === 'PATCH' && call.options.url?.endsWith('/wh-disabled')) {
+					return { id: 'wh-disabled', enabled: true, events: ['trace.created'], matches_url: true };
+				}
+				if (call.options.method === 'POST' && call.options.url?.endsWith('/wh-disabled/rotate')) {
+					return { secret: 'rotated-secret' };
+				}
+				throw new Error(`unexpected call ${call.options.method} ${call.options.url}`);
+			},
+		);
+
+		expect(await trigger.webhookMethods.default.checkExists.call(ctx as unknown as IHookFunctions)).toBe(true);
+		expect(staticData.webhookId).toBe('wh-disabled');
+		expect(staticData.webhookSecret).toBe('rotated-secret');
+		const patch = calls.find((c) => c.options.method === 'PATCH');
+		expect(patch?.options.body).toEqual({ enabled: true, events: ['trace.created'] });
+		expect(calls.some((c) => c.options.method === 'POST' && c.options.url?.endsWith('/api/v1/webhooks'))).toBe(false);
+	});
 });
 
 describe('UniMemMemory AI node (@n8n/ai-node-sdk)', () => {
@@ -384,5 +537,88 @@ describe('UniMemMemory AI node (@n8n/ai-node-sdk)', () => {
 
 		await adapter.clear();
 		expect(storedRecords).toHaveLength(0);
+		const searchBodies = calls
+			.filter((c) => c.options.url?.endsWith('/v1/memory/record-search'))
+			.map((c) => c.options.body as Record<string, unknown>);
+		expect(searchBodies.length).toBeGreaterThan(0);
+		expect(searchBodies.every((body) => body.tail === true)).toBe(true);
+	});
+
+	it('supplies windowed memory through the local gateway conversation API', async () => {
+		const memNode = new UniMemMemory();
+		const storedMessages: Array<{ role: string; text: string }> = [];
+		const { ctx, calls } = makeFakeContext(
+			{
+				sessionId: 'chat-gateway',
+				contextWindowLength: 1,
+				contextLabels: '',
+				includeGovernedMemory: true,
+				captureTurns: true,
+				recallBudget: 500,
+				backendMode: 'gateway',
+			},
+			(call) => {
+				const body = (call.options.body || {}) as Record<string, unknown>;
+				if (call.options.url?.endsWith('/v1/conversation/add')) {
+					for (const message of (body.messages as Array<{ role: string; content: string }>) || []) {
+						storedMessages.push({ role: message.role, text: message.content });
+					}
+					return { added: storedMessages.length };
+				}
+				if (call.options.url?.endsWith('/v1/conversation/messages')) {
+					const limit = typeof body.limit === 'number' ? body.limit : 500;
+					return {
+						space: body.space,
+						session: body.session,
+						messages: storedMessages.slice(-limit).map((message, index) => ({
+							id: `m-${index}`,
+							idx: index,
+							at: '2026-01-01T00:00:00Z',
+							role: message.role,
+							text: message.text,
+						})),
+						has_more: storedMessages.length > limit,
+					};
+				}
+				if (call.options.url?.endsWith('/v1/memory/profile')) {
+					return { static: [], dynamic: [{ text: 'Use the gateway profile.' }] };
+				}
+				if (call.options.url?.endsWith('/v1/memory/turn')) {
+					return { context: '' };
+				}
+				if (call.options.url?.endsWith('/v1/conversation/delete')) {
+					storedMessages.length = 0;
+					return { deleted_turns: 2 };
+				}
+				return {};
+			},
+			'gateway',
+		);
+
+		const supplied = await memNode.supplyData.call(ctx as unknown as ISupplyDataFunctions, 0);
+		const adapter = supplied.response as {
+			saveContext: (i: Record<string, unknown>, o: Record<string, unknown>) => Promise<void>;
+			loadMemoryVariables: (v: Record<string, unknown>) => Promise<{ chat_history: Array<{ content: unknown }> }>;
+			clear: () => Promise<void>;
+		};
+
+		await adapter.saveContext({ input: 'hello gateway' }, { output: 'gateway reply' });
+		expect(storedMessages).toEqual([
+			{ role: 'user', text: 'hello gateway' },
+			{ role: 'assistant', text: 'gateway reply' },
+		]);
+
+		const loaded = await adapter.loadMemoryVariables({});
+		const messagesCall = calls.find((c) => c.options.url?.endsWith('/v1/conversation/messages'));
+		expect((messagesCall?.options.body as Record<string, unknown>).tail).toBe(true);
+		expect((messagesCall?.options.body as Record<string, unknown>).limit).toBe(1);
+		expect(loaded.chat_history).toHaveLength(2);
+		expect(JSON.stringify(loaded.chat_history[0].content)).toContain('Use the gateway profile.');
+		expect(JSON.stringify(loaded.chat_history[1].content)).toContain('gateway reply');
+
+		await adapter.clear();
+		expect(storedMessages).toHaveLength(0);
+		const deleteCall = calls.find((c) => c.options.url?.endsWith('/v1/conversation/delete'));
+		expect((deleteCall?.options.body as Record<string, unknown>).session).toBe('chat-gateway');
 	});
 });

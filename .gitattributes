@@ -1,1 +1,4 @@
-*.sh text eol=lf
+# Keep every text file LF-terminated on every platform. Dockerfiles, shell
+# scripts, Python, YAML and generated lockfiles are parser-sensitive, and the
+# repository's CI/release images are built on Linux even when developed on Windows.
+* text=auto eol=lf

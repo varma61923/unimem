@@ -29,7 +29,14 @@ FIELDS: dict[str, tuple[dict[str, dict], list[str]]] = {
         ["identities"],
     ),
     "record-put": ({"record": {"type": "object"}}, ["record"]),
-    "record-search": ({"query": TEXT, "limit": {"type": "integer", "minimum": 0, "maximum": 1000}}, []),
+    "record-search": (
+        {
+            "query": TEXT,
+            "limit": {"type": "integer", "minimum": 0, "maximum": 1000},
+            "tail": {"type": "boolean", "description": "return the newest matching writes first"},
+        },
+        [],
+    ),
     "record-forget": (
         {"id": {**TEXT, "minLength": 1, "maxLength": 256}, "reason": {**TEXT, "minLength": 1}},
         ["id", "reason"],

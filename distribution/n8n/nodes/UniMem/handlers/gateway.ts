@@ -27,6 +27,16 @@ export async function executeGateway(
 				itemIndex: i,
 			});
 		}
+		case 'conversationDelete': {
+			const sessionId = this.getNodeParameter('gwSessionId', i) as string;
+			return uniMemRequest(this, 'POST', '/v1/conversation/delete', {
+				body: {
+					space: (opts.space as string) || sessionId,
+					session: sessionId,
+				},
+				itemIndex: i,
+			});
+		}
 		case 'conversationRecall':
 			return uniMemRequest(this, 'POST', '/v1/conversation/recall', {
 				body: {
@@ -72,7 +82,7 @@ export async function executeGateway(
 				body: {
 					occasion_id: occasionId,
 					query: this.getNodeParameter('gwQuery', i) as string,
-					budget: (opts.budget as number) ?? 600,
+					top_k: (opts.topK as number) ?? 5,
 				},
 				itemIndex: i,
 			});

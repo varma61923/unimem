@@ -214,8 +214,9 @@ class TestManifestAccounting:
 
     def test_large_files_are_counted_not_silent(self, store, tmp_path, monkeypatch):
         import unimem.ingest as ingest
+        from unimem.ingest import core
 
-        monkeypatch.setattr(ingest, "MAX_TEXT_FILE_BYTES", 10)
+        monkeypatch.setattr(core, "MAX_TEXT_FILE_BYTES", 10)
         src = tmp_path / "src"
         src.mkdir()
         (src / "big.py").write_text("x = '" + "y" * 100 + "'\n", encoding="utf-8")
@@ -236,9 +237,9 @@ class TestManifestAccounting:
         assert manifest[os.path.abspath(str(blob / "data.parquet"))]["status"] == "skipped_unsupported"
 
     def test_document_pipeline_counts_gaps(self, store, tmp_path, monkeypatch):
-        import unimem.ingest as ingest
+        from unimem.ingest import core
 
-        monkeypatch.setattr(ingest, "MAX_TEXT_FILE_BYTES", 10)
+        monkeypatch.setattr(core, "MAX_TEXT_FILE_BYTES", 10)
         docs = tmp_path / "docs"
         docs.mkdir()
         (docs / "a.md").write_text("# A\n\n" + ("word " * 50), encoding="utf-8")

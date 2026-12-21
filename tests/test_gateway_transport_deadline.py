@@ -41,7 +41,7 @@ def test_trickling_input_expires_and_releases_the_connection_slot(tmp_path, stag
     try:
         try:
             assert client.recv(1) == b""
-        except ConnectionResetError:
+        except (ConnectionAbortedError, ConnectionResetError):
             pass
         # Wait for worker completion through the server's actual admission gate.
         assert server.connection_slots.acquire(timeout=3)

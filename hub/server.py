@@ -1975,6 +1975,15 @@ def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlet
             if config.webhook_scheduler_enabled:
                 tasks.append(
                     asyncio.create_task(
+                        scheduler.run_event_monitor(
+                            session_factory,
+                            interval_seconds=config.event_monitor_interval_seconds,
+                            stop_event=stop_event,
+                        )
+                    )
+                )
+                tasks.append(
+                    asyncio.create_task(
                         scheduler.run_webhook_delivery(
                             session_factory,
                             interval_seconds=config.webhook_scheduler_interval_seconds,

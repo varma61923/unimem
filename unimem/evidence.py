@@ -81,7 +81,7 @@ def _stat(path: str) -> tuple:
         st = os.stat(path)
     except OSError:
         return (None, None, None, None, None)
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    return paths.file_cache_identity(path, st)
 
 
 def _key(root: str) -> tuple:

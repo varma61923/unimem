@@ -5,11 +5,19 @@
 **/*.py[cod]
 *.egg-info
 .pytest_cache
+.ruff_cache
+.mypy_cache
+.codegraph
 .venv
+.hub-lock-venv
 venv
 env
+**/node_modules
+**/dist
+**/target
 
 tests/
+hub/tests/
 
 unimem/**
 !unimem/configuration.schema.json
@@ -123,9 +131,11 @@ hub/.env
 !unimem/heterogeneity.py
 !unimem/hierarchical.py
 !unimem/holdout_io.py
+!unimem/http_integrity.py
 !unimem/incident.py
 !unimem/ingest/__init__.py
 !unimem/ingest/catalog.py
+!unimem/ingest/core.py
 !unimem/ingest/embedding.py
 !unimem/ingest/multimodal.py
 !unimem/ingest/office.py
@@ -171,6 +181,7 @@ hub/.env
 !unimem/parallel.py
 !unimem/paths.py
 !unimem/policy.py
+!unimem/processes.py
 !unimem/postgres_vector_snapshots.py
 !unimem/prereg.py
 !unimem/privacy_erasure.py
@@ -230,6 +241,7 @@ hub/.env
 !unimem/vision.py
 !unimem/warm.py
 !unimem/wiki.py
+!unimem/windows_acl.py
 !unimem/writer_holdout.py
 !unimem/otel_memory.py
 

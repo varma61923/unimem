@@ -948,6 +948,67 @@ OPERATIONS: dict[tuple[str, str], Operation] = {
         ),
         errors=(400, 404),
     ),
+    ("POST", "/v1/conversation/messages"): Operation(
+        "conversation_messages",
+        "Conversations",
+        obj(
+            {
+                "space": IDENT,
+                "session": IDENT,
+                "after_idx": integer(
+                    "exclusive lower-bound message index checkpoint; useful for incremental consumers",
+                    minimum=-1,
+                    default=-1,
+                ),
+                "before_idx": integer(
+                    "exclusive upper-bound message index checkpoint; use the first returned idx to page backwards",
+                    minimum=0,
+                ),
+                "limit": integer("maximum messages", minimum=1, maximum=500, default=100),
+                "tail": boolean("return the latest matching messages instead of the first page"),
+            },
+            ("space", "session"),
+        ),
+        obj(
+            {
+                "space": string(),
+                "session": string(),
+                "messages": array(
+                    obj(
+                        {
+                            "id": integer(),
+                            "idx": integer(),
+                            "at": nullable(string("ISO timestamp")),
+                            "speaker": string(),
+                            "role": string(),
+                            "text": string(),
+                            "ref": nullable(string()),
+                        },
+                        ("id", "idx", "speaker", "role", "text"),
+                    )
+                ),
+                "has_more": boolean("another page exists adjacent to the returned messages"),
+            },
+            ("space", "session", "messages", "has_more"),
+        ),
+        errors=(400,),
+        description="Reads ordered source messages for one session. tail=true pages backwards from the end "
+        "while preserving ascending order in the response. A missing space or session is an empty page.",
+    ),
+    ("POST", "/v1/conversation/delete"): Operation(
+        "conversation_delete",
+        "Conversations",
+        obj({"space": IDENT, "session": IDENT}, ("space", "session")),
+        obj(
+            {
+                "space": string(),
+                "session": string(),
+                "deleted": integer("source turns deleted; zero when the session or space does not exist"),
+            },
+            ("space", "session", "deleted"),
+        ),
+        errors=(400,),
+    ),
     ("GET", "/v1/conversation/sessions"): Operation(
         "conversation_sessions",
         "Conversations",

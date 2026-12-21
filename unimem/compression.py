@@ -7,14 +7,26 @@ Protocol 13.1 holdout or makes its experimental outputs billable.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
+import threading
 import uuid
+from collections import OrderedDict
+from contextlib import contextmanager
 from typing import Any, Protocol, Sequence
 
 from unimem import _jsonl, approval, memory_authority, memory_control, paths, policy
 
 LEVELS = ("trace", "episode", "observation", "lesson", "skill", "directive")
+
+
+@contextmanager
+def _memoized_io():
+    from unimem import frontier_protocol
+
+    with frontier_protocol.memoized_paths():
+        yield
 
 
 class KVReuse(Protocol):
@@ -119,16 +131,165 @@ def _file(root):
     return os.path.join(paths.memory_dir(root), "compression-trials.jsonl")
 
 
+class _CompressionEventLog:
+    __slots__ = ("device", "inode", "offset", "guard", "rows", "mtime_ns", "ctime_ns", "signing_stamp")
+
+    def __init__(self) -> None:
+        self.device = self.inode = self.offset = 0
+        self.mtime_ns = self.ctime_ns = 0
+        self.guard = b""
+        self.rows: list[dict] = []
+        self.signing_stamp: tuple[tuple[int, int, int, int, int, int] | None, ...] | None = None
+
+
+_EVENT_LOGS: OrderedDict[str, _CompressionEventLog] = OrderedDict()
+_EVENT_LOGS_LOCK = threading.Lock()
+_EVENT_LOGS_MAX = 16
+_EVENT_LOG_GUARD_BYTES = 64
+
+
+def _parse_event_line(line: bytes) -> dict | None:
+    text = line.decode("utf-8").strip()
+    if not text:
+        return None
+    try:
+        row = json.loads(text)
+    except ValueError:
+        return None
+    return row if isinstance(row, dict) else None
+
+
+def _signing_stamp(root: str) -> tuple[tuple[int, int, int, int, int, int] | None, ...]:
+    memory = paths.memory_dir(root)
+    stamps: list[tuple[int, int, int, int, int, int] | None] = []
+    for name in ("origin-signing.json", ".origin-key", ".origin-ed25519-key"):
+        try:
+            info = os.lstat(os.path.join(memory, name))
+        except FileNotFoundError:
+            stamps.append(None)
+        else:
+            stamps.append((*paths.file_cache_identity(os.path.join(memory, name), info), info.st_mode))
+    return tuple(stamps)
+
+
+def _event_rows(root: str, path: str) -> list[dict]:
+    key = os.path.abspath(path)
+    signing_stamp = _signing_stamp(root)
+    try:
+        stat_info = os.stat(path)
+        identity = paths.file_cache_identity(path, stat_info)
+    except FileNotFoundError:
+        with _EVENT_LOGS_LOCK:
+            _EVENT_LOGS.pop(key, None)
+        return []
+    with _EVENT_LOGS_LOCK:
+        index = _EVENT_LOGS.get(key)
+        if (
+            index is not None
+            and (index.device, index.inode) == (stat_info.st_dev, stat_info.st_ino)
+            and index.offset == stat_info.st_size
+            and index.mtime_ns == identity[2]
+            and index.ctime_ns == identity[3]
+            and index.signing_stamp == signing_stamp
+        ):
+            _EVENT_LOGS.move_to_end(key)
+            return list(index.rows)
+    try:
+        handle = open(path, "rb")
+    except FileNotFoundError:
+        with _EVENT_LOGS_LOCK:
+            _EVENT_LOGS.pop(key, None)
+        return []
+    with handle, _EVENT_LOGS_LOCK:
+        info = os.fstat(handle.fileno())
+        index = _EVENT_LOGS.get(key)
+        if index is not None:
+            intact = (
+                (index.device, index.inode) == (info.st_dev, info.st_ino)
+                and info.st_size >= index.offset
+                and index.signing_stamp == signing_stamp
+            )
+            if intact and index.offset:
+                handle.seek(max(0, index.offset - len(index.guard)))
+                intact = handle.read(len(index.guard)) == index.guard
+            if not intact:
+                index = None
+        if index is None:
+            index = _CompressionEventLog()
+            index.device, index.inode = info.st_dev, info.st_ino
+        handle.seek(index.offset)
+        fresh = handle.read()
+        committed = fresh[: fresh.rfind(b"\n") + 1]
+        trailing = fresh[len(committed) :]
+        added: list[dict] = []
+        trailing_row: dict | None = None
+        boundary_token = None if paths.BOUNDARY_MEMO.get() is not None else paths.BOUNDARY_MEMO.set({})
+        try:
+            for line in committed.splitlines(keepends=True):
+                row = _parse_event_line(line)
+                if row is None:
+                    continue
+                if not memory_authority.verify(
+                    root, row.get("origin", {}), {k: v for k, v in row.items() if k != "origin"}
+                ):
+                    raise PermissionError("compression trial receipt invalid")
+                added.append(row)
+            trailing_row = _parse_event_line(trailing)
+            if trailing_row is not None and not memory_authority.verify(
+                root,
+                trailing_row.get("origin", {}),
+                {k: v for k, v in trailing_row.items() if k != "origin"},
+            ):
+                raise PermissionError("compression trial receipt invalid")
+        finally:
+            if boundary_token is not None:
+                paths.BOUNDARY_MEMO.reset(boundary_token)
+        index.rows.extend(added)
+        index.offset += len(committed)
+        if committed:
+            index.guard = committed[-_EVENT_LOG_GUARD_BYTES:]
+        current_identity = paths.file_cache_identity(path, info)
+        index.mtime_ns, index.ctime_ns = current_identity[2], current_identity[3]
+        index.signing_stamp = signing_stamp
+        _EVENT_LOGS[key] = index
+        _EVENT_LOGS.move_to_end(key)
+        while len(_EVENT_LOGS) > _EVENT_LOGS_MAX:
+            _EVENT_LOGS.popitem(last=False)
+        rows = list(index.rows)
+        if trailing_row is not None:
+            rows.append(trailing_row)
+        return rows
+
+
 def _events(root):
-    events = _jsonl.read_rows(_file(root))
-    for row in events:
-        if not memory_authority.verify(root, row.get("origin", {}), {k: v for k, v in row.items() if k != "origin"}):
-            raise PermissionError("compression trial receipt invalid")
-    return [row for row in events if row["origin"]["authority"] == "operator"]
+    rows = _event_rows(root, _file(root))
+    return [row for row in rows if row["origin"]["authority"] == "operator"]
 
 
 def _append(root, record):
-    _jsonl.append_row(_file(root), {**record, "origin": memory_authority.bind(root, record)})
+    from unimem import frontier_protocol
+
+    path = _file(root)
+    signed = {**record, "origin": frontier_protocol.sign(root, record)}
+    data = (json.dumps(signed, ensure_ascii=False) + "\n").encode("utf-8")
+    with _jsonl.locked(path):
+        _jsonl.append_row(path, signed)
+        info = os.stat(path)
+        key = os.path.abspath(path)
+        signing_stamp = _signing_stamp(root)
+        with _EVENT_LOGS_LOCK:
+            index = _EVENT_LOGS.get(key)
+            if index is None:
+                return
+            intact = (index.device, index.inode) == (info.st_dev, info.st_ino) and index.signing_stamp == signing_stamp
+            if intact and index.offset == info.st_size - len(data):
+                index.rows.append(signed)
+                index.offset = info.st_size
+                index.guard = (index.guard + data)[-_EVENT_LOG_GUARD_BYTES:]
+                current_identity = paths.file_cache_identity(path, info)
+                index.mtime_ns, index.ctime_ns = current_identity[2], current_identity[3]
+            else:
+                _EVENT_LOGS.pop(key, None)
 
 
 def _source(root, source_id):
@@ -279,7 +440,7 @@ def register(root: str, proposal_id: str, *, trials: int = 300, seed: str | None
 def next_trial(root: str, experiment_id: str) -> dict:
     if not memory_authority.is_operator():
         raise PermissionError("compression trial assignment requires an operator")
-    with _jsonl.locked(_file(root)):
+    with _memoized_io(), _jsonl.locked(_file(root)):
         events = _events(root)
         experiment = next((r for r in events if r["id"] == experiment_id and r["event"] == "register"), None)
         if experiment is None:
@@ -315,7 +476,7 @@ def outcome(root: str, trial_id: str, value: float):
         raise ValueError("trial outcome must be finite in [0,1]")
     if not memory_authority.is_operator():
         raise PermissionError("compression trial outcomes require an operator")
-    with _jsonl.locked(_file(root)):
+    with _memoized_io(), _jsonl.locked(_file(root)):
         events = _events(root)
         if not any(r["id"] == trial_id and r["event"] == "assign" for r in events):
             raise ValueError("unknown trial")

@@ -13,9 +13,13 @@
   "dependencies": {
     "zapier-platform-core": "19.4.0"
   },
+  "overrides": {
+    "semver": "^7.8.6",
+    "tmp": "^0.2.7"
+  },
   "devDependencies": {
-    "jest": "^29.7.0",
-    "zapier-platform-cli": "19.4.0"
+    "jest": "^30.5.2",
+    "zapier-platform-cli": "^19.4.0"
   },
   "license": "Apache-2.0"
 }

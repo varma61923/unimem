@@ -89,6 +89,20 @@ def visible(record: MemoryRecord, scope: dict, *, statuses=("active",), at=None)
     return _visible(record, scope, statuses=statuses, at=at)
 
 
+_RECORD_RECENCY_ORDERS = {
+    "records": "(SELECT MAX(revision.rowid) FROM record_events revision WHERE revision.id=records.id) DESC, records.id",
+    "r": "(SELECT MAX(revision.rowid) FROM record_events revision WHERE revision.id=r.id) DESC, r.id",
+}
+
+
+def _record_recency_order(alias: str) -> str:
+    """Latest journal write first; record-event rowids are the local write clock."""
+    try:
+        return _RECORD_RECENCY_ORDERS[alias]
+    except KeyError:
+        raise ValueError(f"unknown record recency alias: {alias!r}") from None
+
+
 class Journal:
     def __init__(self, root: str):
         self.root = root
@@ -272,7 +286,7 @@ class Journal:
                 "memory_class": "capture",
             }
 
-    def _delegated_search(self, query, *, scope, kinds, statuses, limit, at, always):
+    def _delegated_search(self, query, *, scope, kinds, statuses, limit, at, always, tail=False):
         from unimem import capability_io
         from unimem import frontier_protocol as fp
         from unimem.search_recipes import _bm25, terms
@@ -326,7 +340,8 @@ class Journal:
             rows = db.execute(
                 "SELECT body FROM records WHERE "
                 + " AND ".join(clauses)  # nosec B608
-                + " ORDER BY id LIMIT 2001",
+                + (" ORDER BY " + _record_recency_order("records") if tail else " ORDER BY id")
+                + " LIMIT 2001",
                 parameters,
             ).fetchall()
             fp.count(len(rows), 0, 2000, "UniMem scoped runtime search namespace")
@@ -343,6 +358,8 @@ class Journal:
             return admitted[:limit]
         # Hidden documents never contribute to term frequencies or ranking.
         scores = _bm25(tokens, [terms(json.dumps(record.payload, sort_keys=True)) for record in admitted])
+        if tail:
+            return [record for score, record in zip(scores, admitted) if score > 0][:limit]
         ranked = sorted(zip(scores, admitted), key=lambda pair: (-pair[0], pair[1].id))
         return [record for score, record in ranked if score > 0][:limit]
 
@@ -591,7 +608,16 @@ class Journal:
         return True
 
     def search(
-        self, query: str, *, scope: dict | None = None, kinds=(), statuses=("active",), limit=20, at=None, always=False
+        self,
+        query: str,
+        *,
+        scope: dict | None = None,
+        kinds=(),
+        statuses=("active",),
+        limit=20,
+        at=None,
+        always=False,
+        tail: bool = False,
     ) -> list[MemoryRecord]:
         self._drain_authority()
         at = at or now()
@@ -610,7 +636,14 @@ class Journal:
         ):
             with policy_relations.admission(self.root, "records"):
                 return self._delegated_search(
-                    query, scope=scope or {}, kinds=kinds, statuses=statuses, limit=limit, at=at, always=always
+                    query,
+                    scope=scope or {},
+                    kinds=kinds,
+                    statuses=statuses,
+                    limit=limit,
+                    at=at,
+                    always=always,
+                    tail=tail,
                 )
         tokens = list(dict.fromkeys(terms(query)))[:32]
         with self.connect() as db:
@@ -635,13 +668,13 @@ class Journal:
                     "OR (r.kind='lesson' AND json_extract(r.body,'$.payload.lesson_kind')='directive'))"
                 )
             source = "records r"
-            order = "r.id"
+            order = _record_recency_order("r") if tail else "r.id"
             if tokens:
                 expression = " OR ".join('"' + t.replace('"', '""') + '"' for t in tokens)
                 source = "record_fts f JOIN records r ON r.id=f.id"
                 clauses.append("record_fts MATCH ?")
                 parameters.append(expression)
-                order = "bm25(record_fts)"
+                order = _record_recency_order("r") if tail else "bm25(record_fts)"
             # Identifiers and predicates above are fixed internal literals; every caller value is bound.
             rows = db.execute(
                 "SELECT r.body FROM "  # nosec B608

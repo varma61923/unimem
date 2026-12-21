@@ -11,7 +11,7 @@ import zipfile
 import zlib
 from html.parser import HTMLParser
 
-from unimem.ingest import Chunk, IngestionResult, _fingerprint, _open_regular, _read_bytes, _redact_secrets
+from unimem.ingest.core import Chunk, IngestionResult, _fingerprint, _open_regular, _read_bytes, _redact_secrets
 from unimem.ingest.office import _directory_guard
 
 _MAX_MM_CHUNK = 2000

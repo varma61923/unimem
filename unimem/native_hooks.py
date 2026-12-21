@@ -141,7 +141,7 @@ def install_special(root: str, agent: str, target: str, manifest: dict, *, allow
             if original and not original.endswith("\n\n"):
                 separator = "\n" if original.endswith("\n") else "\n\n"
             paths.safe_prepare_output_path(target, allow_unlink_leaf=False)
-            with open(target, "w", encoding="utf-8") as stream:
+            with open(target, "w", encoding="utf-8", newline="") as stream:
                 stream.write(original + separator + "\n\n".join(blocks) + "\n")
         return {
             "native_hooks_installed": True,

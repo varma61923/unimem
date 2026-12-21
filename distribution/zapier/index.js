@@ -13,6 +13,10 @@ module.exports = {
 
   authentication,
 
+  flags: {
+    cleanInputData: false,
+  },
+
   beforeRequest: [attachAuthHeader],
   afterResponse: [handleApiError],
 

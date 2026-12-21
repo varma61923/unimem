@@ -1,10 +1,16 @@
 import type {
 	IAuthenticateGeneric,
 	Icon,
-	ICredentialTestRequest,
+	ICredentialTestFunction,
 	ICredentialType,
 	INodeProperties,
 } from 'n8n-workflow';
+
+import {
+	formatBaseUrl,
+	parseBaseUrl,
+	type UniMemCredentials,
+} from '../nodes/UniMem/GenericFunctions';
 
 export class UniMemApi implements ICredentialType {
 	name = 'uniMemApi';
@@ -65,11 +71,35 @@ export class UniMemApi implements ICredentialType {
 		},
 	};
 
-	test: ICredentialTestRequest = {
-		request: {
-			baseURL: '={{$credentials.baseUrl.replace(/\\/+$/, "")}}',
-			url: '={{$credentials.deploymentMode === "gateway" ? "/v1/whoami" : "/api/v1/whoami"}}',
-			method: 'GET',
-		},
+	test: ICredentialTestFunction = async function (credential) {
+		try {
+			const data = credential.data as unknown as UniMemCredentials;
+			const parsed = parseBaseUrl(String(data.baseUrl || ''));
+			const path = data.deploymentMode === 'gateway' ? '/v1/whoami' : '/api/v1/whoami';
+			const url = `${formatBaseUrl(parsed)}${path}`;
+			if (typeof this.helpers.getSecureEgressFilter === 'function') {
+				const egressValidation = await this.helpers.getSecureEgressFilter('enforced').validateUrl(url);
+				if (!egressValidation.ok) {
+					throw egressValidation.error;
+				}
+			}
+			// eslint-disable-next-line @n8n/community-nodes/no-deprecated-workflow-functions
+			await this.helpers.request({
+				method: 'GET',
+				uri: url,
+				json: true,
+				followRedirect: false,
+				timeout: 30_000,
+				headers: {
+					Authorization: `Bearer ${data.apiKey}`,
+				},
+			});
+			return { status: 'OK', message: 'Connection successful' };
+		} catch (error) {
+			return {
+				status: 'Error',
+				message: error instanceof Error ? error.message : String(error),
+			};
+		}
 	};
 }

@@ -77,6 +77,18 @@ def serve(root: str, *, profile: str | None = None):
             HarmWatch(root).current()
             provider = kg_similarity.embedder(config["options"].get("embedding"))
             ready = threading.Event()
+            initially_bridged = None
+            try:
+                # Publish the socket only after lessons already approved are in
+                # the journal; a new SessionStart must not depend on winning a
+                # race with the background supervisor's first one-second pass.
+                from unimem import bootstrap_runtime
+
+                initial_signature = bootstrap_runtime.lessons_signature(root)
+                bootstrap_runtime.bridge_all(root)
+                initially_bridged = initial_signature
+            except Exception:  # noqa: BLE001 - the supervised loop below retries
+                pass
 
             def prepare():
                 try:
@@ -85,7 +97,7 @@ def serve(root: str, *, profile: str | None = None):
                     ready.set()
                 except (ImportError, ValueError, RuntimeError, OSError):
                     ready.clear()
-                bridged = None
+                bridged = initially_bridged
                 while True:
                     try:
                         # Lessons approved after onboarding must reach the injector without a re-run of `up`.

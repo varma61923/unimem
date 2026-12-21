@@ -7,6 +7,9 @@
 !protocol/
 !scripts/compile_extensions.py
 !scripts/license_admin.py
-!deploy/docker/local-entrypoint.sh
+!hub/
+hub/*
+!hub/requirements-lock.txt
+!deploy/docker/local_entrypoint.py
 **/__pycache__
 **/*.pyc

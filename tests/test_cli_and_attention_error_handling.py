@@ -343,6 +343,17 @@ def test_frontmatter_new_file_permissions_follow_changed_umask(tmp_path):
         os.umask(original_umask)
 
 
+def test_frontmatter_new_file_mode_never_mutates_process_umask(tmp_path, monkeypatch):
+    def forbidden_umask(*_args):
+        raise AssertionError("frontmatter interrogated umask by mutating the process")
+
+    monkeypatch.setattr(os, "umask", forbidden_umask)
+    target = tmp_path / "new.md"
+    frontmatter.write(str(target), {"name": "new"}, "body")
+    assert target.exists()
+    assert list(tmp_path.glob(".unimem-umask-probe-*")) == []
+
+
 def test_serve_http_does_not_advertise_the_uvicorn_server_header(tmp_path, monkeypatch):
     uvicorn = pytest.importorskip("uvicorn")
     from unimem import mcp_transport

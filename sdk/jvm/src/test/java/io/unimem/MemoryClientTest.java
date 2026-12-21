@@ -5,7 +5,9 @@ import java.util.List;
 import java.util.Map;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.util.concurrent.LinkedBlockingQueue;
 
 class MemoryClientTest {
@@ -104,6 +106,9 @@ class MemoryClientTest {
                 var search = useKotlin ? kotlin.searchRecords("temporary", 3) : java.searchRecords("temporary", 3);
                 assertEquals(3, search.get("request").get("limit").asInt());
                 assertEquals("temporary", requests.poll().get("query").asText());
+                var tailSearch = useKotlin ? kotlin.searchRecords("temporary", 3, true) : java.searchRecords("temporary", 3, true);
+                assertTrue(tailSearch.get("request").get("tail").asBoolean());
+                assertTrue(requests.poll().get("tail").asBoolean());
                 var forget = useKotlin ? kotlin.forgetRecord("fact-1", "retention") : java.forgetRecord("fact-1", "retention");
                 assertEquals("retention", forget.get("request").get("reason").asText());
                 assertEquals("fact-1", requests.poll().get("id").asText());
@@ -202,6 +207,16 @@ class MemoryClientTest {
     }
     @Test void scopedRequestAndRedirect() throws Exception {
         assertThrows(IllegalArgumentException.class, () -> new MemoryClient("http://remote.example", "", "", List.of()));
+        for (String url : List.of(
+            "https://user:secret@example.com",
+            "https://example.com/path?next=internal",
+            "https://example.com/path#fragment",
+            "https://169.254.169.254",
+            "https://169.254.1.1",
+            "https://[fd00:ec2::254]",
+            "https://[fe80::1]")) {
+            assertThrows(IllegalArgumentException.class, () -> new MemoryClient(url, "", "", List.of()));
+        }
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/memory/add", exchange -> {
             var body = new ObjectMapper().readTree(exchange.getRequestBody());
@@ -216,5 +231,17 @@ class MemoryClientTest {
             var client = new MemoryClient("http://127.0.0.1:" + server.getAddress().getPort(), "secret", "alice", List.of());
             assertTrue(client.add("explicit fact").get("facts").isArray());
         } finally { server.stop(0); }
+    }
+    @Test void connectTimeDnsValidationRejectsEveryUnsafeAnswer() throws Exception {
+        InetAddress safe = InetAddress.getByAddress(new byte[] {10, 0, 0, 8});
+        InetAddress metadata = InetAddress.getByAddress(new byte[] {(byte) 169, (byte) 254, (byte) 169, (byte) 254});
+        var mixed = new MemoryClient.ValidatingDnsResolver(host -> new InetAddress[] {safe, metadata});
+        var failure = assertThrows(UnknownHostException.class, () -> mixed.resolve("gateway.example.test"));
+        assertEquals("Refusing link-local or cloud-metadata address", failure.getMessage());
+        var safeOnly = new MemoryClient.ValidatingDnsResolver(host -> new InetAddress[] {safe});
+        assertArrayEquals(new InetAddress[] {safe}, safeOnly.resolve("gateway.example.test"));
+        var literals = new MemoryClient.ValidatingDnsResolver();
+        assertThrows(UnknownHostException.class, () -> literals.resolve("169.254.169.254"));
+        assertThrows(UnknownHostException.class, () -> literals.resolve("fd00:ec2::254"));
     }
 }

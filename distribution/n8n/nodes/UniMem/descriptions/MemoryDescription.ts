@@ -146,6 +146,21 @@ export const memoryFields: INodeProperties[] = [
 		description: 'Text content to extract or store into memory',
 	},
 	{
+		displayName: 'Evidence Source IDs',
+		name: 'proposeSources',
+		type: 'string',
+		required: true,
+		default: '',
+		displayOptions: {
+			show: {
+				resource: ['memory'],
+				operation: ['propose'],
+			},
+		},
+		placeholder: 'fact-ID-1,fact-ID-2',
+		description: 'Comma-separated evidence fact or record IDs that justify this proposal',
+	},
+	{
 		displayName: 'Record ID',
 		name: 'recordId',
 		type: 'string',
@@ -250,6 +265,48 @@ export const memoryFields: INodeProperties[] = [
 		description: 'Whether the task using recalled memory succeeded',
 	},
 	{
+		displayName: 'Team Fact IDs',
+		name: 'teamIdentityIds',
+		type: 'string',
+		required: true,
+		default: '',
+		displayOptions: {
+			show: {
+				resource: ['memory'],
+				operation: ['teamRead'],
+			},
+		},
+		placeholder: 'fact-ID-1,fact-ID-2',
+		description: 'Comma-separated fact IDs admitted into the team-memory read set',
+	},
+	{
+		displayName: 'Team Space',
+		name: 'teamSpace',
+		type: 'string',
+		default: 'default',
+		displayOptions: {
+			show: {
+				resource: ['memory'],
+				operation: ['teamRead'],
+			},
+		},
+		description: 'Team-memory isolation space to read from',
+	},
+	{
+		displayName: 'Tool Name',
+		name: 'actionTool',
+		type: 'string',
+		required: true,
+		default: '',
+		displayOptions: {
+			show: {
+				resource: ['memory'],
+				operation: ['checkAction'],
+			},
+		},
+		description: 'Tool or action identifier to evaluate against active memory policies',
+	},
+	{
 		displayName: 'Batch Items (JSON)',
 		name: 'batchItemsJson',
 		type: 'json',
@@ -264,18 +321,18 @@ export const memoryFields: INodeProperties[] = [
 		description: 'JSON array of items to add in batch',
 	},
 	{
-		displayName: 'Action Payload (JSON)',
-		name: 'actionPayloadJson',
-		type: 'json',
-		required: true,
-		default: '{"action": ""}',
+		displayName: 'Action Tags',
+		name: 'actionTags',
+		type: 'string',
+		default: '',
 		displayOptions: {
 			show: {
 				resource: ['memory'],
 				operation: ['checkAction'],
 			},
 		},
-		description: 'JSON object describing the proposed action to check against memory policies',
+		placeholder: 'deployment,production',
+		description: 'Optional comma-separated action tags used by memory policy checks',
 	},
 	{
 		displayName: 'Context Scope Labels',
@@ -365,7 +422,8 @@ export const memoryFields: INodeProperties[] = [
 					{ name: 'Temporary', value: 'temporary' },
 				],
 				default: 'general',
-				description: 'Decay half-life category for Add Fact',
+				description:
+					'Memory classification for Add Fact; only Temporary and Environment have automatic TTL expiry',
 			},
 			{
 				displayName: 'Payload (JSON)',
@@ -379,7 +437,7 @@ export const memoryFields: INodeProperties[] = [
 				name: 'optionalQuery',
 				type: 'string',
 				default: '',
-				description: 'Optional query filter for Profile or Team Read',
+				description: 'Optional query filter for Profile',
 			},
 			{
 				displayName: 'Reward',

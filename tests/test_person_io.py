@@ -243,7 +243,6 @@ def test_interrupted_issuance_never_reuses_or_activates_reserved_status_index(tm
 
 def test_person_cli_file_stage_issue_present_verify_and_revoke(tmp_path, capsys):
     import json
-    import os
 
     from unimem import cli, credentials
 
@@ -261,7 +260,9 @@ def test_person_cli_file_stage_issue_present_verify_and_revoke(tmp_path, capsys)
     generated = invoke("holder-key", {"output": str(key)})
     private = key.read_bytes()
     assert credentials.public_key(private).hex() == generated["holder_public"]
-    assert os.stat(key).st_mode & 0o077 == 0
+    from unimem import windows_acl
+
+    windows_acl.assert_owner_only(key)
     issued = invoke(
         "issue",
         {

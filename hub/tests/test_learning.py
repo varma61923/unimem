@@ -52,6 +52,17 @@ async def assign(session_factory, org_id, source_id, occasion="o", principal="ag
     )
 
 
+async def test_legacy_trace_scope_labels_match_structured_memory_dimensions():
+    from unimem.record_visibility import scope_from_labels
+
+    context = scope_from_labels(["user:alice", "agent:support", "team:incident-response"])
+    assert learning._trace_scope_visible(["user:alice"], context)
+    assert learning._trace_scope_visible(["agent:support", "team:incident-response"], context)
+    assert not learning._trace_scope_visible(["user:bob"], context)
+    assert not learning._trace_scope_visible(["team:other"], context)
+    assert learning._trace_scope_visible([], context)
+
+
 async def test_worker_revalidates_large_source_sets_without_exceeding_driver_bind_limits(session_factory):
     org, source, _ = await setup(session_factory)
     # Evaluation groups sources from many valid <=100-source assignments.
@@ -280,6 +291,8 @@ async def test_http_scopes_strict_json_and_mcp_registration(session_factory, con
     async with session_scope(session_factory) as session:
         issued = await auth.issue_api_key(session, org, scopes=["read"])
         raw = issued.raw_key
+        write_issued = await auth.issue_api_key(session, org, scopes=["write"])
+        write_raw = write_issued.raw_key
     app = Starlette()
     rest.add_rest_routes(app, session_factory, config=config, rate_limiter=make_rate_limiter(config))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -293,15 +306,23 @@ async def test_http_scopes_strict_json_and_mcp_registration(session_factory, con
             await client.post("/v1/learning/outcome", headers=headers, json={"occasion_id": "o", "succeeded": True})
         ).status_code == 403
         assert (
-            await client.post("/v1/learning/assign", headers=headers, content=b'{"occasion_id":"o","occasion_id":"x"}')
+            await client.post("/v1/learning/assign", headers=headers, json={"occasion_id": "o", "memory_ids": [source]})
+        ).status_code == 403
+        write_headers = {"X-API-Key": write_raw}
+        assert (
+            await client.post(
+                "/v1/learning/assign", headers=write_headers, content=b'{"occasion_id":"o","occasion_id":"x"}'
+            )
         ).status_code == 400
         assert (
             await client.post(
-                "/v1/learning/assign", headers=headers, json={"occasion_id": "o", "memory_ids": [source], "org_id": org}
+                "/v1/learning/assign",
+                headers=write_headers,
+                json={"occasion_id": "o", "memory_ids": [source], "org_id": org},
             )
         ).status_code == 400
         response = await client.post(
-            "/v1/learning/assign", headers=headers, json={"occasion_id": "o", "memory_ids": [source]}
+            "/v1/learning/assign", headers=write_headers, json={"occasion_id": "o", "memory_ids": [source]}
         )
         assert response.status_code == 200
     from hub.server import build_mcp_server
@@ -309,6 +330,7 @@ async def test_http_scopes_strict_json_and_mcp_registration(session_factory, con
     mcp = build_mcp_server(config, session_factory, make_rate_limiter(config))
     assert {"learning_" + operation for operation in contract.OPERATIONS} <= set(mcp.unimem_tool_scopes)
     assert mcp.unimem_tool_scopes["learning_configure"] == "admin"
+    assert mcp.unimem_tool_scopes["learning_assign"] == "write"
 
 
 async def test_delayed_metrics_freeze_utility_and_worker_generation(session_factory):

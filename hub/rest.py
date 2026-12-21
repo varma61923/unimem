@@ -1155,6 +1155,76 @@ def add_rest_routes(
             return _map_exception(exc)
         return JSONResponse({**body, "secret": secret}, status_code=201, headers={"Cache-Control": "no-store"})
 
+    async def update_webhook_route(request: Request) -> Response:
+        authenticated, payload, denied = await _gate(
+            request, scopes.SCOPE_ADMIN, rbac.CAP_SECURITY, require_json_body=True
+        )
+        if denied is not None:
+            return denied
+        endpoint_id = request.path_params["endpoint_id"]
+        allowed_fields = {"events", "enabled", "url"}
+        unknown_fields = sorted(set(payload) - allowed_fields)
+        if unknown_fields:
+            return _json_error(400, "bad_request", f"unknown webhook field(s): {', '.join(unknown_fields)}")
+        if not payload:
+            return _json_error(400, "bad_request", "at least one of events, enabled, or url is required")
+
+        chosen_events = None
+        if "events" in payload:
+            raw_events = payload.get("events")
+            if not isinstance(raw_events, list) or any(not isinstance(item, str) for item in raw_events):
+                return _json_error(400, "bad_request", "events must be a list of event type names")
+            chosen_events = sorted({item.strip() for item in raw_events if item.strip()})
+            if not chosen_events:
+                return _json_error(400, "bad_request", "events must contain at least one event type")
+            unknown = [name for name in chosen_events if name not in events.EVENT_TYPES]
+            if unknown:
+                return _json_error(
+                    400,
+                    "bad_request",
+                    f"unknown event type(s): {', '.join(unknown)}; known types: {', '.join(events.EVENT_NAMES)}",
+                )
+
+        enabled = payload.get("enabled")
+        if "enabled" in payload and type(enabled) is not bool:
+            return _json_error(400, "bad_request", "enabled must be true or false")
+
+        new_url = payload.get("url")
+        if "url" in payload and (not isinstance(new_url, str) or not new_url.strip()):
+            return _json_error(400, "bad_request", "url must be a nonempty string")
+
+        try:
+            async with session_scope(session_factory, org_id=authenticated.org_id) as session:
+                endpoint = await _find_webhook_endpoint(session, authenticated.org_id, endpoint_id)
+                if endpoint is None:
+                    return _json_error(404, "not_found", f"no webhook endpoint with id {endpoint_id}")
+                if chosen_events is not None:
+                    endpoint.events = chosen_events
+                if "enabled" in payload:
+                    endpoint.enabled = enabled
+                if "url" in payload:
+                    url = new_url.strip()
+                    await events.validate_destination(
+                        url,
+                        allowlist=config.webhook_allowlist(),
+                        allow_insecure_http=config.webhook_allow_insecure_http,
+                    )
+                    endpoint.url = events.encrypt_destination(config.cipher(), authenticated.org_id, endpoint.id, url)
+                changed = sorted(payload)
+                await audit.record(
+                    session,
+                    actor=_actor(authenticated),
+                    action="webhook.update",
+                    org_id=authenticated.org_id,
+                    target_type="webhook_endpoint",
+                    target_id=endpoint.id,
+                    summary=f"fields={','.join(changed)}",
+                )
+                body = _webhook_summary(endpoint)
+        except events.EventError as exc:
+            return _map_exception(exc)
+        return JSONResponse(body)
+
     async def delete_webhook_route(request: Request) -> Response:
         authenticated, _payload, denied = await _gate(request, scopes.SCOPE_ADMIN, rbac.CAP_SECURITY)
         if denied is not None:
@@ -1341,6 +1411,7 @@ def add_rest_routes(
     app.add_route(f"{API_PREFIX}/webhooks/events", list_webhook_events_route, methods=["GET"])
     app.add_route(f"{API_PREFIX}/webhooks", list_webhooks_route, methods=["GET"])
     app.add_route(f"{API_PREFIX}/webhooks", create_webhook_route, methods=["POST"])
+    app.add_route(f"{API_PREFIX}/webhooks/{{endpoint_id}}", update_webhook_route, methods=["PATCH"])
     app.add_route(f"{API_PREFIX}/webhooks/{{endpoint_id}}", delete_webhook_route, methods=["DELETE"])
     app.add_route(f"{API_PREFIX}/webhooks/{{endpoint_id}}/rotate", rotate_webhook_route, methods=["POST"])
     if config.commons_enabled:

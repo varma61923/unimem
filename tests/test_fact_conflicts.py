@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pytest
@@ -20,6 +21,35 @@ def _clean(monkeypatch):
         "UNIMEM_FACT_EMBEDDER_PATH",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+def test_concurrent_conflict_records_keep_whole_json_lines(tmp_path):
+    root = str(tmp_path)
+    now = datetime.now(timezone.utc).isoformat()
+
+    def write(worker: int) -> None:
+        rows = [
+            fact_conflicts.Conflict(
+                f"older-{worker}-{index}",
+                f"newer-{worker}-{index}",
+                "judged",
+                "old " + "x" * 4096,
+                "new " + "y" * 4096,
+                now,
+                reason="z" * 4096,
+            )
+            for index in range(30)
+        ]
+        fact_conflicts.record(root, rows)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(write, range(6)))
+
+    from unimem import _jsonl
+
+    rows = _jsonl.read_rows(fact_conflicts._queue_path(root))
+    assert len(rows) == 6 * 30
+    assert {row["older"] for row in rows} == {f"older-{worker}-{index}" for worker in range(6) for index in range(30)}
 
 
 @pytest.mark.parametrize(

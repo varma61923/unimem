@@ -544,8 +544,9 @@ def test_concurrent_gateway_config_merges_keep_every_protected_prefix(root):
 def test_the_token_is_created_private_and_stable(root):
     first = gateway.load_or_create_token(root)
     assert len(first) >= 32 and gateway.load_or_create_token(root) == first
-    mode = stat.S_IMODE(os.stat(gateway.token_path(root)).st_mode)
-    assert mode & 0o077 == 0
+    if os.name == "posix":
+        mode = stat.S_IMODE(os.stat(gateway.token_path(root)).st_mode)
+        assert mode & 0o077 == 0
 
 
 def _stdio(g, *lines):
@@ -727,3 +728,77 @@ def test_conversation_routes_remember_and_recall(gw, monkeypatch):
         )[0]
         == 401
     )
+
+
+def test_conversation_messages_tail_pagination_and_delete(gw, monkeypatch):
+    monkeypatch.setenv("UNIMEM_CONVERSATION_EMBEDDER", "none")
+    status, missing = call(gw, "POST", "/v1/conversation/messages", {"space": "missing", "session": "shift-1"})
+    assert status == 200 and missing["messages"] == [] and missing["has_more"] is False
+
+    status, added = call(
+        gw,
+        "POST",
+        "/v1/conversation/add",
+        {
+            "space": "robot-7",
+            "session": "shift-1",
+            "messages": [
+                {"speaker": "operator", "role": "user", "text": "first"},
+                {"speaker": "assistant", "role": "assistant", "text": "second"},
+                {"speaker": "operator", "role": "user", "text": "third"},
+            ],
+        },
+    )
+    assert status == 200 and added["added"] == 3
+
+    status, page = call(
+        gw,
+        "POST",
+        "/v1/conversation/messages",
+        {"space": "robot-7", "session": "shift-1", "limit": 2, "tail": True},
+    )
+    assert status == 200
+    assert [m["text"] for m in page["messages"]] == ["second", "third"]
+    assert [m["role"] for m in page["messages"]] == ["assistant", "user"]
+    assert page["has_more"] is True
+
+    status, previous = call(
+        gw,
+        "POST",
+        "/v1/conversation/messages",
+        {
+            "space": "robot-7",
+            "session": "shift-1",
+            "limit": 2,
+            "tail": True,
+            "before_idx": page["messages"][0]["idx"],
+        },
+    )
+    assert status == 200
+    assert [m["text"] for m in previous["messages"]] == ["first"]
+    assert previous["has_more"] is False
+
+    status, first = call(
+        gw,
+        "POST",
+        "/v1/conversation/messages",
+        {"space": "robot-7", "session": "shift-1", "limit": 2},
+    )
+    assert status == 200
+    assert [m["text"] for m in first["messages"]] == ["first", "second"]
+    assert first["has_more"] is True
+
+    for body in (
+        {"space": "robot-7", "session": "shift-1", "limit": 0},
+        {"space": "robot-7", "session": "shift-1", "tail": "yes"},
+        {"space": "robot-7", "session": "shift-1", "after_idx": -2},
+        {"space": "robot-7", "session": "shift-1", "before_idx": -1},
+    ):
+        assert call(gw, "POST", "/v1/conversation/messages", body)[0] == 400
+
+    status, deleted = call(gw, "POST", "/v1/conversation/delete", {"space": "robot-7", "session": "shift-1"})
+    assert status == 200 and deleted["deleted"] == 3
+    status, again = call(gw, "POST", "/v1/conversation/delete", {"space": "robot-7", "session": "shift-1"})
+    assert status == 200 and again["deleted"] == 0
+    status, empty = call(gw, "POST", "/v1/conversation/messages", {"space": "robot-7", "session": "shift-1"})
+    assert status == 200 and empty["messages"] == [] and empty["has_more"] is False

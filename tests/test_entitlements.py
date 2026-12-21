@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -138,7 +139,15 @@ def test_activate_saves_verified_key_and_status_reports_it(monkeypatch, capsys):
     assert cli.main(["license", "activate", "not-a-license"]) == 1
     assert not entitlements.license_file_path().exists()
     assert cli.main(["license", "activate", _license(priv, "scale")]) == 0
-    assert entitlements.license_file_path().stat().st_mode & 0o077 == 0
+    if os.name == "posix":
+        assert entitlements.license_file_path().stat().st_mode & 0o077 == 0
+    elif os.name == "nt":
+        from unimem import windows_acl
+
+        sid = windows_acl.current_user_sid()
+        entries = windows_acl.file_dacl(entitlements.license_file_path())
+        assert windows_acl.file_owner_sid(entitlements.license_file_path()) == sid
+        assert len(entries) == 1 and entries[0][0] == 0 and entries[0][2] == sid
     entitlements._CACHE.clear()
     assert entitlements.status().plan == "scale"
     assert cli.main(["license", "status"]) == 0
@@ -146,6 +155,23 @@ def test_activate_saves_verified_key_and_status_reports_it(monkeypatch, capsys):
     assert cli.main(["license", "deactivate"]) == 0
     entitlements._CACHE.clear()
     assert entitlements.status().plan == "free"
+
+
+def test_activate_applies_private_acl_before_license_bytes(monkeypatch):
+    from unimem import windows_acl
+
+    priv, pub = _keypair()
+    monkeypatch.setenv("UNIMEM_LICENSE_PUBLIC_KEY", pub.hex())
+    original = windows_acl.make_owner_only
+    sizes = []
+
+    def spy(path):
+        sizes.append(os.path.getsize(path))
+        return original(path)
+
+    monkeypatch.setattr(windows_acl, "make_owner_only", spy)
+    assert cli.main(["license", "activate", _license(priv, "scale")]) == 0
+    assert sizes == [0]
 
 
 def test_gates_never_cover_safety_privacy_or_export():

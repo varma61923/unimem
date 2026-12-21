@@ -25,12 +25,9 @@ from unimem import transparency_log as log
 QUOTE_LIMIT = 131_072
 
 
-def label(root: str, item: dict[str, Any], *, identity: str | None = None) -> dict[str, Any]:
-    identity = identity or str(item.get("id") or item.get("slug") or "")
-    labels = lineage.labels(root, fp.text(identity))
+def _label_from_annotation(item: dict[str, Any], labels: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
     level = labels["integrity"]
     trusted = lineage.LEVELS.get(level, -1) >= lineage.LEVELS["user"] and not labels["review_required"]
-    record = lineage.record(root, identity)
     result = {
         **item,
         **labels,
@@ -48,6 +45,28 @@ def label(root: str, item: dict[str, Any], *, identity: str | None = None) -> di
     return result
 
 
+def label(root: str, item: dict[str, Any], *, identity: str | None = None) -> dict[str, Any]:
+    identity = fp.text(identity or str(item.get("id") or item.get("slug") or ""))
+    labels, record = lineage._annotation_from_state(lineage._snapshot(root), identity)
+    return _label_from_annotation(item, labels, record)
+
+
+def _untrusted_label(item: dict[str, Any], exc: Exception) -> dict[str, Any]:
+    content = str(item.get("text", item.get("body", "")))[:QUOTE_LIMIT]
+    return {
+        **item,
+        "integrity": "unknown",
+        "lineage_digest": "",
+        "review_required": True,
+        "taints": [],
+        "confidentiality": "unspecified",
+        "procedure": False,
+        "presentation": "quoted-data",
+        "quoted_text": "\n".join("> " + line for line in content.splitlines()),
+        "label_error": f"{type(exc).__name__}: {exc}"[:300],
+    }
+
+
 def safe_label(root: str, item: dict[str, Any], *, identity: str | None = None) -> dict[str, Any]:
     """`label` for retrieval paths: an unreadable lineage fails closed, not loudly.
 
@@ -58,19 +77,29 @@ def safe_label(root: str, item: dict[str, Any], *, identity: str | None = None) 
     try:
         return label(root, item, identity=identity)
     except (ValueError, OSError, PermissionError, KeyError, TypeError) as exc:
-        content = str(item.get("text", item.get("body", "")))[:QUOTE_LIMIT]
-        return {
-            **item,
-            "integrity": "unknown",
-            "lineage_digest": "",
-            "review_required": True,
-            "taints": [],
-            "confidentiality": "unspecified",
-            "procedure": False,
-            "presentation": "quoted-data",
-            "quoted_text": "\n".join("> " + line for line in content.splitlines()),
-            "label_error": f"{type(exc).__name__}: {exc}"[:300],
-        }
+        return _untrusted_label(item, exc)
+
+
+def safe_label_many(root: str, items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Label one retrieval batch against a single lineage snapshot.
+
+    Besides avoiding repeated journal checkpoint syscalls, this gives the batch
+    one consistent trust view even if another process appends lineage while the
+    response is being assembled.
+    """
+    try:
+        state = lineage._snapshot(root)
+    except (ValueError, OSError, PermissionError, KeyError, TypeError):
+        return [safe_label(root, item) for item in items]
+    result = []
+    for item in items:
+        try:
+            identity = fp.text(str(item.get("id") or item.get("slug") or ""))
+            labels, record = lineage._annotation_from_state(state, identity)
+            result.append(_label_from_annotation(item, labels, record))
+        except (ValueError, OSError, PermissionError, KeyError, TypeError) as exc:
+            result.append(_untrusted_label(item, exc))
+    return result
 
 
 def aggregate(

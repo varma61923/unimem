@@ -73,6 +73,12 @@ def _key(root: str, *, create: bool = False, algorithm: str = "hmac-sha256", dur
                 pass
             else:
                 with os.fdopen(fd, "wb") as fh:
+                    if os.name == "nt":
+                        from unimem import windows_acl
+
+                        # Restrict the empty file before secret bytes enter it;
+                        # Windows creation modes do not express DACLs.
+                        windows_acl.make_owner_only(filename)
                     fh.write(secrets.token_bytes(32))
                     fh.flush()
                     if durable:
@@ -89,8 +95,17 @@ def _key(root: str, *, create: bool = False, algorithm: str = "hmac-sha256", dur
     if stat.S_ISLNK(listed.st_mode):
         raise ValueError("origin key must not be a symlink")
     cached = _KEY_CACHE.get(filename)
-    if cached is not None and cached[0] == _key_stamp(listed):
+    if cached is not None and cached[0] == _key_stamp(filename, listed):
         return cached[1]
+    if os.name == "nt":
+        from unimem import windows_acl
+
+        # POSIX mode bits do not describe a Windows DACL. A long-lived signer
+        # must fail closed after exposure rather than silently repair and keep
+        # trusting potentially copied key bytes. ACL edits also change
+        # FILE_BASIC_INFO ChangeTime, so a matching cache entry could not have
+        # been loosened since it was validated.
+        windows_acl.ensure_private_credential(filename)
     try:
         if os.path.islink(filename):
             raise ValueError("origin key must not be a symlink")
@@ -102,7 +117,7 @@ def _key(root: str, *, create: bool = False, algorithm: str = "hmac-sha256", dur
             info = os.fstat(fh.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise ValueError("origin key must be a regular file without hardlinks")
-            if hasattr(os, "getuid") and info.st_uid != os.getuid() or os.name != "nt" and info.st_mode & 0o077:
+            if os.name != "nt" and ((hasattr(os, "getuid") and info.st_uid != os.getuid()) or info.st_mode & 0o077):
                 raise ValueError("origin key requires private owner-only access")
             key = fh.read(33)
     except FileNotFoundError:
@@ -118,7 +133,7 @@ def _key(root: str, *, create: bool = False, algorithm: str = "hmac-sha256", dur
         raise ValueError("invalid origin key")
     if len(_KEY_CACHE) >= _KEY_CACHE_MAX:
         _KEY_CACHE.clear()
-    _KEY_CACHE[filename] = (_key_stamp(info), key)
+    _KEY_CACHE[filename] = (_key_stamp(filename, info), key)
     return key
 
 
@@ -126,17 +141,9 @@ _KEY_CACHE: dict[str, tuple[tuple[int, ...], bytes]] = {}
 _KEY_CACHE_MAX = 256
 
 
-def _key_stamp(info: os.stat_result) -> tuple[int, ...]:
-    return (
-        info.st_dev,
-        info.st_ino,
-        info.st_size,
-        info.st_mtime_ns,
-        info.st_ctime_ns,
-        info.st_mode,
-        info.st_uid,
-        info.st_nlink,
-    )
+def _key_stamp(filename: str, info: os.stat_result) -> tuple[int, ...]:
+    identity = paths.file_cache_identity(filename, info)
+    return (*identity, info.st_mode, info.st_uid, info.st_nlink)
 
 
 def trace_record(trace: dict, *, context: str | None = None, solution: str | None = None) -> dict:
@@ -682,13 +689,19 @@ def fact_read_checker(root: str, *, include_forgotten: bool = False, action_clas
         key = _admission_key(root, action_class, include_forgotten, fact) if memo is not None else None
         if memo is not None and key is not None and key in memo:
             return memo[key]
-        token = frontier_protocol.FILENAME_MEMO.set(journal_names)
-        boundary_token = paths.BOUNDARY_MEMO.set(boundaries)
+        token = (
+            None
+            if frontier_protocol.FILENAME_MEMO.get() is not None
+            else frontier_protocol.FILENAME_MEMO.set(journal_names)
+        )
+        boundary_token = None if paths.BOUNDARY_MEMO.get() is not None else paths.BOUNDARY_MEMO.set(boundaries)
         try:
             result = _admitted(fact)
         finally:
-            paths.BOUNDARY_MEMO.reset(boundary_token)
-            frontier_protocol.FILENAME_MEMO.reset(token)
+            if boundary_token is not None:
+                paths.BOUNDARY_MEMO.reset(boundary_token)
+            if token is not None:
+                frontier_protocol.FILENAME_MEMO.reset(token)
         if memo is not None and key is not None:
             memo[key] = result
         return result

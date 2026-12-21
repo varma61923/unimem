@@ -8,6 +8,7 @@ import os
 import sys
 
 from unimem import (
+    _argv,
     approval,
     evidence_io,
     frontmatter,
@@ -1027,7 +1028,6 @@ def run_edit(args: argparse.Namespace) -> int:
     active lesson whose content changes returns to `review`, because the approval
     was for the old text; an unchanged save is a no-op.
     """
-    import shlex
     import subprocess
     import tempfile
 
@@ -1045,7 +1045,7 @@ def run_edit(args: argparse.Namespace) -> int:
         return 1
     editor = args.editor or os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
     try:
-        command = shlex.split(editor)
+        command = _argv.split_command(editor)
     except ValueError as exc:
         print(f"[unimem] Could not start the editor: {exc}", file=sys.stderr)
         return 1
