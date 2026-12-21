@@ -611,10 +611,10 @@ describe('UniMemMemory AI node (@n8n/ai-node-sdk)', () => {
 		const loaded = await adapter.loadMemoryVariables({});
 		const messagesCall = calls.find((c) => c.options.url?.endsWith('/v1/conversation/messages'));
 		expect((messagesCall?.options.body as Record<string, unknown>).tail).toBe(true);
-		expect((messagesCall?.options.body as Record<string, unknown>).limit).toBe(1);
-		expect(loaded.chat_history).toHaveLength(2);
+		expect((messagesCall?.options.body as Record<string, unknown>).limit).toBe(2);
+		expect(loaded.chat_history).toHaveLength(3);
 		expect(JSON.stringify(loaded.chat_history[0].content)).toContain('Use the gateway profile.');
-		expect(JSON.stringify(loaded.chat_history[1].content)).toContain('gateway reply');
+		expect(JSON.stringify(loaded.chat_history[2].content)).toContain('gateway reply');
 
 		await adapter.clear();
 		expect(storedMessages).toHaveLength(0);
@@ -650,6 +650,12 @@ describe('UniMemMemory AI node (@n8n/ai-node-sdk)', () => {
 		const result = await trigger.webhook.call(webhookCtx as unknown as IWebhookFunctions);
 		expect(result).toEqual({ noWebhookResponse: true });
 		expect(statusCode).toBe(401);
+	});
+
+	it('blocks obfuscated IPv6 metadata addresses and path-traversal segments', () => {
+		expect(() => normalizeBaseUrl('https://[::169.254.169.254]')).toThrow('link-local');
+		expect(() => normalizeBaseUrl('https://[64:ff9b::169.254.169.254]')).toThrow('link-local');
+		expect(() => normalizeBaseUrl('https://[2002:a9fe:a9fe::1]')).toThrow('link-local');
 	});
 
 	it('rejects non-object JSON in optional object fields instead of dropping it silently', async () => {

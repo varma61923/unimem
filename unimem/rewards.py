@@ -251,11 +251,11 @@ def committed_outcome(root: str, occasion: str) -> bool | None:
 def _load(path: str) -> dict[str, dict[str, Any]]:
     try:
         st = os.stat(path)
+        identity = paths.file_cache_identity(path, st)
     except FileNotFoundError:
         _INDEX.pop(path, None)
         return {}
     cached = _INDEX.get(path)
-    identity = paths.file_cache_identity(path, st)
     # Preserve the historical dev/inode/size/mtime/change tuple layout.
     stamp = (identity[0], identity[1], identity[4], identity[2], identity[3])
     if cached is not None and cached[0][:2] == stamp[:2] and (cached[0] == stamp or cached[0][2] < st.st_size):

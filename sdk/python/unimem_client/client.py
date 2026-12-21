@@ -28,6 +28,23 @@ _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _AWS_V6_METADATA = ipaddress.ip_address("fd00:ec2::254")
 
 
+def _require_consistent_content_length(response: http.client.HTTPResponse) -> None:
+    headers = getattr(response, "headers", None)
+    get_all = getattr(headers, "get_all", None)
+    raw_values = list(get_all("Content-Length", []) or []) if callable(get_all) else []
+    values: list[int] = []
+    for raw in raw_values:
+        for piece in str(raw).split(","):
+            token = piece.strip()
+            if not token or not (token.isascii() and token.isdigit()):
+                response.close()
+                raise ValueError("upstream response has a malformed Content-Length header")
+            values.append(int(token))
+    if len(set(values)) > 1:
+        response.close()
+        raise ValueError("upstream response has conflicting Content-Length headers")
+
+
 def _check_gateway_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, url: str) -> None:
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         _check_gateway_ip(addr.ipv4_mapped, url)
@@ -325,17 +342,20 @@ class RemoteMemoryClient:
         req_headers = dict(headers)
         use_pool = target.netloc == self._parsed_url.netloc and target.scheme == self._parsed_url.scheme
 
-        def _send(conn: http.client.HTTPConnection) -> tuple[int, str, Any, bytes]:
-            conn.timeout = self.timeout
+        def _send(conn: http.client.HTTPConnection) -> tuple[int, str, Any, bytes, bool]:
+            remaining = max(0.001, deadline - time.monotonic())
+            conn.timeout = remaining
             conn.request(method, path, body=body, headers=req_headers)
             response = conn.getresponse()
             try:
+                _require_consistent_content_length(response)
                 max_bytes = min(self.max_response_bytes, 65_536) if response.status >= 300 else self.max_response_bytes
-                raw = _read_bounded(response, max_bytes, self.timeout, conn.sock)
+                raw = _read_bounded(response, max_bytes, max(0.001, deadline - time.monotonic()), conn.sock)
+                will_close = bool(response.will_close)
             except BaseException:
                 response.close()
                 raise
-            return response.status, response.reason, response.msg, raw
+            return response.status, response.reason, response.msg, raw, will_close
 
         deadline = time.monotonic() + self.timeout
         cancelled = threading.Event()
@@ -413,11 +433,14 @@ class RemoteMemoryClient:
                 if use_pool and self._conn is pooled:
                     self._conn = None
                 raise value
-            status, reason, hdrs, raw = value
-            if use_pool:
+            status, reason, hdrs, raw, will_close = value
+            if use_pool and not will_close:
                 self._conn = conn
-            elif conn is not None:
-                conn.close()
+            else:
+                if use_pool and self._conn is pooled:
+                    self._conn = None
+                if conn is not None:
+                    conn.close()
 
         if status < 200 or status >= 300:
             snippet = _error_snippet(raw)

@@ -1,7 +1,7 @@
 import type { IDataObject, IExecuteFunctions } from 'n8n-workflow';
 import { NodeOperationError } from 'n8n-workflow';
 
-import { parseCsv, parseJsonInput } from '../GenericFunctions';
+import { encodePathSegment, parseCsv, parseJsonInput } from '../GenericFunctions';
 
 export type ResourceHandler = (
 	context: IExecuteFunctions,
@@ -19,7 +19,13 @@ export function encodedParam(
 	name: string,
 	itemIndex: number,
 ): string {
-	return encodeURIComponent(context.getNodeParameter(name, itemIndex) as string);
+	try {
+		return encodePathSegment(context.getNodeParameter(name, itemIndex), name);
+	} catch (error) {
+		throw new NodeOperationError(context.getNode(), error instanceof Error ? error.message : String(error), {
+			itemIndex,
+		});
+	}
 }
 
 export function requireJsonObject(

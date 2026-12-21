@@ -1,4 +1,4 @@
-const { integerValue, numberValue, parseCsv, parseJson, request } = require('../lib/client');
+const { encodePathSegment, integerValue, numberValue, parseCsv, parseJson, request } = require('../lib/client');
 
 const searchTraces = {
   key: 'search_traces',
@@ -52,7 +52,7 @@ const getTrace = {
       try {
         const res = await request(z, bundle, {
           method: 'GET',
-          path: `/api/v1/traces/${encodeURIComponent(bundle.inputData.trace_id)}`,
+          path: `/api/v1/traces/${encodePathSegment(bundle.inputData.trace_id, 'trace_id')}`,
         });
         return res && res.id ? [res] : [];
       } catch (err) {
@@ -119,7 +119,7 @@ const getProfile = {
       { key: 'limit', label: 'Limit', type: 'integer', required: false, default: '10' },
     ],
     perform: async (z, bundle) => {
-      const body = { limit: bundle.inputData.limit || 10 };
+      const body = { limit: integerValue(bundle.inputData.limit, 'limit', 10) };
       if (bundle.inputData.query) body.query = bundle.inputData.query;
       const context = parseCsv(bundle.inputData.context);
       if (context.length) body.context = context;
@@ -187,7 +187,7 @@ const searchMarketplace = {
       { key: 'limit', label: 'Limit', type: 'integer', required: false, default: '20' },
     ],
     perform: async (z, bundle) => {
-      const params = { limit: bundle.inputData.limit || 20 };
+      const params = { limit: integerValue(bundle.inputData.limit, 'limit', 20) };
       if (bundle.inputData.q) params.q = bundle.inputData.q;
       const res = await request(z, bundle, {
         method: 'GET',
@@ -219,8 +219,12 @@ const searchCommons = {
       { key: 'agent_type', label: 'Agent Type', type: 'string', required: false },
     ],
     perform: async (z, bundle) => {
+      const signature = parseJson(bundle.inputData.query_signature, 'query_signature');
+      if (signature !== undefined && !Array.isArray(signature)) {
+        throw new Error('query_signature must be a JSON array');
+      }
       const body = {
-        query_signature: parseJson(bundle.inputData.query_signature, 'query_signature') || [],
+        query_signature: signature || [],
         limit: integerValue(bundle.inputData.limit, 'limit', 10),
       };
       if (bundle.inputData.agent_type) body.agent_type = bundle.inputData.agent_type;
@@ -304,15 +308,18 @@ const getAccountUsage = {
   },
   operation: {
     inputFields: [
-      { key: 'period', label: 'Billing Period (Optional)', type: 'string', required: false },
+      {
+        key: 'period',
+        label: 'Billing Period (Optional)',
+        type: 'string',
+        required: false,
+        helpText: 'Optional label for Zap step organization; Hub returns the active billing period.',
+      },
     ],
     perform: async (z, bundle) => {
-      const params = {};
-      if (bundle.inputData.period) params.period = bundle.inputData.period;
       const res = await request(z, bundle, {
         method: 'GET',
         path: '/api/v1/usage',
-        params,
       });
       return [{ id: res.period || 'usage', ...res }];
     },
@@ -337,7 +344,8 @@ const getWorkingSet = {
     ],
     perform: async (z, bundle) => {
       const params = {};
-      if (bundle.inputData.budget_chars) params.budget_chars = bundle.inputData.budget_chars;
+      const budgetChars = integerValue(bundle.inputData.budget_chars, 'budget_chars');
+      if (budgetChars !== undefined) params.budget_chars = budgetChars;
       const res = await request(z, bundle, {
         method: 'GET',
         path: '/api/v1/working-set',
@@ -366,8 +374,9 @@ const getValueDelivered = {
     ],
     perform: async (z, bundle) => {
       const params = {};
-      if (bundle.inputData.value_per_occasion) {
-        params.value_per_occasion = numberValue(bundle.inputData.value_per_occasion, 'value_per_occasion');
+      const valuePerOccasion = numberValue(bundle.inputData.value_per_occasion, 'value_per_occasion');
+      if (valuePerOccasion !== undefined) {
+        params.value_per_occasion = valuePerOccasion;
       }
       const res = await request(z, bundle, {
         method: 'GET',

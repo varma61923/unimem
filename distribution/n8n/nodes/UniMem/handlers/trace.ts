@@ -71,7 +71,7 @@ export async function executeTrace(
 				['amendSolutionText', 'solution_text'],
 				['idempotencyKey', 'idempotency_key'],
 			]);
-			if (typeof extra.tags === 'string' && extra.tags.trim()) {
+			if (Object.prototype.hasOwnProperty.call(extra, 'tags') && typeof extra.tags === 'string') {
 				body.tags = parseCsv(extra.tags);
 			}
 			const outcome = optionalJsonObject(this, extra.outcomeJson, 'Outcome', i);

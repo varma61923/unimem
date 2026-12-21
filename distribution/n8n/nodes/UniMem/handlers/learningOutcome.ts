@@ -98,7 +98,7 @@ export async function executeLearning(
 				experiment_id: this.getNodeParameter('experimentId', i) as string,
 				reason: this.getNodeParameter('rollbackReason', i) as string,
 			};
-			if (typeof opts.decisionRevision === 'number' && opts.decisionRevision > 0) {
+			if (typeof opts.decisionRevision === 'number' && opts.decisionRevision >= 0) {
 				body.decision_revision = opts.decisionRevision;
 			}
 			if (context) body.context = context;
@@ -146,7 +146,7 @@ export async function executeOutcome(
 		}
 		case 'valueDelivered': {
 			const qs: IDataObject = {};
-			if (typeof opts.valuePerOccasion === 'number' && opts.valuePerOccasion > 0) {
+			if (typeof opts.valuePerOccasion === 'number' && opts.valuePerOccasion >= 0) {
 				qs.value_per_occasion = opts.valuePerOccasion;
 			}
 			return uniMemRequest(this, 'GET', '/api/v1/value', { qs, itemIndex: i });

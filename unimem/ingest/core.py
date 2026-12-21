@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from unimem import memory_guard
+from unimem import memory_guard, paths
 from unimem.fingerprints import short_fingerprint
 
 _GENERIC_SECRET_RE = re.compile(r"(?<![A-Za-z0-9+/_\-])[A-Za-z0-9+/_\-]{32,}={0,2}(?![A-Za-z0-9+/_\-])")
@@ -213,13 +213,15 @@ def _walk_files(
         dirnames[:] = sorted(
             d
             for d in dirnames
-            if d not in _SKIP_DIRS and not d.endswith(".egg-info") and not os.path.islink(os.path.join(dirpath, d))
+            if d not in _SKIP_DIRS
+            and not d.endswith(".egg-info")
+            and not paths.is_link_or_junction(os.path.join(dirpath, d))
         )
         for fname in sorted(filenames):
             if extensions is not None and not fname.lower().endswith(extensions):
                 continue
             path = os.path.join(dirpath, fname)
-            if os.path.islink(path):
+            if paths.is_link_or_junction(path):
                 continue
             if max_files is not None and count >= max_files:
                 if stats is not None:
@@ -244,9 +246,9 @@ def _open_directory(path: str):
             current = os.path.join(current, part)
             if not os.path.lexists(current):
                 raise FileNotFoundError(current)
-            if os.path.islink(current):
+            if paths.is_link_or_junction(current):
                 raise ValueError(f"{path!r} contains a symbolic link")
-        if not os.path.isdir(absolute) or os.path.islink(absolute):
+        if not os.path.isdir(absolute) or paths.is_link_or_junction(absolute):
             raise ValueError(f"{path!r} is not a regular directory")
         yield absolute
         return
@@ -275,7 +277,7 @@ def _open_regular(path: str, max_bytes: int):
     with _open_directory(os.path.dirname(absolute)) as parent_fd:
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         if isinstance(parent_fd, str):
-            if os.path.islink(absolute):
+            if paths.is_link_or_junction(absolute):
                 raise ValueError(f"{path!r} is not a regular file")
             # Platforms without directory descriptors cannot pin the parent.
             # Compare canonical generations immediately before and after the

@@ -1,4 +1,4 @@
-const { booleanValue, integerValue, numberValue, parseCsv, parseJson, request } = require('../lib/client');
+const { booleanValue, encodePathSegment, integerValue, numberValue, parseCsv, parseJson, request } = require('../lib/client');
 
 const contributeTrace = {
   key: 'contribute_trace',
@@ -36,7 +36,12 @@ const contributeTrace = {
       if (scopes.length) body.scopes = scopes;
       if (d.idempotency_key) body.idempotency_key = d.idempotency_key;
       const outcome = parseJson(d.outcome, 'outcome');
-      if (outcome && typeof outcome === 'object') body.outcome = outcome;
+      if (outcome !== undefined) {
+        if (!outcome || typeof outcome !== 'object' || Array.isArray(outcome)) {
+          throw new Error('outcome must be a JSON object');
+        }
+        body.outcome = outcome;
+      }
       if (d.valid_from) body.valid_from = d.valid_from;
       if (d.valid_until) body.valid_until = d.valid_until;
       return request(z, bundle, { method: 'POST', path: '/api/v1/traces', body });
@@ -75,11 +80,16 @@ const amendTrace = {
       if (d.solution_text) body.solution_text = d.solution_text;
       if (d.tags !== undefined && d.tags !== '') body.tags = parseCsv(d.tags);
       const outcome = parseJson(d.outcome, 'outcome');
-      if (outcome && typeof outcome === 'object') body.outcome = outcome;
+      if (outcome !== undefined) {
+        if (!outcome || typeof outcome !== 'object' || Array.isArray(outcome)) {
+          throw new Error('outcome must be a JSON object');
+        }
+        body.outcome = outcome;
+      }
       if (d.idempotency_key) body.idempotency_key = d.idempotency_key;
       return request(z, bundle, {
         method: 'POST',
-        path: `/api/v1/traces/${encodeURIComponent(d.trace_id)}/amend`,
+        path: `/api/v1/traces/${encodePathSegment(d.trace_id, 'trace_id')}/amend`,
         body,
       });
     },
@@ -188,7 +198,12 @@ const memoryTurn = {
       if (d.text) body.text = d.text;
       if (d.event) body.event = d.event;
       const payload = parseJson(d.payload, 'payload');
-      if (payload && typeof payload === 'object') body.payload = payload;
+      if (payload !== undefined) {
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          throw new Error('payload must be a JSON object');
+        }
+        body.payload = payload;
+      }
       const context = parseCsv(d.context);
       if (context.length) body.context = context;
       return request(z, bundle, { method: 'POST', path: '/v1/memory/turn', body });
@@ -220,8 +235,9 @@ const putMemoryRecord = {
         choices: {
           fact: 'Fact',
           episode: 'Episode',
-          preference: 'Preference',
-          procedure: 'Procedure',
+          entity: 'Entity',
+          observation: 'Observation',
+          profile: 'Profile',
           lesson: 'Lesson',
           directive: 'Directive',
         },
@@ -233,8 +249,11 @@ const putMemoryRecord = {
     ],
     perform: async (z, bundle) => {
       const d = bundle.inputData;
-      const extraPayload = parseJson(d.payload, 'payload') || {};
-      const payload = { ...extraPayload };
+      const parsedPayload = parseJson(d.payload, 'payload');
+      if (parsedPayload !== undefined && (!parsedPayload || typeof parsedPayload !== 'object' || Array.isArray(parsedPayload))) {
+        throw new Error('payload must be a JSON object');
+      }
+      const payload = { ...(parsedPayload || {}) };
       if (d.text) payload.text = d.text;
       const body = {
         record: {
@@ -508,8 +527,10 @@ const learningOutcome = {
           throw new Error('metrics must be a non-empty JSON object when Outcome Type is metrics');
         }
         body.metrics = metrics;
-      } else {
+      } else if (d.outcome_type === undefined || d.outcome_type === '' || d.outcome_type === 'boolean' || d.outcome_type === 'succeeded') {
         body.succeeded = booleanValue(d.succeeded, 'succeeded');
+      } else {
+        throw new Error(`Unsupported outcome_type: ${d.outcome_type}`);
       }
       if (d.experiment_id) body.experiment_id = d.experiment_id;
       const context = parseCsv(d.context);
@@ -758,10 +779,14 @@ const conversationAdd = {
     ],
     perform: async (z, bundle) => {
       const d = bundle.inputData;
+      const parsedMessages = parseJson(d.messages, 'messages');
+      if (parsedMessages !== undefined && !Array.isArray(parsedMessages)) {
+        throw new Error('messages must be a JSON array');
+      }
       const body = {
         space: d.space || d.session_id,
         session: d.session_id,
-        messages: parseJson(d.messages, 'messages') || [],
+        messages: parsedMessages || [],
       };
       return request(z, bundle, { method: 'POST', path: '/v1/conversation/add', body });
     },

@@ -136,11 +136,11 @@ def _cached_body(path: str, *, expected_identity: tuple | None = None) -> str:
     with _BODY_CACHE_LOCK:
         try:
             st = os.stat(path)
+            current = (path, *paths.file_cache_identity(path, st))
         except OSError:
             if expected_identity is not None:
                 raise frontmatter.FrontmatterError("lesson source changed during retrieval") from None
             return body
-        current = (path, *paths.file_cache_identity(path, st))
         if current != ident:
             if expected_identity is not None:
                 raise frontmatter.FrontmatterError("lesson source changed during retrieval")

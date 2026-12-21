@@ -1,7 +1,7 @@
 import type { IDataObject, IExecuteFunctions } from 'n8n-workflow';
 
-import { parseCsv, parseJsonInput, uniMemRequest } from '../GenericFunctions';
-import { encodedParam, setIfTruthy } from './common';
+import { parseCsv, uniMemRequest } from '../GenericFunctions';
+import { encodedParam, requireJsonArray, requireJsonObject, setIfTruthy } from './common';
 
 export async function executeMarketplace(
 	this: IExecuteFunctions,
@@ -31,26 +31,26 @@ export async function executeMarketplace(
 				{ itemIndex: i },
 			);
 		case 'uploadListing': {
-			const listing = parseJsonInput(
+			const listing = requireJsonObject(
 				this,
 				this.getNodeParameter('signedListingJson', i),
 				'Signed Listing',
 				i,
 			);
 			return uniMemRequest(this, 'POST', '/api/v1/market/listings', {
-				body: { listing: listing as IDataObject },
+				body: { listing },
 				itemIndex: i,
 			});
 		}
 		case 'registerPublisher': {
-			const card = parseJsonInput(
+			const card = requireJsonObject(
 				this,
 				this.getNodeParameter('publisherCardJson', i),
 				'Publisher Card',
 				i,
 			);
 			return uniMemRequest(this, 'POST', '/api/v1/market/publishers', {
-				body: { card: card as IDataObject },
+				body: { card },
 				itemIndex: i,
 			});
 		}
@@ -62,28 +62,28 @@ export async function executeMarketplace(
 				{ itemIndex: i },
 			);
 		case 'commonsSearch': {
-			const sig = parseJsonInput(
+			const sig = requireJsonObject(
 				this,
 				this.getNodeParameter('querySignatureJson', i),
 				'Query Signature',
 				i,
 			);
 			const body: IDataObject = {
-				query_signature: sig as IDataObject,
+				query_signature: sig,
 				limit: (opts.limit as number) ?? 10,
 			};
 			if (opts.agentType) body.agent_type = opts.agentType;
 			return uniMemRequest(this, 'POST', '/api/v1/commons/search', { body, itemIndex: i });
 		}
 		case 'commonsOverlap': {
-			const failures = parseJsonInput(
+			const failures = requireJsonArray(
 				this,
 				this.getNodeParameter('failuresJson', i),
 				'Failures',
 				i,
 			);
 			const body: IDataObject = {
-				failures: failures as IDataObject,
+				failures,
 				threshold: (opts.threshold as number) ?? 0.5,
 				include_matches: opts.includeMatches !== false,
 			};

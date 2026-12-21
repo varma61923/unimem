@@ -58,14 +58,14 @@ def _validate_gateway_url(url: str) -> urllib.parse.SplitResult:
     return parsed
 
 
-def _validate_resolved_gateway_url(url: str) -> Sequence[Any]:
+def _validate_resolved_gateway_url(url: str):
     parsed = _validate_gateway_url(url)
     host = (parsed.hostname or "").lower().strip("[]")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
     addrinfo = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for _family, _type, _proto, _canon, sockaddr in addrinfo:
         _check_gateway_ip(ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0]), url)
-    return addrinfo
+    return parsed, addrinfo
 
 
 def _pinned_create_connection(addrinfo: Sequence[Any], timeout: float, source_address: Any = None) -> socket.socket:
@@ -89,9 +89,12 @@ def _pinned_create_connection(addrinfo: Sequence[Any], timeout: float, source_ad
     raise OSError("gateway hostname resolved no usable addresses")
 
 
-def _pin_connection(conn, addrinfo: Sequence[Any] | None = None) -> None:
+def _pin_connection(conn, addrinfo: Sequence[Any] | None = None, *, url: str = "") -> None:
     if addrinfo is None:
         addrinfo = socket.getaddrinfo(conn.host, conn.port, type=socket.SOCK_STREAM)
+        target = url or f"http://{conn.host}:{conn.port}"
+        for _family, _type, _proto, _canon, sockaddr in addrinfo:
+            _check_gateway_ip(ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0]), target)
 
     def create_connection(_address: Any, timeout: float, source_address: Any = None) -> socket.socket:
         return _pinned_create_connection(addrinfo, timeout, source_address)
@@ -100,10 +103,9 @@ def _pin_connection(conn, addrinfo: Sequence[Any] | None = None) -> None:
 
 
 def _gateway_opener(url: str):
-    addrinfo = _validate_resolved_gateway_url(url)
-    parsed = _validate_gateway_url(url)
+    parsed, addrinfo = _validate_resolved_gateway_url(url)
     origin_host = (parsed.hostname or "").lower().strip("[]")
-    origin_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    origin_port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -113,7 +115,7 @@ def _gateway_opener(url: str):
         def connect(host, **kwargs):
             conn = base(host, **kwargs)
             direct = (conn.host or "").lower().strip("[]") == origin_host and conn.port == origin_port
-            _pin_connection(conn, addrinfo if direct else None)
+            _pin_connection(conn, addrinfo if direct else None, url=url)
             return conn
 
         return connect
@@ -156,12 +158,14 @@ class LearningClient:
         self._client = client
         self._capabilities_cache: dict | None = None
         self._capabilities_fetched_at = 0.0
+        self._capabilities_generation = 0
         self._capabilities_lock = threading.Lock()
 
     def invalidate_capabilities(self) -> None:
         with self._capabilities_lock:
             self._capabilities_cache = None
             self._capabilities_fetched_at = 0.0
+            self._capabilities_generation += 1
 
     def capabilities(self) -> dict:
         with self._capabilities_lock:
@@ -170,10 +174,12 @@ class LearningClient:
                 and time.monotonic() - self._capabilities_fetched_at < CAPABILITIES_TTL_SECONDS
             ):
                 return copy.deepcopy(self._capabilities_cache)
+            generation = self._capabilities_generation
         capabilities = learning_capabilities_reply(self._client._learning_request("capabilities", {}))
         with self._capabilities_lock:
-            self._capabilities_cache = copy.deepcopy(capabilities)
-            self._capabilities_fetched_at = time.monotonic()
+            if self._capabilities_generation == generation:
+                self._capabilities_cache = copy.deepcopy(capabilities)
+                self._capabilities_fetched_at = time.monotonic()
         return copy.deepcopy(capabilities)
 
     def call(self, operation: str, payload: dict | None = None) -> dict:

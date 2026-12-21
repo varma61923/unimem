@@ -2117,7 +2117,9 @@ async def holdout_assign(
         ).all()
     )
 
-    pinned_ids = {str(p) for p in (pinned or [])}
+    if pinned is not None and (not isinstance(pinned, list) or any(not isinstance(p, str) for p in pinned)):
+        raise ValueError("pinned must be a list of trace id strings")
+    pinned_ids = set(pinned or [])
     decisions = []
     already_pinned = []
     for row in valid:
@@ -2229,7 +2231,9 @@ async def holdout_for_results(
     org = await session.get(Organization, org_id)
     if org is None or org.holdout_rate <= 0 or not org.holdout_salt:
         return {}
-    pinned_ids = {str(p) for p in (pinned or [])}
+    if pinned is not None and (not isinstance(pinned, list) or any(not isinstance(p, str) for p in pinned)):
+        raise ValueError("pinned must be a list of trace id strings")
+    pinned_ids = set(pinned or [])
     measurable = [t for t in traces if isinstance(t, dict) and t.get("id") and t["id"] not in pinned_ids]
     ids = [t["id"] for t in measurable]
     if not ids:

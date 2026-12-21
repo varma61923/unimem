@@ -661,7 +661,10 @@ def add_rest_routes(
         pattern = _text(payload.get("pattern"))
         if not pattern:
             return _json_error(400, "bad_request", "pattern is required")
-        regex = bool(payload.get("regex", False))
+        raw_regex = payload.get("regex", False)
+        if type(raw_regex) is not bool:
+            return _json_error(400, "bad_request", "regex must be true or false")
+        regex = raw_regex
         try:
             limit = int(payload.get("limit", 100))
         except (TypeError, ValueError, OverflowError):
@@ -714,6 +717,13 @@ def add_rest_routes(
         outcome = payload.get("outcome")
         if outcome is not None and not isinstance(outcome, dict):
             return _json_error(400, "bad_request", "outcome must be a JSON object")
+        raw_tags = payload.get("tags")
+        if raw_tags is not None and not (
+            isinstance(raw_tags, str)
+            or (isinstance(raw_tags, list) and all(isinstance(item, str) for item in raw_tags))
+        ):
+            return _json_error(400, "bad_request", "tags must be a string or list of strings")
+        parsed_tags = _tags(raw_tags) if raw_tags is not None else None
         try:
             async with session_scope(session_factory, org_id=authenticated.org_id) as session:
                 amended = await crud.amend_trace(
@@ -725,7 +735,7 @@ def add_rest_routes(
                     title=payload.get("title"),
                     context_text=payload.get("context_text"),
                     solution_text=payload.get("solution_text"),
-                    tags=_tags(payload.get("tags")) if "tags" in payload else None,
+                    tags=parsed_tags,
                     outcome=outcome,
                     actor=_actor(authenticated),
                     idempotency_key=_text(payload.get("idempotency_key")) or None,
@@ -803,6 +813,8 @@ def add_rest_routes(
         pinned = payload.get("pinned")
         if not isinstance(trace_ids, list) or not occasion_id:
             return _json_error(400, "bad_request", "trace_ids (list) and occasion_id are required")
+        if pinned is not None and (not isinstance(pinned, list) or any(not isinstance(item, str) for item in pinned)):
+            return _json_error(400, "bad_request", "pinned must be a list of trace id strings")
         try:
             async with session_scope(session_factory, org_id=authenticated.org_id) as session:
                 result = await crud.holdout_assign(
@@ -1124,12 +1136,20 @@ def add_rest_routes(
         if not url:
             return _json_error(400, "bad_request", "url is required")
         raw_events = payload.get("events")
-        if raw_events is not None and (
-            not isinstance(raw_events, list) or any(not isinstance(item, str) for item in raw_events)
-        ):
-            return _json_error(400, "bad_request", "events must be a list of event type names")
-        chosen_events = [item.strip() for item in raw_events if item.strip()] if raw_events else None
+        if raw_events is not None:
+            if not isinstance(raw_events, list) or any(not isinstance(item, str) for item in raw_events):
+                return _json_error(400, "bad_request", "events must be a list of event type names")
+            chosen_events = [item.strip() for item in raw_events if item.strip()]
+            if not chosen_events:
+                return _json_error(400, "bad_request", "events must contain at least one event type")
+        else:
+            chosen_events = None
         try:
+            await events.validate_destination(
+                url,
+                allowlist=config.webhook_allowlist(),
+                allow_insecure_http=config.webhook_allow_insecure_http,
+            )
             async with session_scope(session_factory, org_id=authenticated.org_id) as session:
                 endpoint, secret = await events.add_endpoint(
                     session,
@@ -1190,10 +1210,19 @@ def add_rest_routes(
             return _json_error(400, "bad_request", "enabled must be true or false")
 
         new_url = payload.get("url")
-        if "url" in payload and (not isinstance(new_url, str) or not new_url.strip()):
-            return _json_error(400, "bad_request", "url must be a nonempty string")
+        validated_url = None
+        if "url" in payload:
+            if not isinstance(new_url, str) or not new_url.strip():
+                return _json_error(400, "bad_request", "url must be a nonempty string")
+            validated_url = new_url.strip()
 
         try:
+            if validated_url is not None:
+                await events.validate_destination(
+                    validated_url,
+                    allowlist=config.webhook_allowlist(),
+                    allow_insecure_http=config.webhook_allow_insecure_http,
+                )
             async with session_scope(session_factory, org_id=authenticated.org_id) as session:
                 endpoint = await _find_webhook_endpoint(session, authenticated.org_id, endpoint_id)
                 if endpoint is None:
@@ -1202,14 +1231,10 @@ def add_rest_routes(
                     endpoint.events = chosen_events
                 if "enabled" in payload:
                     endpoint.enabled = enabled
-                if "url" in payload:
-                    url = new_url.strip()
-                    await events.validate_destination(
-                        url,
-                        allowlist=config.webhook_allowlist(),
-                        allow_insecure_http=config.webhook_allow_insecure_http,
+                if validated_url is not None:
+                    endpoint.url = events.encrypt_destination(
+                        config.cipher(), authenticated.org_id, endpoint.id, validated_url
                     )
-                    endpoint.url = events.encrypt_destination(config.cipher(), authenticated.org_id, endpoint.id, url)
                 changed = sorted(payload)
                 await audit.record(
                     session,
@@ -1299,6 +1324,9 @@ def add_rest_routes(
         )
         if denied is not None:
             return denied
+        raw_include_matches = payload.get("include_matches", True)
+        if type(raw_include_matches) is not bool:
+            return _json_error(400, "bad_request", "include_matches must be true or false")
         try:
             async with session_scope(session_factory, org_id=authenticated.org_id) as session:
                 result = await crud.commons_overlap(
@@ -1306,7 +1334,7 @@ def add_rest_routes(
                     authenticated.org_id,
                     payload.get("failures") or [],
                     threshold=payload.get("threshold", commons.DEFAULT_COMMONS_THRESHOLD),
-                    include_matches=bool(payload.get("include_matches", True)),
+                    include_matches=raw_include_matches,
                     agent_type=_text(payload.get("agent_type")),
                 )
         except (commons.CommonsInputError, EntitlementExceeded, ValueError) as exc:

@@ -32,7 +32,15 @@ const performList = async (z, bundle) => {
     id: v.trace_id || `verdict-${idx}`,
     event_id: v.trace_id || `verdict-${idx}`,
     type: 'experiment.verdict',
-    data: v,
+    data: {
+      trace_id: v.trace_id,
+      verdict: v.verdict,
+      effect: v.effect,
+      p_value: v.p_value,
+      n_treated: v.n_injected !== undefined ? v.n_injected : v.n_treated,
+      n_control: v.n_withheld !== undefined ? v.n_withheld : v.n_control,
+      underpowered: v.verdict === 'UNDERPOWERED',
+    },
   }));
 };
 

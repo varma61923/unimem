@@ -72,7 +72,11 @@ def _cached_lesson(path: str, stamp: tuple, *, isolated: bool = True) -> tuple[d
     # behind disk IO or YAML decoding. Revalidate before publishing the result.
     stored = copy.deepcopy(fm)
     with _LESSON_CACHE_LOCK:
-        if _identity(path, os.stat(path)) != stamp:
+        try:
+            current_stamp = _identity(path, os.stat(path))
+        except OSError:
+            return fm, body
+        if current_stamp != stamp:
             return fm, body
         prior = _LESSON_CACHE.pop(path, None)
         if prior is not None:

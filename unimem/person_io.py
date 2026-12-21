@@ -897,8 +897,8 @@ def holder_key(root: str, output: str) -> dict[str, Any]:
     public = credentials.public_key(key)
     filename = paths.safe_prepare_output_path(output)
     fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    windows_acl.make_owner_only(filename)
     with os.fdopen(fd, "wb") as stream:
+        windows_acl.make_owner_only(filename)
         stream.write(key)
         stream.flush()
         os.fsync(stream.fileno())

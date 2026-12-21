@@ -61,10 +61,10 @@ TRIGGER_DDL = (
     CREATE OR REPLACE FUNCTION holdout_evidence_bump_delete() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
     BEGIN
-        INSERT INTO holdout_evidence_revisions(org_id, salt, revision)
-        SELECT org_id, salt, 1 FROM (SELECT DISTINCT org_id, salt FROM old_rows) AS changed
-        ON CONFLICT (org_id, salt) DO UPDATE
-        SET revision = holdout_evidence_revisions.revision + 1;
+        UPDATE holdout_evidence_revisions AS r
+        SET revision = r.revision + 1
+        FROM (SELECT DISTINCT org_id, salt FROM old_rows) AS changed
+        WHERE r.org_id = changed.org_id AND r.salt = changed.salt;
         RETURN NULL;
     END
     $$

@@ -6,23 +6,81 @@ const net = require('node:net');
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 
+const parseIpv6Groups = (rawHost) => {
+  const cleaned = String(rawHost || '').toLowerCase().replace(/^\[|\]$/g, '').split('%', 1)[0];
+  if (!cleaned.includes(':')) return null;
+  let working = cleaned;
+  const lastColon = working.lastIndexOf(':');
+  const tail = working.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const octets = tail.split('.');
+    if (octets.length !== 4 || octets.some((o) => !/^\d{1,3}$/.test(o) || Number(o) > 255)) return null;
+    const n = octets.map(Number);
+    working = `${working.slice(0, lastColon + 1)}${((n[0] << 8) | n[1]).toString(16)}:${((n[2] << 8) | n[3]).toString(16)}`;
+  }
+  const halves = working.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  if (halves.length === 1 && left.length !== 8) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 0) return null;
+  const parts = halves.length === 2 ? [...left, ...new Array(missing).fill('0'), ...right] : left;
+  if (parts.length !== 8 || parts.some((p) => !/^[0-9a-f]{1,4}$/.test(p))) return null;
+  return parts.map((p) => parseInt(p, 16));
+};
+
+const isLinkLocalOrMetadataV4 = (a, b) => a === 169 && b === 254;
+
 const isLinkLocalOrMetadata = (hostname) => {
-  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
-  const mappedDotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host);
-  const v4 = mappedHex
-    ? [
-        parseInt(mappedHex[1], 16) >> 8,
-        parseInt(mappedHex[1], 16) & 255,
-        parseInt(mappedHex[2], 16) >> 8,
-        parseInt(mappedHex[2], 16) & 255,
-      ].join('.')
-    : mappedDotted
-      ? mappedDotted[1]
-      : host;
-  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(v4)) return true;
-  if (/^fe[89ab][0-9a-f]:/.test(host)) return true;
-  return host === 'fd00:ec2::254';
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').split('%', 1)[0];
+  const v4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4Match) return isLinkLocalOrMetadataV4(Number(v4Match[1]), Number(v4Match[2]));
+  const groups = parseIpv6Groups(host);
+  if (!groups) return false;
+  if ((groups[0] & 0xffc0) === 0xfe80) return true;
+  if (
+    groups[0] === 0xfd00 &&
+    groups[1] === 0x0ec2 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0 &&
+    groups[6] === 0 &&
+    groups[7] === 0x0254
+  ) {
+    return true;
+  }
+  if (
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    (groups[5] === 0 || groups[5] === 0xffff)
+  ) {
+    return isLinkLocalOrMetadataV4(groups[6] >> 8, groups[6] & 0xff);
+  }
+  if (
+    groups[0] === 0x0064 &&
+    groups[1] === 0xff9b &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0
+  ) {
+    return isLinkLocalOrMetadataV4(groups[6] >> 8, groups[6] & 0xff);
+  }
+  if (groups[0] === 0x2002) return isLinkLocalOrMetadataV4(groups[1] >> 8, groups[1] & 0xff);
+  return false;
+};
+
+const encodePathSegment = (raw, fieldName = 'identifier') => {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (!value || value === '.' || value === '..') {
+    throw new Error(`${fieldName} must be a non-empty path segment`);
+  }
+  return encodeURIComponent(value);
 };
 
 const createValidatingLookup = (lookup = dnsLookup) => (hostname, options, callback) => {
@@ -209,7 +267,14 @@ const request = async (z, bundle, { method = 'GET', path, params, body }) => {
   const parsedBase = parseBaseUrl(bundle.authData && bundle.authData.baseUrl);
   await assertSafeBaseUrlResolution(parsedBase);
   const url = `${formatBaseUrl(parsedBase)}${path.startsWith('/') ? path : `/${path}`}`;
-  const options = { method, url, redirect: 'manual', agent: pinnedAgentForUrl };
+  const options = {
+    method,
+    url,
+    redirect: 'manual',
+    agent: pinnedAgentForUrl,
+    timeout: 30000,
+    size: 8 * 1024 * 1024,
+  };
   if (params && Object.keys(params).length > 0) {
     options.params = params;
   }
@@ -257,7 +322,9 @@ const handleApiError = (response, z) => {
     const retryAfter = Number.parseInt(response.getHeader('Retry-After') || '1', 10);
     throw new z.errors.ThrottledError(`UniMem rate limited: ${detail}`, Number.isFinite(retryAfter) ? retryAfter : 1);
   }
-  throw new z.errors.Error(String(detail), String(code), response.status);
+  const err = new z.errors.Error(String(detail), String(code), response.status);
+  err.status = response.status;
+  throw err;
 };
 
 module.exports = {
@@ -266,6 +333,7 @@ module.exports = {
   assertSafeBaseUrlResolution,
   createValidatingLookup,
   pinnedAgentForUrl,
+  encodePathSegment,
   parseCsv,
   parseJson,
   booleanValue,

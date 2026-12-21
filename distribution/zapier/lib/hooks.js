@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 
-const { parseCsv, request } = require('./client');
+const { encodePathSegment, parseCsv, request } = require('./client');
 
 const SIGNATURE_TOLERANCE_SECONDS = 300;
 
@@ -37,7 +37,10 @@ const verifyWebhookSignature = (bundle) => {
   if (typeof body !== 'string') {
     throw new Error('UniMem webhook signature cannot be verified because the exact raw request body is unavailable');
   }
-  const header = headerValue(rawRequest.headers || (bundle.cleanedRequest || {}).headers, 'x-unimem-signature');
+  const rawHeaders = rawRequest.headers && Object.keys(rawRequest.headers).length > 0
+    ? rawRequest.headers
+    : (bundle.cleanedRequest || {}).headers;
+  const header = headerValue(rawHeaders, 'x-unimem-signature');
   const parts = {};
   for (const piece of header.split(',')) {
     const idx = piece.indexOf('=');
@@ -158,7 +161,7 @@ const makeWebhookParser = ({ hydrateByDefault = false, preferTraceId = false } =
     try {
       result.trace = await request(z, bundle, {
         method: 'GET',
-        path: `/api/v1/traces/${encodeURIComponent(data.trace_id)}`,
+        path: `/api/v1/traces/${encodePathSegment(data.trace_id, 'trace_id')}`,
       });
     } catch (_err) {
       // Trace may be quarantined or deleted; still deliver event metadata.

@@ -83,7 +83,7 @@ class UniMemChatHistory extends BaseChatHistory {
 				body: {
 					space: this.sessionId,
 					session: this.sessionId,
-					limit: Math.max(1, Math.min(500, this.windowSize * 2 - messages.length)),
+					limit: Math.max(1, Math.min(500, this.windowSize * 2)),
 					tail: true,
 				},
 			});
@@ -104,10 +104,12 @@ class UniMemChatHistory extends BaseChatHistory {
 			return messages;
 		}
 
+		const desiredCount = Math.max(1, Math.min(1000, this.windowSize * 2));
+		const fetchLimit = Math.min(1000, Math.max(desiredCount * 4, 100));
 		const found = await uniMemRequest(this.context, 'POST', '/v1/memory/record-search', {
 			body: {
 				query: '',
-				limit: Math.max(1, Math.min(1000, this.windowSize * 2 - messages.length)),
+				limit: fetchLimit,
 				tail: true,
 				context,
 			},
@@ -121,7 +123,8 @@ class UniMemChatHistory extends BaseChatHistory {
 					rec.id.startsWith('msg-') &&
 					rec.payload?.session_id === this.sessionId,
 			)
-			.sort((a, b) => (a.payload?.seq ?? 0) - (b.payload?.seq ?? 0));
+			.sort((a, b) => (a.payload?.seq ?? 0) - (b.payload?.seq ?? 0))
+			.slice(-desiredCount);
 
 		for (const ep of episodes) {
 			const text = ep.payload?.text ?? '';
@@ -227,20 +230,55 @@ class UniMemChatHistory extends BaseChatHistory {
 			if (targets.length === 0) {
 				return;
 			}
-			for (const rec of targets) {
-				await uniMemRequest(this.context, 'POST', '/v1/memory/record-forget', {
-					body: {
-						id: rec.id,
-						reason: 'n8n_memory_clear',
-						context,
-					},
-				});
+			const deleteConcurrency = 8;
+			for (let idx = 0; idx < targets.length; idx += deleteConcurrency) {
+				const slice = targets.slice(idx, idx + deleteConcurrency);
+				await Promise.all(
+					slice.map((rec) =>
+						uniMemRequest(this.context, 'POST', '/v1/memory/record-forget', {
+							body: {
+								id: rec.id,
+								reason: 'n8n_memory_clear',
+								context,
+							},
+						}),
+					),
+				);
 			}
 		}
 		throw new NodeOperationError(
 			this.context.getNode(),
 			'UniMem memory clear did not converge after 100,000 records',
 		);
+	}
+}
+
+class UniMemWindowedChatMemory extends WindowedChatMemory {
+	constructor(
+		private readonly history: UniMemChatHistory,
+		private readonly maxTurns: number,
+	) {
+		super(history, { windowSize: maxTurns });
+	}
+
+	async loadMessages(): Promise<Message[]> {
+		const allMessages = await this.history.getMessages();
+		if (allMessages.length === 0) {
+			return [];
+		}
+		const maxMessages = this.maxTurns * 2;
+		const hasLeadingProfile =
+			allMessages[0].role === 'system' &&
+			allMessages[0].content.some(
+				(part) =>
+					part.type === 'text' &&
+					typeof (part as { text?: string }).text === 'string' &&
+					(part as { text: string }).text.startsWith('UniMem governed profile:\n'),
+			);
+		if (!hasLeadingProfile) {
+			return allMessages.slice(-maxMessages);
+		}
+		return [allMessages[0], ...allMessages.slice(1).slice(-maxMessages)];
 	}
 }
 
@@ -341,6 +379,17 @@ export class UniMemMemory implements INodeType {
 			const deploymentMode = this.getNodeParameter('backendMode', itemIndex, 'hub') as
 				| 'hub'
 				| 'gateway';
+			const credentials = (await this.getCredentials('uniMemApi')) as {
+				deploymentMode?: 'hub' | 'gateway';
+			};
+			const credMode = credentials.deploymentMode ?? 'hub';
+			if (credMode !== deploymentMode) {
+				throw new NodeOperationError(
+					this.getNode(),
+					`UniMem Memory Backend Mode is "${deploymentMode}", but credentials are configured for "${credMode}"`,
+					{ itemIndex },
+				);
+			}
 
 			const history = new UniMemChatHistory(
 				this,
@@ -352,9 +401,12 @@ export class UniMemMemory implements INodeType {
 				captureTurns,
 				deploymentMode,
 			);
-			const memory = new WindowedChatMemory(history, { windowSize });
+			const memory = new UniMemWindowedChatMemory(history, windowSize);
 			return supplyMemory(this, memory);
 		} catch (error) {
+			if (error instanceof NodeOperationError) {
+				throw new NodeOperationError(this.getNode(), error as Error, { itemIndex });
+			}
 			throw new NodeApiError(this.getNode(), error as JsonObject, { itemIndex });
 		}
 	}

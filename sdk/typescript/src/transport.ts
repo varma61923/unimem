@@ -82,15 +82,15 @@ export function validatingLookupWith(system: LookupFunction = systemLookup as Lo
       }
       let normalized: string | LookupAddress[] = address;
       let normalizedFamily = family;
-      if (options.all && !Array.isArray(address)) {
+      if (Array.isArray(address) && address.length === 0) {
+        const empty = new Error(`gateway hostname ${hostname} resolved no usable addresses`) as NodeJS.ErrnoException;
+        empty.code = "ENOTFOUND";
+        lookupError(callback, options, empty);
+        return;
+      }
+      if (options?.all && !Array.isArray(address)) {
         normalized = [{address, family: family ?? 0}];
-      } else if (!options.all && Array.isArray(address)) {
-        if (address.length === 0) {
-          const empty = new Error(`gateway hostname ${hostname} resolved no usable addresses`) as NodeJS.ErrnoException;
-          empty.code = "ENOTFOUND";
-          lookupError(callback, options, empty);
-          return;
-        }
+      } else if (!options?.all && Array.isArray(address)) {
         normalized = address[0].address;
         normalizedFamily = address[0].family;
       }

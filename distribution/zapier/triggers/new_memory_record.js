@@ -1,9 +1,9 @@
-const { parseCsv, request } = require('../lib/client');
+const { integerValue, parseCsv, request } = require('../lib/client');
 
 const perform = async (z, bundle) => {
   const body = {
     query: bundle.inputData.query || '',
-    limit: bundle.inputData.limit || 20,
+    limit: integerValue(bundle.inputData.limit, 'limit', 20),
     tail: true,
   };
   const context = parseCsv(bundle.inputData.context);

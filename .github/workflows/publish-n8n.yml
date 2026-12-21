@@ -26,6 +26,8 @@ jobs:
         working-directory: distribution/n8n
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
@@ -41,8 +43,19 @@ jobs:
         run: npm run build
       - name: Run unit tests
         run: npm test
+      - name: Verify tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/n8n-v')
+        run: |
+          EXPECTED="${GITHUB_REF_NAME#n8n-v}"
+          ACTUAL="$(node -p "require('./package.json').version")"
+          if [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "Tag version ($EXPECTED) does not match package.json version ($ACTUAL)" >&2
+            exit 1
+          fi
       - name: Pack tarball and check contents
-        run: npm pack
+        run: |
+          TARBALL="$(npm pack --silent | tail -n 1)"
+          tar -tzf "$TARBALL" | head -n 50
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: n8n-nodes-unimem-pkg
@@ -68,5 +81,10 @@ jobs:
           path: pkg/
       - name: Publish with npm provenance (OIDC Trusted Publishing)
         run: |
-          npm install --global "npm@^11.15.0"
-          npm publish pkg/*.tgz --provenance --access public
+          npm install --global "npm@11.15.0"
+          set -- pkg/*.tgz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "Expected exactly one tarball in pkg/, found $#" >&2
+            exit 1
+          fi
+          npm publish "$1" --provenance --access public

@@ -1,7 +1,7 @@
 import type { IDataObject, IExecuteFunctions } from 'n8n-workflow';
 import { NodeOperationError } from 'n8n-workflow';
 
-import { parseCsv, parseJsonInput, uniMemRequest } from '../GenericFunctions';
+import { parseCsv, uniMemRequest } from '../GenericFunctions';
 import {
 	buildContextList,
 	optionalJsonObject,
@@ -74,11 +74,18 @@ export async function executeMemory(
 			if (context) body.context = context;
 			return uniMemRequest(this, 'POST', '/v1/memory/record-forget', { body, itemIndex: i });
 		}
-		case 'recordReapDue':
+		case 'recordReapDue': {
+			const limit = (opts.limit as number) ?? 16;
+			if (limit < 1 || limit > 100) {
+				throw new NodeOperationError(this.getNode(), 'Limit for recordReapDue must be between 1 and 100', {
+					itemIndex: i,
+				});
+			}
 			return uniMemRequest(this, 'POST', '/v1/memory/record-reap-due', {
-				body: { limit: (opts.limit as number) ?? 16 },
+				body: { limit },
 				itemIndex: i,
 			});
+		}
 		case 'add': {
 			const body: IDataObject = {
 				text: this.getNodeParameter('text', i) as string,
@@ -163,10 +170,7 @@ export async function executeMemory(
 			if (context) body.context = context;
 			return uniMemRequest(this, 'POST', '/v1/memory/team-read', { body, itemIndex: i });
 		}
-		default: {
-			const parsed = parseJsonInput(this, opts.payloadJson, 'Payload', i);
-			void parsed;
+		default:
 			return {};
-		}
 	}
 }

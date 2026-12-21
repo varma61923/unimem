@@ -17,7 +17,7 @@ COPY unimem/ ./unimem/
 COPY hub/ ./hub/
 RUN pip install --no-deps -e . \
     && useradd --create-home --uid 10001 hub \
-    && chown -R hub:hub /app
+    && chmod -R u=rwX,go=rX /app
 
 USER hub
 EXPOSE 8420

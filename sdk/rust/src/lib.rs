@@ -40,18 +40,20 @@ fn validate_resolved_endpoint(url: &Url) -> Result<()> {
 struct ValidatingResolver;
 impl Resolve for ValidatingResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let host=name.as_str().to_owned();
+        let host = name.as_str().to_owned();
         Box::pin(async move {
-            let addresses=(host.as_str(),0).to_socket_addrs()?.collect::<Vec<_>>();
+            let addresses = tokio::task::spawn_blocking(move || (host.as_str(), 0).to_socket_addrs().map(|iter| iter.collect::<Vec<_>>()))
+                .await
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))??;
             if addresses.is_empty() {
-                return Err(std::io::Error::new(std::io::ErrorKind::NotFound,"gateway hostname resolved no usable addresses").into());
+                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gateway hostname resolved no usable addresses").into());
             }
             for address in &addresses {
                 if metadata_or_link_local(address.ip()) {
-                    return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"refusing link-local or cloud-metadata address").into());
+                    return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "refusing link-local or cloud-metadata address").into());
                 }
             }
-            let output:Addrs=Box::new(addresses.into_iter());
+            let output: Addrs = Box::new(addresses.into_iter());
             Ok(output)
         })
     }
@@ -87,9 +89,8 @@ impl MemoryClient {
     fn request(&self,category:&str,operation:&str,mut data:Value)->Result<Value>{
         let map=data.as_object_mut().ok_or("Request must be a JSON object")?;
         map.insert("context".into(),json!(self.context));
-        let endpoint=format!("{}/v1/{category}/{operation}",self.base);
-        validate_resolved_endpoint(&Url::parse(&endpoint)?)?;
-        let mut request=if category=="learning" && matches!(operation,"capabilities"|"status") {
+        let endpoint = format!("{}/v1/{category}/{operation}", self.base);
+        let mut request = if category == "learning" && matches!(operation, "capabilities" | "status") {
             let query:Vec<(&str,&str)>=self.context.iter().map(|label|("context",label.as_str())).collect();
             let mut request=self.http.get(endpoint).query(&query);
             if let Some(experiment)=data.get("experiment_id") {request=request.query(&[("experiment_id",experiment.as_str().ok_or("Experiment must be a string")?)]);}

@@ -1,6 +1,7 @@
 import type { IDataObject, IExecuteFunctions } from 'n8n-workflow';
 
-import { parseJsonInput, uniMemRequest } from '../GenericFunctions';
+import { uniMemRequest } from '../GenericFunctions';
+import { requireJsonArray, requireJsonObject } from './common';
 
 export async function executeGateway(
 	this: IExecuteFunctions,
@@ -11,7 +12,7 @@ export async function executeGateway(
 
 	switch (operation) {
 		case 'conversationAdd': {
-			const messages = parseJsonInput(
+			const messages = requireJsonArray(
 				this,
 				this.getNodeParameter('messagesJson', i),
 				'Messages',
@@ -22,7 +23,7 @@ export async function executeGateway(
 				body: {
 					space: (opts.space as string) || sessionId,
 					session: sessionId,
-					messages: messages as IDataObject,
+					messages,
 				},
 				itemIndex: i,
 			});
@@ -57,8 +58,10 @@ export async function executeGateway(
 			});
 		}
 		case 'conversationSessions': {
-			const qs: IDataObject = { limit: (opts.limit as number) ?? 20 };
-			if (opts.space) qs.space = opts.space;
+			const qs: IDataObject = {
+				space: (opts.space as string) || 'default',
+				limit: (opts.limit as number) ?? 20,
+			};
 			return uniMemRequest(this, 'GET', '/v1/conversation/sessions', { qs, itemIndex: i });
 		}
 		case 'workingMemory': {
@@ -88,14 +91,14 @@ export async function executeGateway(
 			});
 		}
 		case 'episode': {
-			const episode = parseJsonInput(
+			const episode = requireJsonObject(
 				this,
 				this.getNodeParameter('episodeJson', i),
 				'Episode',
 				i,
 			);
 			return uniMemRequest(this, 'POST', '/v1/episode', {
-				body: episode as IDataObject,
+				body: episode,
 				itemIndex: i,
 			});
 		}

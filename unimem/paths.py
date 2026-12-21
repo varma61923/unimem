@@ -176,6 +176,33 @@ def windows_handle_change_time_ns(handle: int) -> int | None:
     return int((info.ChangeTime - 116444736000000000) * 100)
 
 
+def _windows_long_path(path: str) -> str:
+    value = os.fspath(path)
+    if os.name != "nt" or value.startswith("\\\\?\\") or len(value) < 248:
+        return value
+    normalized = os.path.abspath(value).replace("/", "\\")
+    if normalized.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + normalized[2:]
+    return "\\\\?\\" + normalized
+
+
+def is_link_or_junction(path: str | os.PathLike[str]) -> bool:
+    """Return True for POSIX/Windows symlinks and Windows NTFS junctions/reparse mounts."""
+    value = os.fspath(path)
+    if os.path.islink(value):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None and isjunction(value):
+        return True
+    if os.name == "nt":
+        try:
+            attrs = getattr(os.lstat(value), "st_file_attributes", 0)
+        except OSError:
+            return False
+        return bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    return False
+
+
 def windows_file_change_time_ns(path: str) -> int | None:
     """Windows FILE_BASIC_INFO ChangeTime, or None off Windows.
 
@@ -186,7 +213,7 @@ def windows_file_change_time_ns(path: str) -> int | None:
         return None
     ctypes, wintypes, kernel32, _basic, _standard, _file_id, _stat_basic, _byname = _windows_file_api()
     handle = kernel32.CreateFileW(
-        os.fspath(path),
+        _windows_long_path(path),
         0x80,  # FILE_READ_ATTRIBUTES
         0x7,  # share read/write/delete
         None,
@@ -222,7 +249,7 @@ def _windows_file_cache_identity(path: str) -> tuple[int, int, int, int, int]:
         # target, so those rare paths use the handle query below to preserve
         # os.stat() follow-semantics.
         info = stat_basic_info()
-        if get_by_name(os.fspath(path), 3, ctypes.byref(info), ctypes.sizeof(info)):
+        if get_by_name(_windows_long_path(path), 3, ctypes.byref(info), ctypes.sizeof(info)):
             if not info.FileAttributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
                 inode = info.FileId128.LowPart | (info.FileId128.HighPart << 64)
                 return (
@@ -234,10 +261,10 @@ def _windows_file_cache_identity(path: str) -> tuple[int, int, int, int, int]:
                 )
         else:
             error = ctypes.get_last_error()
-            if error not in (2, 3):  # not file/path-not-found: preserve precise failure below
+            if error not in (1, 2, 3, 50, 87, 124):  # fallback when API is unsupported or path missing
                 raise ctypes.WinError(error)
     handle = kernel32.CreateFileW(
-        os.fspath(path),
+        _windows_long_path(path),
         0x80,  # FILE_READ_ATTRIBUTES
         0x7,  # share read/write/delete
         None,
@@ -381,7 +408,7 @@ def _canonical_realpath(path: str) -> str:
     if os.name == "nt":
         if resolved.startswith("\\\\?\\UNC\\"):
             resolved = "\\\\" + resolved[8:]
-        elif resolved.startswith("\\\\?\\"):
+        elif resolved.startswith("\\\\?\\") and len(resolved) >= 6 and resolved[4].isalpha() and resolved[5] == ":":
             resolved = resolved[4:]
     return resolved
 
@@ -483,17 +510,17 @@ def safe_prepare_output_path(out_path: str, allow_unlink_leaf: bool = True) -> s
     for comp in parts:
         if comp == os.sep:
             continue
-        if os.path.islink(comp):
+        if is_link_or_junction(comp):
             raise PathTraversalError(f"refusing to write through symlinked directory: {comp!r}")
 
     if parent_dir and not os.path.exists(parent_dir):
         os.makedirs(parent_dir, exist_ok=True)
-        if os.path.islink(parent_dir):
+        if is_link_or_junction(parent_dir):
             raise PathTraversalError(f"refusing to write through symlinked directory: {parent_dir!r}")
 
-    if os.path.islink(norm_path) or os.path.islink(str(out_path)):
+    if is_link_or_junction(norm_path) or is_link_or_junction(str(out_path)):
         if allow_unlink_leaf:
-            target_to_unlink = norm_path if os.path.islink(norm_path) else str(out_path)
+            target_to_unlink = norm_path if is_link_or_junction(norm_path) else str(out_path)
             try:
                 os.unlink(target_to_unlink)
             except OSError as exc:

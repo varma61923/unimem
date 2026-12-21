@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 import threading
 import uuid
 from collections import OrderedDict
@@ -149,7 +150,10 @@ _EVENT_LOG_GUARD_BYTES = 64
 
 
 def _parse_event_line(line: bytes) -> dict | None:
-    text = line.decode("utf-8").strip()
+    try:
+        text = line.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None
     if not text:
         return None
     try:
@@ -163,18 +167,23 @@ def _signing_stamp(root: str) -> tuple[tuple[int, int, int, int, int, int] | Non
     memory = paths.memory_dir(root)
     stamps: list[tuple[int, int, int, int, int, int] | None] = []
     for name in ("origin-signing.json", ".origin-key", ".origin-ed25519-key"):
+        target = os.path.join(memory, name)
         try:
-            info = os.lstat(os.path.join(memory, name))
-        except FileNotFoundError:
+            info = os.lstat(target)
+            identity = (
+                (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+                if stat.S_ISLNK(info.st_mode)
+                else paths.file_cache_identity(target, info)
+            )
+        except OSError:
             stamps.append(None)
         else:
-            stamps.append((*paths.file_cache_identity(os.path.join(memory, name), info), info.st_mode))
+            stamps.append((*identity, info.st_mode))
     return tuple(stamps)
 
 
 def _event_rows(root: str, path: str) -> list[dict]:
     key = os.path.abspath(path)
-    signing_stamp = _signing_stamp(root)
     try:
         stat_info = os.stat(path)
         identity = paths.file_cache_identity(path, stat_info)
@@ -182,6 +191,7 @@ def _event_rows(root: str, path: str) -> list[dict]:
         with _EVENT_LOGS_LOCK:
             _EVENT_LOGS.pop(key, None)
         return []
+    signing_stamp = _signing_stamp(root)
     with _EVENT_LOGS_LOCK:
         index = _EVENT_LOGS.get(key)
         if (
@@ -247,7 +257,7 @@ def _event_rows(root: str, path: str) -> list[dict]:
         index.rows.extend(added)
         index.offset += len(committed)
         if committed:
-            index.guard = committed[-_EVENT_LOG_GUARD_BYTES:]
+            index.guard = (index.guard + committed)[-_EVENT_LOG_GUARD_BYTES:]
         current_identity = paths.file_cache_identity(path, info)
         index.mtime_ns, index.ctime_ns = current_identity[2], current_identity[3]
         index.signing_stamp = signing_stamp

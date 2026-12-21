@@ -180,11 +180,12 @@ export const memoryFields: INodeProperties[] = [
 		type: 'options',
 		options: [
 			{ name: 'Directive', value: 'directive' },
+			{ name: 'Entity', value: 'entity' },
 			{ name: 'Episode', value: 'episode' },
 			{ name: 'Fact', value: 'fact' },
 			{ name: 'Lesson', value: 'lesson' },
-			{ name: 'Preference', value: 'preference' },
-			{ name: 'Procedure', value: 'procedure' },
+			{ name: 'Observation', value: 'observation' },
+			{ name: 'Profile', value: 'profile' },
 		],
 		default: 'fact',
 		displayOptions: {
@@ -380,7 +381,6 @@ export const memoryFields: INodeProperties[] = [
 					'reflect',
 					'search',
 					'memoryOutcome',
-					'teamRead',
 				],
 			},
 		},

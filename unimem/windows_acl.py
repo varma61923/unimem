@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import os
 from ctypes import wintypes
+from functools import lru_cache
 
 _SE_FILE_OBJECT = 1
 _OWNER_SECURITY_INFORMATION = 0x00000001
@@ -22,11 +23,14 @@ _TOKEN_USER = 1
 _ERROR_INSUFFICIENT_BUFFER = 122
 _SDDL_REVISION_1 = 1
 _ACCESS_ALLOWED_ACE_TYPE = 0
+_STANDARD_ACE_TYPES = frozenset((0, 1, 2, 3))
+_GENERIC_ALL_FILE_MASK = 0x001F01FF
 _SYSTEM_SID = "S-1-5-18"
 _ADMINISTRATORS_SID = "S-1-5-32-544"
 _OWNER_PSEUDO_SIDS = {"S-1-3-0", "S-1-3-4"}  # CREATOR OWNER / OWNER RIGHTS
 
 
+@lru_cache(maxsize=1)
 def _configure() -> tuple:
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
@@ -139,11 +143,14 @@ class _ACL_SIZE_INFORMATION(ctypes.Structure):
 
 def _security_path(path: str) -> str:
     value = os.fspath(path)
-    if len(value) < 248 or value.startswith("\\\\?\\"):
+    if value.startswith("\\\\?\\"):
         return value
-    if value.startswith("\\\\"):
-        return "\\\\?\\UNC\\" + value[2:]
-    return "\\\\?\\" + value
+    if len(value) < 248:
+        return value
+    normalized = os.path.abspath(value).replace("/", "\\")
+    if normalized.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + normalized[2:]
+    return "\\\\?\\" + normalized
 
 
 def file_dacl(path: str) -> list[tuple[int, int, str]]:
@@ -165,7 +172,7 @@ def file_dacl(path: str) -> list[tuple[int, int, str]]:
         raise ctypes.WinError(result) from None  # type: ignore[attr-defined]
     try:
         if not dacl.value:
-            return []
+            raise PermissionError(f"file has a NULL DACL (grants full access to Everyone): {path}")
         info = _ACL_SIZE_INFORMATION()
         # AclSizeInformation has enum value 2.
         _winerror(advapi32.GetAclInformation(dacl, ctypes.byref(info), ctypes.sizeof(info), 2))
@@ -176,6 +183,8 @@ def file_dacl(path: str) -> list[tuple[int, int, str]]:
             if ace.value is None:
                 raise PermissionError(f"file DACL entry {index} is unreadable: {path}")
             ace_type = ctypes.c_ubyte.from_address(ace.value).value
+            if ace_type not in _STANDARD_ACE_TYPES:
+                raise PermissionError(f"file DACL entry {index} uses unsupported ACE type {ace_type}: {path}")
             mask = ctypes.c_uint32.from_address(ace.value + 4).value
             sid_address = ace.value + 8
             entries.append((ace_type, mask, _sid_string(sid_address, advapi32, kernel32)))
@@ -301,6 +310,7 @@ def make_owner_only(path: str) -> None:
     if (
         len(existing) == 1
         and existing[0][0] == _ACCESS_ALLOWED_ACE_TYPE
+        and (existing[0][1] & _GENERIC_ALL_FILE_MASK) == _GENERIC_ALL_FILE_MASK
         and existing[0][2] == sid
         and _file_dacl_protected(path)
     ):

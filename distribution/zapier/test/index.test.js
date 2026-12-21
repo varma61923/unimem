@@ -105,7 +105,7 @@ beforeAll(async () => {
         return;
       }
       if (req.url.startsWith('/api/v1/outcomes/fleet')) {
-        res.end(JSON.stringify({ causal: { verdicts: [{ trace_id: 'tr-1', verdict: 'HELPS' }] } }));
+        res.end(JSON.stringify({ causal: { effects: [{ trace_id: 'tr-1', verdict: 'HELPS', n_injected: 12, n_withheld: 10 }] } }));
         return;
       }
       if (req.url === '/api/v1/subjects/sub-1/traces') {
@@ -433,5 +433,15 @@ describe('zapier-unimem integration', () => {
         rawRequest: { content, headers: { 'X-UniMem-Signature': `t=${ts}abc, v1=${sig}` } },
       }),
     ).toThrow('timestamp');
+  });
+
+  it('blocks obfuscated IPv6 metadata addresses and path-traversal segments', () => {
+    const { encodePathSegment } = require('../lib/client');
+    expect(() => normalizeBaseUrl('https://[::169.254.169.254]')).toThrow('link-local');
+    expect(() => normalizeBaseUrl('https://[64:ff9b::169.254.169.254]')).toThrow('link-local');
+    expect(() => normalizeBaseUrl('https://[2002:a9fe:a9fe::1]')).toThrow('link-local');
+    expect(() => encodePathSegment('..', 'trace_id')).toThrow('path segment');
+    expect(() => encodePathSegment('.', 'trace_id')).toThrow('path segment');
+    expect(() => encodePathSegment('', 'trace_id')).toThrow('path segment');
   });
 });

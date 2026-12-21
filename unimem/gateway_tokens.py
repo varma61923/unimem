@@ -69,12 +69,12 @@ def _write(path: str, record: dict) -> None:
     directory = os.path.dirname(path)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".gateway-token-", suffix=".tmp")
     try:
-        from unimem import windows_acl
-
-        # Restrict the empty temporary file before credential bytes enter it;
-        # Windows creation modes do not express DACLs.
-        windows_acl.make_owner_only(tmp)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            from unimem import windows_acl
+
+            # Restrict the empty temporary file before credential bytes enter it;
+            # Windows creation modes do not express DACLs.
+            windows_acl.make_owner_only(tmp)
             json.dump(record, fh, allow_nan=False)
             fh.write("\n")
             fh.flush()

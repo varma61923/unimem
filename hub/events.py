@@ -78,6 +78,7 @@ async def _reject_private_target(
     *,
     resolve=None,
     allowlist: Allowlist | None = None,
+    allow_insecure_http: bool = True,
 ) -> list[str]:
     try:
         parsed = urlsplit(url)
@@ -88,13 +89,21 @@ async def _reject_private_target(
     hostname = parsed.hostname
     if not hostname:
         raise EventError(f"a webhook endpoint must have a resolvable host, got {url!r}")
+    allowlisted_host = bool(allowlist and allowlist.allows_host(hostname))
+    if parsed.scheme == "http" and not (allow_insecure_http and allowlisted_host):
+        raise EventError(
+            f"a webhook endpoint must be https, got {url!r}. Events carry no "
+            "trace content, but they do carry trace ids and experiment "
+            "verdicts, and plaintext delivery puts those on the wire."
+        )
     # Even an allow-listed hostname is resolved and pinned for this request;
     # the allowlist permits its address class but must not reintroduce DNS
     # rebinding between validation and the actual socket connection.
-    allowlisted_host = bool(allowlist and allowlist.allows_host(hostname))
     resolve = resolve or _default_resolve
     try:
-        addrinfo = await resolve(hostname)
+        addrinfo = await asyncio.wait_for(resolve(hostname), timeout=5.0)
+    except asyncio.TimeoutError:
+        raise EventError(f"timed out resolving webhook host {hostname!r}") from None
     except socket.gaierror as exc:
         raise EventError(f"could not resolve webhook host {hostname!r}: {exc}") from None
     validated_ips: list[str] = []
@@ -106,15 +115,16 @@ async def _reject_private_target(
         if allowlist and allowlist.allows_ip(ip):
             validated_ips.append(raw_ip)
             continue
-        if not allowlisted_host and (
-            any(ip in net for net in _EXTRA_BLOCKED_NETWORKS)
-            or ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-            or not ip.is_global
+        always_blocked = ip.is_link_local or ip.is_unspecified or ip.is_multicast
+        if always_blocked or (
+            not allowlisted_host
+            and (
+                any(ip in net for net in _EXTRA_BLOCKED_NETWORKS)
+                or ip.is_private
+                or ip.is_loopback
+                or ip.is_reserved
+                or not ip.is_global
+            )
         ):
             raise EventError(
                 f"webhook host {hostname!r} resolves to {raw_ip}, a private/"
@@ -300,6 +310,7 @@ def verify_signature(
 
 
 MAX_WEBHOOK_URL_BYTES = 1200
+MAX_WEBHOOK_ENDPOINTS_PER_ORG = 50
 
 
 async def validate_destination(
@@ -318,13 +329,13 @@ async def validate_destination(
     host = (parsed.hostname or "").lower()
     if parsed.scheme == "http" and allow_insecure_http and allowlist and allowlist.allows_host(host):
         pass
-    elif not url.startswith("https://"):
+    elif parsed.scheme != "https":
         raise EventError(
             f"a webhook endpoint must be https, got {url!r}. Events carry no "
             "trace content, but they do carry trace ids and experiment "
             "verdicts, and plaintext delivery puts those on the wire."
         )
-    await _reject_private_target(url, allowlist=allowlist)
+    await _reject_private_target(url, allowlist=allowlist, allow_insecure_http=allow_insecure_http)
 
 
 def encrypt_destination(cipher: EnvelopeCipher, org_id: str, endpoint_id: str, url: str) -> str:
@@ -355,13 +366,25 @@ async def add_endpoint(
     for name in events or []:
         if name not in EVENT_TYPES:
             raise EventError(f"unknown event type {name!r}; known types: " + ", ".join(EVENT_NAMES))
+    from sqlalchemy import func
+
+    existing_count = int(
+        (
+            await session.execute(
+                select(func.count()).select_from(WebhookEndpoint).where(WebhookEndpoint.org_id == org_id)
+            )
+        ).scalar_one()
+        or 0
+    )
+    if existing_count >= MAX_WEBHOOK_ENDPOINTS_PER_ORG:
+        raise EventError(f"maximum of {MAX_WEBHOOK_ENDPOINTS_PER_ORG} webhook endpoints reached for this organization")
 
     identity = str(uuid.uuid4())
     endpoint = WebhookEndpoint(
         id=identity,
         org_id=org_id,
         url=encrypt_destination(cipher, org_id, identity, url),
-        events=sorted(set(events or EVENT_NAMES)),
+        events=sorted(set(EVENT_NAMES if events is None else events)),
     )
     session.add(endpoint)
     await session.flush()
@@ -746,7 +769,12 @@ async def failed_deliveries(session, org_id: str | None = None, limit: int = 50)
     return list(rows.scalars())
 
 
-def http_transport(timeout: float = 10.0, allowlist: Allowlist | None = None):
+def http_transport(
+    timeout: float = 10.0,
+    allowlist: Allowlist | None = None,
+    *,
+    allow_insecure_http: bool = False,
+):
     """The default transport: an HTTPS POST that raises on a bad status.
 
     Hardened against SSRF (CWE-918):
@@ -781,7 +809,7 @@ def http_transport(timeout: float = 10.0, allowlist: Allowlist | None = None):
             raise OSError("DNS returned no addresses for webhook host")
 
     async def _send(url: str, body: str, headers: dict) -> None:
-        addresses = await _reject_private_target(url, allowlist=allowlist)
+        addresses = await _reject_private_target(url, allowlist=allowlist, allow_insecure_http=allow_insecure_http)
         transport = httpx.AsyncHTTPTransport(trust_env=False)
         # httpx keeps the origin hostname for TLS SNI/certificate validation;
         # replacing only httpcore's dialer connects that same origin to the

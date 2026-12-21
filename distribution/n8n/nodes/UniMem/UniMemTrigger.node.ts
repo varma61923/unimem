@@ -10,7 +10,7 @@ import type {
 } from 'n8n-workflow';
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
-import { uniMemRequest } from './GenericFunctions';
+import { encodePathSegment, uniMemRequest } from './GenericFunctions';
 
 const REPLAY_TOLERANCE_SECONDS = 300;
 
@@ -155,7 +155,14 @@ export class UniMemTrigger implements INodeType {
 					? (response.webhooks as IDataObject[])
 					: [];
 				const candidates = webhooks.filter((ep) => ep.matches_url === true);
-				const desiredEvents = this.getNodeParameter('events', []) as string[];
+				let desiredEvents = this.getNodeParameter('events', []) as string[];
+				if (desiredEvents.length === 0) {
+					const catalog = await uniMemRequest(this, 'GET', '/api/v1/webhooks/events');
+					desiredEvents = (Array.isArray(catalog.events) ? catalog.events : [])
+						.map((event) => (event as IDataObject | undefined)?.name)
+						.filter((name): name is string => typeof name === 'string' && name.length > 0)
+						.sort();
+				}
 				const exact = candidates.find((ep) => sameEventSet(ep.events, desiredEvents));
 				const match = exact ?? candidates.find((ep) => ep.enabled === true) ?? candidates[0];
 				if (!match || typeof match.id !== 'string') {
@@ -205,17 +212,23 @@ export class UniMemTrigger implements INodeType {
 				const webhookUrl = this.getNodeWebhookUrl('default');
 				const events = this.getNodeParameter('events', []) as string[];
 				const staticData = this.getWorkflowStaticData('node');
-				const response = await uniMemRequest(this, 'POST', '/api/v1/webhooks', {
-					body: {
-						url: webhookUrl,
-						events,
-					},
-				});
+				const body: IDataObject = { url: webhookUrl };
+				if (events.length > 0) {
+					body.events = events;
+				}
+				const response = await uniMemRequest(this, 'POST', '/api/v1/webhooks', { body });
 				if (!response.id) {
 					return false;
 				}
+				const options = this.getNodeParameter('options', {}) as IDataObject;
+				if (options.verifySignature !== false && (typeof response.secret !== 'string' || !response.secret)) {
+					throw new NodeOperationError(
+						this.getNode(),
+						'UniMem Hub did not return a webhook signing secret',
+					);
+				}
 				staticData.webhookId = response.id;
-				if (typeof response.secret === 'string') {
+				if (typeof response.secret === 'string' && response.secret) {
 					staticData.webhookSecret = response.secret;
 				}
 				return true;
@@ -293,15 +306,19 @@ export class UniMemTrigger implements INodeType {
 			}
 		}
 
-		const body = (this.getBodyData() ?? {}) as IDataObject;
+		const rawBodyValue = this.getBodyData();
+		const body =
+			rawBodyValue && typeof rawBodyValue === 'object' && !Array.isArray(rawBodyValue)
+				? (rawBodyValue as IDataObject)
+				: {};
 		const output: IDataObject = { ...body };
 		const data = body.data as IDataObject | undefined;
-		if (hydrateTrace && data && typeof data.trace_id === 'string' && data.trace_id) {
+		if (hydrateTrace && data && typeof data.trace_id === 'string' && data.trace_id.trim()) {
 			try {
 				output.trace = await uniMemRequest(
 					this,
 					'GET',
-					`/api/v1/traces/${encodeURIComponent(data.trace_id)}`,
+					`/api/v1/traces/${encodePathSegment(data.trace_id, 'trace_id')}`,
 				);
 			} catch {
 				// Deleted or inaccessible traces still deliver the event metadata cleanly.

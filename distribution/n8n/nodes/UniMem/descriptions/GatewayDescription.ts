@@ -159,6 +159,7 @@ export const gatewayFields: INodeProperties[] = [
 					'conversationAdd',
 					'conversationDelete',
 					'conversationRecall',
+					'conversationSummarize',
 					'conversationSessions',
 					'workingMemory',
 					'recall',

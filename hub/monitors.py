@@ -197,16 +197,13 @@ async def scan_due(session_factory, *, now: datetime | None = None) -> dict[str,
         }
         if not wanted:
             return {"scanned": 0, "experiment_verdicts": 0, "usage_limits": 0, "failed": 0}
-        orgs = {
-            org.id: org
-            for org in (
-                await session.execute(select(Organization).where(Organization.id.in_(sorted(wanted))))
-            ).scalars()
-        }
+        existing_org_ids = set(
+            (await session.execute(select(Organization.id).where(Organization.id.in_(sorted(wanted))))).scalars()
+        )
 
     totals = {"scanned": 0, "experiment_verdicts": 0, "usage_limits": 0, "failed": 0}
     for org_id in sorted(wanted):
-        if org_id not in orgs:
+        if org_id not in existing_org_ids:
             continue
         try:
             async with operator_session_scope(session_factory, org_id=org_id) as session:

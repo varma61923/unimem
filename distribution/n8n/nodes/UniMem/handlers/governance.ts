@@ -1,7 +1,7 @@
 import type { IDataObject, IExecuteFunctions } from 'n8n-workflow';
 
-import { parseCsv, parseJsonInput, uniMemRequest } from '../GenericFunctions';
-import { encodedParam } from './common';
+import { parseCsv, uniMemRequest } from '../GenericFunctions';
+import { encodedParam, optionalJsonObject, requireJsonObject } from './common';
 
 export async function executeGovernance(
 	this: IExecuteFunctions,
@@ -46,9 +46,10 @@ export async function executeGovernance(
 			);
 		case 'policyOperation': {
 			const op = encodedParam(this, 'policyOp', i);
-			const body = parseJsonInput(this, this.getNodeParameter('policyBodyJson', i), 'Policy Body', i);
+			const body =
+				optionalJsonObject(this, this.getNodeParameter('policyBodyJson', i), 'Policy Body', i) ?? {};
 			return uniMemRequest(this, 'POST', `/v1/policy/${op}`, {
-				body: (body && typeof body === 'object' ? body : {}) as IDataObject,
+				body,
 				itemIndex: i,
 			});
 		}
@@ -84,9 +85,9 @@ export async function executeGovernance(
 			return uniMemRequest(this, 'GET', '/v1/log/consistency', { qs, itemIndex: i });
 		}
 		case 'otlpIngest': {
-			const payload = parseJsonInput(this, this.getNodeParameter('otlpJson', i), 'OTLP Export', i);
+			const payload = requireJsonObject(this, this.getNodeParameter('otlpJson', i), 'OTLP Export', i);
 			return uniMemRequest(this, 'POST', '/v1/traces', {
-				body: payload as IDataObject,
+				body: payload,
 				itemIndex: i,
 			});
 		}

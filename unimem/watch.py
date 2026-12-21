@@ -47,16 +47,17 @@ def _snapshot(root: str) -> dict[str, list[int]]:
     root = os.path.abspath(root)
     snap: dict[str, list[int]] = {}
     for path in _watched_files(root):
+        from unimem import paths
+
         try:
             st = os.stat(path)
+            ident = paths.file_cache_identity(path, st)
         except OSError:
             continue
         rel = os.path.relpath(path, root)
         if os.sep != "/":
             rel = rel.replace(os.sep, "/")
-        from unimem import paths
-
-        snap[rel] = list(paths.file_cache_identity(path, st))
+        snap[rel] = list(ident)
     return snap
 
 

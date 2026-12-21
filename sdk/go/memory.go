@@ -50,6 +50,7 @@ func New(base, token, agent string, scopes []string) (*Client, error) {
 		MaxIdleConns:        32,
 		IdleConnTimeout:     60 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
+		ForceAttemptHTTP2:   true,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			dialHost, dialPort, err := net.SplitHostPort(address)
 			if err != nil {
@@ -67,7 +68,21 @@ func New(base, token, agent string, scopes []string) (*Client, error) {
 					return nil, fmt.Errorf("refusing connection to link-local or metadata address %s", ip)
 				}
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), dialPort))
+			var lastErr error
+			for _, ip := range ips {
+				if (network == "tcp4" && !ip.Is4()) || (network == "tcp6" && !ip.Is6()) {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), dialPort))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, fmt.Errorf("gateway host %q resolved no addresses matching %s", dialHost, network)
 		},
 	}
 	labels := append([]string(nil), scopes...)
