@@ -475,41 +475,42 @@ def configure_logging(
     ):
         raise ValueError("rotation requires max_bytes >= 1024 and 1-10 backups")
     logger = logging.getLogger(_logger_name)
-    for handler in list(logger.handlers):
-        if getattr(handler, "_unimem", False):
-            logger.removeHandler(handler)
-            handler.close()
-    handler = logging.StreamHandler(stream)
-    handler._unimem = True  # type: ignore[attr-defined]
-    handler.setFormatter(
-        JsonFormatter() if fmt == "json" else _RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    )
-    logger.addHandler(handler)
-    if log_file:
-        from logging.handlers import RotatingFileHandler
+    with _LOCK:
+        for handler in list(logger.handlers):
+            if getattr(handler, "_unimem", False):
+                logger.removeHandler(handler)
+                handler.close()
+        handler = logging.StreamHandler(stream)
+        handler._unimem = True  # type: ignore[attr-defined]
+        handler.setFormatter(
+            JsonFormatter() if fmt == "json" else _RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+        )
+        logger.addHandler(handler)
+        if log_file:
+            from logging.handlers import RotatingFileHandler
 
-        from unimem import paths, windows_acl
+            from unimem import paths, windows_acl
 
-        safe = paths.safe_prepare_output_path(log_file, allow_unlink_leaf=False)
-        # Existing symlink backups could otherwise become unintended rotation targets.
-        if any(os.path.islink(safe + "." + str(i)) for i in range(1, backups + 1)):
-            raise ValueError("log backups cannot be symbolic links")
+            safe = paths.safe_prepare_output_path(log_file, allow_unlink_leaf=False)
+            # Existing symlink backups could otherwise become unintended rotation targets.
+            if any(os.path.islink(safe + "." + str(i)) for i in range(1, backups + 1)):
+                raise ValueError("log backups cannot be symbolic links")
 
-        class PrivateRotatingFileHandler(RotatingFileHandler):
-            def _open(self):
-                flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-                fd = os.open(self.baseFilename, flags, 0o600)
-                windows_acl.make_owner_only(self.baseFilename)
-                return os.fdopen(fd, self.mode, encoding=self.encoding, errors=self.errors)
+            class PrivateRotatingFileHandler(RotatingFileHandler):
+                def _open(self):
+                    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+                    fd = os.open(self.baseFilename, flags, 0o600)
+                    windows_acl.make_owner_only(self.baseFilename)
+                    return os.fdopen(fd, self.mode, encoding=self.encoding, errors=self.errors)
 
-        file_handler = PrivateRotatingFileHandler(safe, maxBytes=max_bytes, backupCount=backups, encoding="utf-8")
-        windows_acl.make_owner_only(safe)
-        file_handler._unimem = True  # type: ignore[attr-defined]
-        file_handler.setFormatter(JsonFormatter())
-        logger.addHandler(file_handler)
-    logger.setLevel(getattr(logging, level, logging.INFO) if level else logging.INFO)
-    logger.propagate = False
-    _CONFIGURED["done"] = True
+            file_handler = PrivateRotatingFileHandler(safe, maxBytes=max_bytes, backupCount=backups, encoding="utf-8")
+            windows_acl.make_owner_only(safe)
+            file_handler._unimem = True  # type: ignore[attr-defined]
+            file_handler.setFormatter(JsonFormatter())
+            logger.addHandler(file_handler)
+        logger.setLevel(getattr(logging, level, logging.INFO) if level else logging.INFO)
+        logger.propagate = False
+        _CONFIGURED["done"] = True
 
 
 def status() -> dict:

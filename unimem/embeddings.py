@@ -32,7 +32,6 @@ import json
 import math
 import os
 import re
-import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,6 +55,7 @@ FASTEMBED_MODELS = {
     "baai/bge-small-en-v1.5": ("BAAI/bge-small-en-v1.5", 384),
     "baai/bge-base-en-v1.5": ("BAAI/bge-base-en-v1.5", 768),
 }
+NOMIC_REVISION = "e5cf08aadaa33385f5990def41f7a23405aec398"
 DEFAULT_MODELS = {
     "openai": "text-embedding-3-small",
     "gemini": "gemini-embedding-001",
@@ -175,6 +175,31 @@ def _clip(texts: list[str]) -> list[str]:
     return [(t or " ")[:MAX_CHARS] for t in texts]
 
 
+def _secure_user_cache_dir(name: str) -> str:
+    """An owner-only cache directory outside the shared temporary namespace."""
+    from unimem import paths
+
+    root = os.environ.get("XDG_CACHE_HOME", "").strip() or os.path.join(Path.home(), ".cache")
+    path = os.path.join(root, "unimem", name)
+    if os.path.lexists(path) and paths.is_link_or_junction(path):
+        raise EmbeddingError(f"embedding cache path cannot be a symlink: {path}")
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    if os.name == "nt":
+        from unimem import windows_acl
+
+        windows_acl.make_owner_only(path)
+    else:
+        st = os.stat(path)
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            raise EmbeddingError(f"embedding cache path is not owned by the current user: {path}")
+        if st.st_mode & 0o077:
+            os.chmod(path, 0o700)
+            st = os.stat(path)
+        if st.st_mode & 0o077:
+            raise EmbeddingError(f"embedding cache path requires owner-only permissions: {path}")
+    return path
+
+
 class _Local:
     def __init__(self, spec: Spec, *, local_files_only: bool = False):
         self.spec = spec
@@ -197,12 +222,15 @@ class _Local:
                 from unimem import offline
 
                 cache_only = self.local_files_only or offline.enabled()
+                remote_options = (
+                    {"trust_remote_code": True, "revision": NOMIC_REVISION} if self.spec.model == "nomic" else {}
+                )
                 try:
                     model = SentenceTransformer(
                         self._name,
                         device="cpu",
                         local_files_only=True,
-                        trust_remote_code=self.spec.model == "nomic",
+                        **remote_options,
                     )
                 except Exception as exc:  # noqa: BLE001 - backend-specific cache misses vary
                     if offline.enabled():
@@ -213,7 +241,7 @@ class _Local:
                         raise EmbeddingError(
                             f"local embedding model {self._name!r} is not available in the cache"
                         ) from exc
-                    model = SentenceTransformer(self._name, device="cpu", trust_remote_code=self.spec.model == "nomic")
+                    model = SentenceTransformer(self._name, device="cpu", **remote_options)
             model.max_seq_length = 256
             self._model = model
         return self._model
@@ -295,7 +323,7 @@ class _OnnxText:
             snapshot_download(
                 repo_id=repository,
                 revision=revision,
-                cache_dir=cache_dir or str(Path(tempfile.gettempdir()) / "fastembed_cache"),
+                cache_dir=cache_dir or _secure_user_cache_dir("fastembed"),
                 allow_patterns=list(_ONNX_MODEL_FILES),
                 local_files_only=local_files_only,
             )
@@ -370,10 +398,7 @@ class _FastEmbed:
         self.local_files_only = local_files_only
         self._model = None
         cache = _configuration_getenv("FASTEMBED_CACHE_PATH", "").strip() or None
-        fallback_cache = os.path.join(tempfile.gettempdir(), "unimem-fastembed-cache")
-        if not cache and os.path.isdir(fallback_cache):
-            cache = fallback_cache
-        self._cache_dir = cache
+        self._cache_dir = cache or _secure_user_cache_dir("fastembed")
 
     def _load(self):
         if self._model is None:
@@ -507,8 +532,13 @@ class _Hosted:
 
             return self._openai_like(base + "/embeddings", env_secret("UNIMEM_EMBED_API_KEY") or None, texts)
         if p == "gemini":
+            from urllib.parse import quote
+
+            slug = model.removeprefix("models/")
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", slug) or ".." in slug:
+                raise EmbeddingError("Gemini embedding model must be a bounded model slug without path separators")
             key = _secret("GEMINI_API_KEY", "GOOGLE_API_KEY", "UNIMEM_GEMINI_API_KEY")
-            name = model if model.startswith("models/") else "models/" + model
+            name = "models/" + quote(slug, safe="")
             task = "RETRIEVAL_QUERY" if query else "RETRIEVAL_DOCUMENT"
             requests = []
             for t in texts:

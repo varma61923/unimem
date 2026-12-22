@@ -46,7 +46,10 @@ def configure(root: str, *, alpha: float = 0.05, baseline_failure: float = 0.1) 
 def _source(root: str, source: str, context: Sequence[str]) -> tuple[dict[str, Any], str]:
     store = _store()
     if source.startswith("artifact:"):
-        _, kind, identity = source.split(":", 2)
+        parts = source.split(":", 2)
+        if len(parts) != 3 or not parts[1] or not parts[2]:
+            raise ValueError("artifact sentinel source must be artifact:<kind>:<identity>")
+        _, kind, identity = parts
         value = store.get(root, kind, identity, context=context)
         from unimem import capability_io
 

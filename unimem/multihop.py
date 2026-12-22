@@ -57,7 +57,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from unimem import entity_store, search_recipes
+from unimem import entity_store, paths, search_recipes
 from unimem._lexical import STOPWORDS
 
 DAMPING = 0.5  # HippoRAG's damping: half the mass follows edges, half restarts
@@ -288,7 +288,7 @@ def _entity_index(root: str) -> tuple[dict[str, dict], dict[str, list[str]]]:
     path = entity_store._entities_file(root)
     try:
         stat = os.stat(path)
-        stamp = (os.path.abspath(path), stat.st_size, stat.st_mtime_ns)
+        stamp = (os.path.abspath(path), *paths.file_cache_identity(path, stat))
     except OSError:
         return {}, {}
     with _INDEX_LOCK:

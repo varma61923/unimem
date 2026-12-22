@@ -360,7 +360,8 @@ def gateway_add_parser(subparsers: argparse._SubParsersAction) -> None:
         action="append",
         default=[],
         metavar="NAME",
-        help="Extra Host header names to answer to (needed when binding beyond loopback).",
+        help="Extra Host header names to answer to (needed when binding beyond loopback). "
+        "May also be given as a comma-separated UNIMEM_GATEWAY_ALLOW_HOSTS environment variable.",
     )
     p.add_argument(
         "--allow-approval",
@@ -379,6 +380,7 @@ def gateway_add_parser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def gateway_run(args: argparse.Namespace) -> int:
+    import os
     import sys
 
     from unimem import gateway, gateway_tokens, paths
@@ -403,13 +405,16 @@ def gateway_run(args: argparse.Namespace) -> int:
     except (ValueError, OSError) as exc:
         print(f"[unimem] error: {exc}", file=sys.stderr)
         return 2
+    env_hosts = tuple(
+        name.strip().lower() for name in os.environ.get("UNIMEM_GATEWAY_ALLOW_HOSTS", "").split(",") if name.strip()
+    )
     gw = gateway.Gateway(
         root,
         token=token,
         config=config,
         durable=not args.relaxed_durability,
         on_harm=args.on_harm,
-        allowed_hosts=tuple(args.allow_host),
+        allowed_hosts=tuple(args.allow_host) + env_hosts,
         allow_approval=args.allow_approval,
         allow_self_signup=getattr(args, "allow_self_signup", False),
         token_provider=gateway_tokens.FileTokenProvider(root) if not args.stdio and not args.token else None,

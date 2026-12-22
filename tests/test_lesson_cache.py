@@ -119,7 +119,7 @@ class TestCacheMatchesDirectScan:
         with open(paths_written[2], "a", encoding="utf-8") as fh:
             fh.write("\nExtra line.\n")
 
-        lesson_cache.load_active_with_terms(root, reader=lambda p: counting_read(p))
+        lesson_cache.load_active_with_terms(root)
 
         assert parsed == [paths_written[2]]
 

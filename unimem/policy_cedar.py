@@ -17,8 +17,12 @@ from typing import Any
 from unimem import frontier_protocol as fp
 from unimem import policy_proof as pure
 
-SDK_VERSION = "4.12.2"
+SDK_RANGE = "cedarpy>=4.12.2,<4.13"
 MAX_REQUESTS = 8192
+
+
+def _sdk_version() -> str:
+    return version("cedarpy")
 
 
 def _sdk() -> Any:
@@ -26,8 +30,13 @@ def _sdk() -> Any:
         sdk = importlib.import_module("cedarpy")
     except ImportError as exc:
         raise RuntimeError("Install unimem[policy-cedar] for actual Cedar validation") from exc
-    if version("cedarpy") != SDK_VERSION:
-        raise ValueError("UniMem Cedar adapter requires its tested cedarpy==" + SDK_VERSION + " pin")
+    installed = _sdk_version()
+    try:
+        parts = tuple(int(piece) for piece in installed.split(".")[:3])
+    except ValueError:
+        parts = ()
+    if len(parts) != 3 or not (4, 12, 2) <= parts < (4, 13, 0):
+        raise ValueError("UniMem Cedar adapter requires its tested " + SDK_RANGE + " range")
     return sdk
 
 
@@ -170,7 +179,7 @@ def export(policy: dict[str, Any]) -> dict[str, Any]:
         "domain": normalized["domain"],
         "policy_hash": fp.digest(normalized),
         "analysis": {
-            "sdk": "cedarpy==" + SDK_VERSION,
+            "sdk": "cedarpy==" + _sdk_version(),
             "engine": "Cedar 4.12.0",
             "schema_valid": True,
             "requests_compared": len(rows),
@@ -206,7 +215,7 @@ def import_policy(text: str, domain: dict[str, Any]) -> dict[str, Any]:
         "policy": policy,
         "source_hash": fp.digest(text),
         "analysis": {
-            "sdk": "cedarpy==" + SDK_VERSION,
+            "sdk": "cedarpy==" + _sdk_version(),
             "engine": "Cedar 4.12.0",
             "schema_valid": True,
             "requests_compared": len(rows),

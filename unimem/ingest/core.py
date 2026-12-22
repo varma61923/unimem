@@ -221,11 +221,11 @@ def _walk_files(
             if extensions is not None and not fname.lower().endswith(extensions):
                 continue
             path = os.path.join(dirpath, fname)
-            if paths.is_link_or_junction(path):
-                continue
             if max_files is not None and count >= max_files:
                 if stats is not None:
                     stats["truncated"] = stats.get("truncated", 0) + 1
+                continue
+            if paths.is_link_or_junction(path):
                 continue
             count += 1
             yield path
@@ -880,6 +880,10 @@ def ingest_fact_triples(
             else:
                 relation = pred if pred in graph_mod.RELATIONS else graph_mod.FALLBACK_RELATION
             prov = {"source_path": str(label), "run_id": run_id, "detail": {"predicate": pred_raw}}
+            statement = f"{subj} {pred_raw} {obj}"[:500]
+            if memory_guard.scan_injection(statement):
+                result.errors.append(f"skipped a fact that reads like a prompt injection: {statement[:80]!r}")
+                continue
             try:
                 graph_mod.add_node(root, subj, "concept", name=subj, provenance=prov)
                 graph_mod.add_node(root, obj, "concept", name=obj, provenance=prov)
@@ -898,10 +902,6 @@ def ingest_fact_triples(
             result.graph_nodes_written += 2
             result.graph_edges_written += 1
             result.chunks_extracted += 1
-            statement = f"{subj} {pred_raw} {obj}"[:500]
-            if memory_guard.scan_injection(statement):
-                result.errors.append(f"skipped a fact that reads like a prompt injection: {statement[:80]!r}")
-                continue
             facts.append(
                 {
                     "statement": statement,
@@ -1112,9 +1112,13 @@ def ingest_multimodal_document(
         if any("unsupported multimodal extension" in e for e in parsed.errors):
             result.skipped_unsupported += 1
         chunks = list(getattr(parsed, "chunks", []) or [])
-        if os.path.splitext(fpath)[1].lower() in multimodal.IMAGE_EXTENSIONS and not parsed.errors:
+        if (
+            os.path.splitext(fpath)[1].lower() in multimodal.IMAGE_EXTENSIONS
+            and not parsed.errors
+            and vision.vision_enabled()
+        ):
             caption = vision.describe_image(fpath)
-            if caption and vision.vision_enabled():
+            if caption:
                 chunks.append(
                     Chunk(
                         content=caption,

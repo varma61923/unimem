@@ -3,8 +3,7 @@ from __future__ import annotations
 import os
 import time
 
-from unimem import corpus_bin, frontmatter, lesson_cache, retrieval
-from unimem.commands._format import read_or_warn
+from unimem import corpus_bin, lesson_cache, retrieval
 
 
 def _make_corpus(tmp_path, n=300):
@@ -52,7 +51,7 @@ def _fresh_state():
 
 
 def _ranked(root, query):
-    lessons, terms = lesson_cache.load_active_with_terms(root, None, reader=lambda p: read_or_warn(frontmatter.read, p))
+    lessons, terms = lesson_cache.load_active_with_terms(root, None)
     ranked = retrieval.rank_lessons(query, lessons, top_k=5, term_cache=terms)
     return [(r.slug, r.relevance, r.score) for r in ranked]
 
@@ -74,7 +73,7 @@ def test_bin_invalidated_by_edit(tmp_path):
     with open(os.path.join(root, "memory", "lessons", "lesson_0000.md"), "a") as fh:
         fh.write("\nEdited payment refund line.\n")
     _fresh_state()
-    lessons, terms = lesson_cache.load_active_with_terms(root, None, reader=lambda p: read_or_warn(frontmatter.read, p))
+    lessons, terms = lesson_cache.load_active_with_terms(root, None)
     ranked = retrieval.rank_lessons("payment refund failure", lessons, top_k=5, term_cache=terms)
     after = [(r.slug, r.relevance, r.score) for r in ranked]
     _fresh_state()
@@ -83,9 +82,7 @@ def test_bin_invalidated_by_edit(tmp_path):
     except OSError:
         pass
     _fresh_state()
-    lessons2, terms2 = lesson_cache.load_active_with_terms(
-        root, None, reader=lambda p: read_or_warn(frontmatter.read, p)
-    )
+    lessons2, terms2 = lesson_cache.load_active_with_terms(root, None)
     retrieval._INDEX_CACHE.clear()
     rebuilt = retrieval.rank_lessons("payment refund failure", lessons2, top_k=5, term_cache=terms2)
     assert after == [(r.slug, r.relevance, r.score) for r in rebuilt]
@@ -107,7 +104,7 @@ def test_bin_load_faster_than_rebuild(tmp_path):
 
     root = _make_corpus(tmp_path, n=4000)
     _fresh_state()
-    lessons, terms = lesson_cache.load_active_with_terms(root, None, reader=lambda p: read_or_warn(frontmatter.read, p))
+    lessons, terms = lesson_cache.load_active_with_terms(root, None)
     hits: list[bool] = []
     real_load = _binmod.load
 

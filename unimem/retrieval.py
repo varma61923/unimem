@@ -346,7 +346,7 @@ if hasattr(os, "register_at_fork"):
 
 def _corpus_index(lessons, term_cache, scorer: str) -> _CorpusIndex:
     stamps = getattr(term_cache, "stamps", None)
-    if not stamps:
+    if not stamps or not getattr(term_cache, "shared", True):
         return _build_index(lessons, term_cache, scorer)
     if lessons is getattr(term_cache, "lessons", None) and term_cache.fingerprint is not None:
         fingerprint, fp_hash = term_cache.fingerprint, term_cache.fingerprint_hash

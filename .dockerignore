@@ -20,7 +20,21 @@ tests/
 hub/tests/
 
 unimem/**
+!unimem/additive_extract.py
+!unimem/bootstrap_runtime.py
+!unimem/client.py
 !unimem/configuration.schema.json
+!unimem/framework_middleware.py
+!unimem/graph_sync.py
+!unimem/history_import.py
+!unimem/hook_bridge.py
+!unimem/hook_kit.py
+!unimem/hook_service.py
+!unimem/ingestion_contract.py
+!unimem/local_extraction.py
+!unimem/native_hooks.py
+!unimem/record_api.py
+!unimem/triplet_search.py
 !unimem/ui/
 unimem/ui/*
 !unimem/ui/tokens.css

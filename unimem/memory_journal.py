@@ -77,7 +77,53 @@ CREATE TABLE IF NOT EXISTS vectors(id TEXT,model TEXT,digest TEXT,vector TEXT,PR
 CREATE TABLE IF NOT EXISTS erasures(sequence INTEGER PRIMARY KEY,body TEXT);
 CREATE TABLE IF NOT EXISTS pending_erasures(id TEXT PRIMARY KEY,body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS deliveries(token TEXT PRIMARY KEY,session TEXT,scope TEXT,body TEXT,committed INTEGER);
+CREATE TABLE IF NOT EXISTS delivery_targets(target TEXT NOT NULL,token TEXT NOT NULL,PRIMARY KEY(target,token));
 """
+
+
+def _delivery_targets(body: dict) -> set[str]:
+    ids = body.get("ids", [])
+    targets = {item for item in ids if isinstance(item, str)} if isinstance(ids, list) else set()
+    assignments = body.get("assignments", [])
+    if isinstance(assignments, list):
+        targets.update(
+            lesson for row in assignments if isinstance(row, dict) and isinstance(lesson := row.get("lesson"), str)
+        )
+    return targets
+
+
+def _id_batches(values, size: int = 500):
+    values = list(values)
+    for offset in range(0, len(values), size):
+        batch = values[offset : offset + size]
+        if batch:
+            yield json.dumps(batch), batch
+
+
+def _purge_outbox_rows(db, references: list[str]) -> None:
+    """Remove not-yet-published assertion metadata for erased runtime references."""
+    targets = set(references)
+    if not targets:
+        return
+    for event_id, raw in db.execute("SELECT event_id,body FROM change_outbox").fetchall():
+        try:
+            body = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if body.get("target") in targets:
+            db.execute("DELETE FROM change_outbox WHERE event_id=?", (event_id,))
+    for sequence, raw in db.execute("SELECT sequence,body FROM authority_outbox").fetchall():
+        try:
+            signed = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        record = signed.get("record", {}) if isinstance(signed, dict) else {}
+        identities = {record.get("id")}
+        inputs = record.get("inputs", []) if isinstance(record, dict) else []
+        if isinstance(inputs, list):
+            identities.update(item.get("id") for item in inputs if isinstance(item, dict))
+        if identities & targets:
+            db.execute("DELETE FROM authority_outbox WHERE sequence=?", (sequence,))
 
 
 def visible(record: MemoryRecord, scope: dict, *, statuses=("active",), at=None) -> bool:
@@ -121,11 +167,27 @@ class Journal:
             with self.connect() as db:
                 db.execute("PRAGMA journal_mode=WAL")
                 db.executescript(SCHEMA)
+                if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+                    rows = []
+                    for token, raw in db.execute("SELECT token,body FROM deliveries").fetchall():
+                        try:
+                            targets = _delivery_targets(json.loads(raw))
+                        except (TypeError, ValueError):
+                            continue
+                        rows.extend((target, token) for target in targets)
+                    db.executemany("INSERT OR IGNORE INTO delivery_targets VALUES(?,?)", rows)
+                    db.execute("PRAGMA user_version=1")
             return True
 
         stamp = os.stat(self.path)
         _INITIALIZED.get_or_load((self.path, stamp.st_dev, stamp.st_ino), initialize)
         os.chmod(self.path, 0o600)
+        try:
+            self.recover_pending_erasures()
+        except Exception as exc:  # noqa: BLE001 - recovery remains visible but cannot undo the committed erasure
+            import logging
+
+            logging.getLogger(__name__).warning("UniMem deferred erasure recovery is pending: %s", type(exc).__name__)
 
     @contextmanager
     def connect(self, *, write=False):
@@ -189,10 +251,15 @@ class Journal:
                     rows = db.execute(
                         "SELECT sequence,body FROM authority_outbox ORDER BY sequence LIMIT 10000"
                     ).fetchall()
-                for sequence, body in rows:
+                for _sequence, body in rows:
                     lineage.commit_prepared(self.root, json.loads(body))
+                if rows:
+                    sequences = [sequence for sequence, _body in rows]
                     with self.connect(write=True) as db:
-                        db.execute("DELETE FROM authority_outbox WHERE sequence=?", (sequence,))
+                        db.execute(
+                            "DELETE FROM authority_outbox WHERE sequence IN (SELECT value FROM json_each(?))",
+                            (json.dumps(sequences),),
+                        )
         finally:
             self._draining_authority = False
 
@@ -230,8 +297,13 @@ class Journal:
         for event_id, raw in rows:
             body = json.loads(raw)
             change_stream.publish(self.root, body.pop("kind"), body.pop("target"), event_id=event_id, **body)
+        if rows:
+            event_ids = [event_id for event_id, _raw in rows]
             with self.connect(write=True) as db:
-                db.execute("DELETE FROM change_outbox WHERE event_id=?", (event_id,))
+                db.execute(
+                    "DELETE FROM change_outbox WHERE event_id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(event_ids),),
+                )
 
     def admit_reference(self, reference: str, *, scope: dict[str, Any]) -> dict[str, Any] | None:
         from unimem import capability_io, memory_authority
@@ -900,15 +972,15 @@ class Journal:
 
     def offer_delivery(self, session: str, identities: list[str], assignments: list[dict], *, scope: dict) -> str:
         token = uuid.uuid4().hex
+        body = {"ids": identities, "assignments": assignments}
         with self.connect(write=True) as db:
             db.execute(
                 "INSERT INTO deliveries VALUES(?,?,?,?,0)",
-                (
-                    token,
-                    session,
-                    json.dumps(scope, sort_keys=True),
-                    json.dumps({"ids": identities, "assignments": assignments}),
-                ),
+                (token, session, json.dumps(scope, sort_keys=True), json.dumps(body)),
+            )
+            db.executemany(
+                "INSERT OR IGNORE INTO delivery_targets VALUES(?,?)",
+                [(target, token) for target in _delivery_targets(body)],
             )
         return token
 
@@ -1011,6 +1083,48 @@ class Journal:
             ).fetchone()
             return json.loads(row[0]) if row else None
 
+    def _apply_pending_erasure(self, pending: dict) -> None:
+        """Apply committed erasure side effects; every mutator is safe to replay."""
+        from unimem import memory_authority, memory_signatures, nextwave_store
+
+        references = list(pending.get("references", []))
+        native_ids = list(pending.get("native_ids", []))
+        if references:
+            for reference in references:
+                memory_authority.record_forgetting(self.root, reference, forgotten=True)
+            nextwave_store._erase_sources(self.root, references)
+        memory_signatures.forget(self.root, native_ids)
+
+    def _compact_after_erasure(self) -> None:
+        """Best-effort WAL compaction; committed erasure recovery never depends on it."""
+        try:
+            close_connections(self.root)
+            with self.connect() as db:
+                db.execute("VACUUM")
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        except (OSError, RuntimeError, sqlite3.Error) as exc:
+            import logging
+
+            logging.getLogger(__name__).warning("UniMem post-erasure compaction is deferred: %s", type(exc).__name__)
+
+    def _finish_pending_erasure(self, identity: str, pending: dict) -> None:
+        self._apply_pending_erasure(pending)
+        self._compact_after_erasure()
+        with self.connect(write=True) as db:
+            db.execute("DELETE FROM pending_erasures WHERE id=?", (identity,))
+
+    def recover_pending_erasures(self) -> None:
+        with self.connect() as db:
+            rows = db.execute("SELECT id,body FROM pending_erasures ORDER BY rowid LIMIT 1000").fetchall()
+        failures = []
+        for identity, raw in rows:
+            try:
+                self._finish_pending_erasure(identity, json.loads(raw))
+            except Exception as exc:  # noqa: BLE001 - continue independent recovery rows
+                failures.append(f"{identity}: {type(exc).__name__}")
+        if failures:
+            raise RuntimeError("deferred erasure recovery failed for " + ", ".join(failures[:4]))
+
     def reap_due(self, *, limit=16) -> list[dict]:
         from unimem.frontier_protocol import digest
 
@@ -1028,7 +1142,7 @@ class Journal:
                 result.append(
                     self.forget(
                         record.id,
-                        reason=record.payload["forget_reason"],
+                        reason=record.payload.get("forget_reason") or "retention expired",
                         expected_version=record.version,
                         _expected_digest=digest(body),
                     )
@@ -1121,34 +1235,75 @@ class Journal:
             pending, deleted = [identity], set()
             capture_ids = {(identity, direct_capture[0])} if direct_capture else set()
             while pending:
-                current = pending.pop()
-                if current in deleted:
-                    continue
-                deleted.add(current)
-                pending.extend(row[0] for row in db.execute("SELECT derived FROM links WHERE source=?", (current,)))
+                frontier = []
+                for current in pending:
+                    if current not in deleted:
+                        deleted.add(current)
+                        frontier.append(current)
+                if not frontier:
+                    break
+                forward: set[str] = set()
+                record_rows: list[tuple[str, str]] = []
+                for encoded, _batch in _id_batches(frontier):
+                    forward.update(
+                        row[0]
+                        for row in db.execute(
+                            "SELECT derived FROM links WHERE source IN (SELECT value FROM json_each(?))", (encoded,)
+                        )
+                    )
+                    record_rows.extend(
+                        db.execute(
+                            "SELECT id,body FROM record_events WHERE id IN (SELECT value FROM json_each(?))",
+                            (encoded,),
+                        ).fetchall()
+                    )
+                expected_by_source: dict[str, set[str]] = {}
+                sources: set[str] = set()
                 # Every historical revision contributes source captures, not only the latest payload.
-                for (body,) in db.execute("SELECT body FROM record_events WHERE id=?", (current,)):
+                for current, body in record_rows:
                     record = MemoryRecord(**json.loads(body))
-                    capture_ids.add((current, json.dumps(record.scope, sort_keys=True)))
+                    encoded_scope = json.dumps(record.scope, sort_keys=True)
+                    capture_ids.add((current, encoded_scope))
                     for source in set(record.payload.get("source_message_ids", [])) | set(
                         record.relations.get("caused_by", [])
                     ):
-                        row = db.execute("SELECT scope FROM captures WHERE id=?", (source,)).fetchone()
-                        if row and json.loads(row[0]) == record.scope:
-                            capture_ids.add((source, row[0]))
-                            # Other records distilled from an erased capture lose their source too.
-                            pending.extend(
-                                value[0]
-                                for value in db.execute(
-                                    "SELECT l.derived FROM links l JOIN records r ON r.id=l.derived "
-                                    "WHERE l.source=? AND json_extract(r.body,'$.scope')=json(?)",
-                                    (source, json.dumps(record.scope, sort_keys=True)),
-                                )
-                            )
+                        sources.add(source)
+                        expected_by_source.setdefault(source, set()).add(encoded_scope)
+                capture_scopes: dict[str, set[str]] = {}
+                for encoded, _batch in _id_batches(sources):
+                    for source, capture_scope in db.execute(
+                        "SELECT id,scope FROM captures WHERE id IN (SELECT value FROM json_each(?))", (encoded,)
+                    ):
+                        capture_scopes.setdefault(source, set()).add(capture_scope)
+                matching_sources: set[str] = set()
+                for source, encoded_scopes in expected_by_source.items():
+                    for capture_scope in capture_scopes.get(source, set()):
+                        try:
+                            scope_matches = json.dumps(json.loads(capture_scope), sort_keys=True) in encoded_scopes
+                        except ValueError:
+                            scope_matches = False
+                        if scope_matches:
+                            capture_ids.add((source, capture_scope))
+                            matching_sources.add(source)
+                next_ids = set(forward)
+                for encoded, _batch in _id_batches(matching_sources):
+                    # Other records distilled from an erased capture lose their source too.
+                    for source, derived, body in db.execute(
+                        "SELECT l.source,l.derived,r.body FROM links l JOIN records r ON r.id=l.derived "
+                        "WHERE l.source IN (SELECT value FROM json_each(?))",
+                        (encoded,),
+                    ):
+                        try:
+                            derived_scope = json.dumps(json.loads(body).get("scope", {}), sort_keys=True)
+                        except (TypeError, ValueError):
+                            continue
+                        if derived_scope in expected_by_source.get(source, set()):
+                            next_ids.add(derived)
+                pending = sorted(next_ids - deleted)
             if saved_pending is not None:
                 deleted.update(saved_pending.get("deleted", []))
                 capture_ids.update(tuple(item) for item in saved_pending.get("capture_ids", []))
-            from unimem import incident, memory_authority, nextwave_store, safety
+            from unimem import incident, safety
 
             if scope is not None and not _authorized_cascade:
                 for _, capture_scope in capture_ids:
@@ -1189,61 +1344,43 @@ class Journal:
                 }
                 | set(saved_pending.get("references", []) if saved_pending else [])
             )
+            pending_snapshot = {
+                "deleted": sorted(deleted),
+                "capture_ids": [list(item) for item in sorted(capture_ids)],
+                "native_ids": native_ids,
+                "references": references,
+            }
             db.execute(
                 "INSERT OR REPLACE INTO pending_erasures(id, body) VALUES(?, ?)",
-                (
-                    identity,
-                    json.dumps(
-                        {
-                            "deleted": sorted(deleted),
-                            "capture_ids": [list(item) for item in sorted(capture_ids)],
-                            "native_ids": native_ids,
-                            "references": references,
-                        }
-                    ),
-                ),
+                (identity, json.dumps(pending_snapshot)),
             )
             if references:
                 # Governed references carry the namespace, so a native id that
                 # matches a fact id cannot erase the unrelated fact's artifacts.
                 incident.assert_unpinned(self.root, references)
                 safety.assert_mutable(self.root, references)
-                for reference in references:
-                    memory_authority.record_forgetting(self.root, reference, forgotten=True)
-                nextwave_store._erase_sources(self.root, references)
-            from unimem import memory_signatures
-
-            # Recall signatures use native identifiers even when governed
-            # lineage/change-stream references use namespaced HMAC identities.
-            memory_signatures.forget(self.root, native_ids)
+            _purge_outbox_rows(db, [*references, *native_ids])
             for capture_id, encoded_scope in capture_ids:
                 if db.execute("SELECT 1 FROM captures WHERE id=? AND scope=?", (capture_id, encoded_scope)).fetchone():
                     self._stage_change(db, "capture", capture_id, json.loads(encoded_scope), "", "erase")
-                    if self._delegated():
-                        from unimem import capability_io, memory_authority
-
-                        memory_authority.record_forgetting(
-                            self.root,
-                            capability_io.runtime_identity(self.root, capture_id, capture=True),
-                            forgotten=True,
-                        )
                 db.execute("DELETE FROM resource_refs WHERE id=? AND kind='capture'", (capture_id,))
                 db.execute("DELETE FROM captures WHERE id=? AND scope=?", (capture_id, encoded_scope))
-            for token, body in db.execute("SELECT token,body FROM deliveries").fetchall():
-                receipt = json.loads(body)
-                assigned = {row.get("lesson") for row in receipt["assignments"]}
-                if (set(receipt["ids"]) | assigned) & deleted:
-                    db.execute("DELETE FROM deliveries WHERE token=?", (token,))
+            delivery_tokens: set[str] = set()
+            for encoded, _batch in _id_batches(deleted):
+                delivery_tokens.update(
+                    row[0]
+                    for row in db.execute(
+                        "SELECT DISTINCT token FROM delivery_targets WHERE target IN (SELECT value FROM json_each(?))",
+                        (encoded,),
+                    )
+                )
+            for token in delivery_tokens:
+                db.execute("DELETE FROM delivery_targets WHERE token=?", (token,))
+                db.execute("DELETE FROM deliveries WHERE token=?", (token,))
             for current in deleted:
                 row = db.execute("SELECT body FROM records WHERE id=?", (current,)).fetchone()
                 if row:
                     self._stage_change(db, "record", current, json.loads(row[0])["scope"], "", "erase")
-                    if self._delegated():
-                        from unimem import capability_io, memory_authority
-
-                        memory_authority.record_forgetting(
-                            self.root, capability_io.runtime_identity(self.root, current), forgotten=True
-                        )
                 db.execute("DELETE FROM resource_refs WHERE id=? AND kind='record'", (current,))
                 for table in ("record_events", "records", "record_fts", "vectors", "injected", "decisions", "studies"):
                     db.execute("DELETE FROM " + table + " WHERE id=?", (current,))  # nosec B608 - fixed table list
@@ -1255,17 +1392,12 @@ class Journal:
                 "reason": memory_guard.sanitize_metadata({"reason": reason}, pii=True)[0]["reason"],
             }
             db.execute("INSERT INTO erasures(body) VALUES(?)", (json.dumps(audit),))
-        # Purge WAL copies before reporting completion. Backups remain the owner's responsibility.
-        close_connections(self.root)
-        with self.connect() as db:
-            db.execute("VACUUM")
-            if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
-                raise RuntimeError("erasure checkpoint blocked; close readers and retry")
-        with self.connect(write=True) as db:
-            db.execute("DELETE FROM pending_erasures WHERE id=?", (identity,))
         from unimem import kg_similarity
 
-        kg_similarity._QUERY_VECTORS.clear()
+        try:
+            self._finish_pending_erasure(identity, pending_snapshot)
+        finally:
+            kg_similarity._QUERY_VECTORS.clear()
         if capabilities.CURRENT.get() is not None:
             return {**audit, "deleted": [identity] if identity in audit["deleted"] else []}
         return audit

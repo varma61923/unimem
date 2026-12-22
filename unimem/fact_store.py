@@ -1068,7 +1068,15 @@ def read_view(root: str) -> ReadView:
 
 
 def fts_candidates(
-    root: str, query: str, *, context: list[str] | None = None, limit=200, as_of=None, known_at=None, allowed_ids=None
+    root: str,
+    query: str,
+    *,
+    context: list[str] | None = None,
+    limit=200,
+    as_of=None,
+    known_at=None,
+    allowed_ids=None,
+    category: str = "",
 ):
     """Bounded FTS5 BM25 candidates, fresh temporal/proof/scope admission.
 
@@ -1101,7 +1109,11 @@ def fts_candidates(
                 "JOIN facts f ON f.rowid=fact_fts.rowid WHERE fact_fts MATCH ? "
                 "AND f.forgotten=0 ORDER BY bm25(fact_fts) LIMIT ?"
             )
+        if category:
+            statement = statement.replace(" AND f.forgotten=0", " AND f.forgotten=0 AND f.category=?")
         parameters = [expression]
+        if category:
+            parameters.append(category)
         if allowed_ids is not None:
             parameters.append(json.dumps(allowed_ids))
         parameters.append(max(1000, min(10000, limit * 10)))

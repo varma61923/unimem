@@ -6,6 +6,7 @@ proof admission run before ranking; unavailable signals are never fabricated.
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import re
@@ -47,15 +48,19 @@ RECIPES = {
 
 
 class GraphBackend(Protocol):
-    def neighbors(self, node_id: str, *, as_of: str | None = None, known_at: str | None = None) -> list[dict]: ...
+    def neighbors(
+        self, node_id: str, *, as_of: str | None = None, known_at: str | None = None, limit: int | None = None
+    ) -> list[dict]: ...
 
 
 class LocalGraph:
     def __init__(self, root: str):
         self.root = root
 
-    def neighbors(self, node_id: str, *, as_of: str | None = None, known_at: str | None = None) -> list[dict]:
-        return graph.get_neighbors(self.root, node_id, as_of=as_of, known_at=known_at)
+    def neighbors(
+        self, node_id: str, *, as_of: str | None = None, known_at: str | None = None, limit: int | None = None
+    ) -> list[dict]:
+        return graph.get_neighbors(self.root, node_id, as_of=as_of, known_at=known_at, limit=limit)
 
 
 def terms(text: str) -> list[str]:
@@ -107,13 +112,22 @@ def _distances(
     weights = strengths if strengths is not None else {}
     weights[center] = 1.0
     queue = deque([center])
+    try:
+        parameters = inspect.signature(backend.neighbors).parameters
+        accepts_limit = "limit" in parameters or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+        )
+    except (TypeError, ValueError):
+        accepts_limit = False
     while queue and len(distances) < 2000:
         current = queue.popleft()
         if distances[current] >= depth:
             continue
-        temporal = {"as_of": as_of}
+        temporal: dict[str, Any] = {"as_of": as_of}
         if known_at is not None:
             temporal["known_at"] = known_at
+        if accepts_limit:
+            temporal["limit"] = 2000 - len(distances)
         for row in backend.neighbors(current, **temporal):
             if len(distances) >= 2000:
                 break
@@ -190,6 +204,7 @@ def search(
     infer_temporal: bool = True,
     known_at: str | None = None,
     graph_hops: int = 2,
+    category: str = "",
 ) -> list[dict[str, Any]]:
     """Rank governed facts by a recipe's blend of dense, lexical, entity, temporal and utility signals.
 
@@ -254,10 +269,16 @@ def search(
             utility=utility,
             known_at=known_at,
             graph_hops=graph_hops,
+            category=category,
         )
-    facts = hierarchical.list_facts(root, scope=scope, as_of=reference.isoformat(), known_at=known_at)
+    canonical = hierarchical.load_facts(root)
+    facts = hierarchical.list_facts(
+        root, scope=scope, category=category, as_of=reference.isoformat(), known_at=known_at, _facts=canonical
+    )
     if as_of is None and known is None:
         facts = [f for f in facts if f.status == "active"]
+    if category:
+        facts = [f for f in facts if f.category == category]
     if context is not None:
         from unimem.memory_control import matches
 
@@ -278,7 +299,6 @@ def search(
     documents = [terms(f.statement) for f in facts]
     sparse = _bm25(terms(query), documents)
     backend = backend or LocalGraph(root)
-    canonical = hierarchical.load_facts(root)
     eligible_ids = {fact.id for fact in facts}
     if dense_scores is not None:
         dense_scores = {identity: float(value) for identity, value in dense_scores.items() if identity in eligible_ids}
@@ -552,19 +572,7 @@ def nl_query(root: str, query: str, **options) -> list[dict]:
         raise ValueError("unknown fact category")
     text = re.sub(r"\bcategory:\w+", "", query)
     limit = options.pop("limit", 10)
-    rows = search(root, text, limit=1000 if category else limit, **options)
-    if category:
-        eligible = {
-            f.id
-            for f in hierarchical.list_facts(
-                root,
-                category=category,
-                scope=options.get("scope", ""),
-                as_of=options.get("as_of"),
-                known_at=options.get("known_at"),
-            )
-        }
-        rows = [r for r in rows if r["id"] in eligible][:limit]
+    rows = search(root, text, limit=limit, category=category, **options)
     return rows
 
 
@@ -813,6 +821,7 @@ def indexed_search(
     utility=None,
     known_at=None,
     graph_hops=2,
+    category="",
 ):
     """Indexed candidate union and RRF, with canonical admission on every channel.
 
@@ -832,7 +841,14 @@ def indexed_search(
     relation_ids = sorted(provider_ids) if provider_ids is not None else None
     lexical_options = {"allowed_ids": relation_ids} if relation_ids is not None else {}
     lexical = fact_store.fts_candidates(
-        root, query, context=context, limit=max(200, limit * 5), as_of=as_of, known_at=known_at, **lexical_options
+        root,
+        query,
+        context=context,
+        limit=max(200, limit * 5),
+        as_of=as_of,
+        known_at=known_at,
+        category=category,
+        **lexical_options,
     )
     admitted = memory_authority.fact_read_checker(root, action_class=action_class)
     facts = {fact.id: fact for fact, _ in lexical if admitted(fact)}
@@ -898,7 +914,11 @@ def indexed_search(
             if identity in rejected:
                 return None
             fact = candidate_facts[identity] if identity in candidate_facts else canonical.get(identity)
-            if _eligible_fact(root, fact, moment, as_of, context, action_class, resolver, known, admitted):
+            if (
+                fact is not None
+                and (not category or fact.category == category)
+                and _eligible_fact(root, fact, moment, as_of, context, action_class, resolver, known, admitted)
+            ):
                 facts[identity] = fact
                 return fact
             rejected.add(identity)

@@ -1139,8 +1139,7 @@ def _recall(
         explain["recency"] = True
     asks_when = bool(_ASKS_WHEN.search(question or ""))
     if asks_when and scores:
-        top = max(scores.values())
-        top_candidates = list(scores.keys())[:100]
+        top_candidates = heapq.nlargest(100, scores, key=lambda t: (scores[t], -t))
         dated_turns = set()
         for r in store.db.execute(
             f"SELECT id FROM turns WHERE id IN ({','.join('?' for _ in top_candidates)}) AND dates != '[]'",  # nosec B608 - ?-placeholders only
@@ -1754,13 +1753,22 @@ def assemble(
         and (_ORDERING.search(question or "") or _COUNTING.search(question or ""))
         and not opts.excerpt_tokens
     ):
-        raised = [
-            r[0]
-            for r in store.db.execute(
-                "SELECT id FROM turns WHERE role IN ('user', '') ORDER BY at, id LIMIT ?", (ORDERING_TURNS,)
-            )
-            if allowed is None or r[0] in allowed
-        ]
+        if allowed is None:
+            raised = [
+                r[0]
+                for r in store.db.execute(
+                    "SELECT id FROM turns WHERE role IN ('user', '') ORDER BY at, id LIMIT ?", (ORDERING_TURNS,)
+                )
+            ]
+        else:
+            raised = [
+                r[0]
+                for r in store.db.execute(
+                    "SELECT id FROM turns WHERE role IN ('user', '') "
+                    "AND id IN (SELECT value FROM json_each(?)) ORDER BY at, id LIMIT ?",
+                    (json.dumps(sorted(allowed)), ORDERING_TURNS),
+                )
+            ]
         if raised:
             cap = min(cap, max(ORDERING_EXCERPT, int(budget * 0.9) // len(raised)))
     rendered: dict[int, str] = {}

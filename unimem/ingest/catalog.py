@@ -191,7 +191,10 @@ def update_ingest_job(
         for row in rows:
             if isinstance(row, dict) and row.get("id") == job_id:
                 found = True
-                curr = IngestJob(**row)
+                try:
+                    curr = IngestJob(**row)
+                except TypeError as exc:
+                    raise ValueError(f"ingest job {job_id!r} has an incompatible stored schema") from exc
                 if curr.stage in ("done", "failed") and stage != curr.stage:
                     raise ValueError(
                         f"ingest job {job_id!r} is terminal at {curr.stage!r}; cannot transition to {stage!r}"
@@ -260,6 +263,38 @@ def list_ingest_jobs(root: str, limit: int = 50) -> list[IngestJob]:
 
 
 # --- Document Catalog: Summary-List vs Full-Content-Get -----------------------
+
+_DOCUMENT_COMPACT_AFTER = 128
+
+
+def _compact_documents_if_due(path: str) -> None:
+    """Append-mostly manifest maintenance, compacted after a bounded number of writes."""
+    state_path = path + ".compact.json"
+    appends = 0
+    try:
+        with open(state_path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        if isinstance(state, dict) and type(state.get("appends")) is int:
+            appends = state["appends"]
+    except (OSError, ValueError):
+        # Legacy manifests may already contain superseded rows; compact them on
+        # the first write rather than carrying quadratic history forward.
+        appends = _DOCUMENT_COMPACT_AFTER if os.path.isfile(path) and os.path.getsize(path) else 0
+    appends += 1
+    if appends >= _DOCUMENT_COMPACT_AFTER:
+        latest: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        for row in reversed(_jsonl.read_rows(path)):
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                continue
+            doc_id = row["id"]
+            if doc_id in latest:
+                continue
+            latest[doc_id] = row
+            order.append(doc_id)
+        _jsonl.write_rows(path, [latest[doc_id] for doc_id in reversed(order)])
+        appends = 0
+    _jsonl.write_json(state_path, {"appends": appends})
 
 
 @dataclass
@@ -355,9 +390,8 @@ def record_document(
                     os.replace(temp_path, final_path)
                 else:
                     os.replace(temp_path, final_path, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
-                rows = [r for r in _jsonl.read_rows(path) if isinstance(r, dict) and r.get("id") != doc_id]
-                rows.append(doc.to_dict())
-                _jsonl.write_rows(path, rows)
+                _jsonl.append_row(path, doc.to_dict())
+                _compact_documents_if_due(path)
         finally:
             try:
                 if isinstance(directory_fd, str):
@@ -376,10 +410,12 @@ def list_documents(root: str, query: str = "", limit: int = 50) -> list[dict[str
     rows = _jsonl.read_rows(path)
     q = query.strip().lower()
     out: list[dict[str, Any]] = []
+    seen: set[str] = set()
 
     for r in reversed(rows):
-        if not isinstance(r, dict) or not r.get("id"):
+        if not isinstance(r, dict) or not r.get("id") or r["id"] in seen:
             continue
+        seen.add(r["id"])
         if q:
             target = f"{r.get('title', '')} {r.get('source_path', '')} {r.get('summary', '')}".lower()
             if q not in target:

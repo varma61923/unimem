@@ -29,6 +29,14 @@ def close_idle_fact_connections():
 
 
 @pytest.fixture(autouse=True)
+def close_idle_gateway_pool_connections():
+    yield
+    from unimem import client
+
+    client._GATEWAY_POOL.close_idle()
+
+
+@pytest.fixture(autouse=True)
 def close_http_errors_created_by_the_test(monkeypatch):
     """Python 3.14 reports an HTTPError dropped without close(); a test's stubs and caught errors own no body."""
     import urllib.error

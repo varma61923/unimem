@@ -1,8 +1,26 @@
+import ipaddress
 import os
+import socket
 
 import pytest
 
 from unimem import frontmatter, hub_client, paths
+
+
+def _mock_public_dns(monkeypatch):
+    real_getaddrinfo = socket.getaddrinfo
+
+    def resolve(host, port, *args, **kwargs):
+        try:
+            ipaddress.ip_address(str(host).strip("[]"))
+            literal = True
+        except ValueError:
+            literal = False
+        if not literal and str(host).lower().rstrip(".") not in {"localhost"}:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
 
 
 def test_lesson_sections_extracts_rule_and_how_to_apply():
@@ -119,7 +137,8 @@ class TestHubUrlSchemeGuard:
             "http://[::1]:8420/mcp",
         ],
     )
-    def test_https_and_loopback_http_pass(self, good_url):
+    def test_https_and_loopback_http_pass(self, good_url, monkeypatch):
+        _mock_public_dns(monkeypatch)
         hub_client._validate_hub_url(good_url)
 
     def test_plaintext_http_to_a_remote_host_is_rejected(self):
@@ -160,7 +179,8 @@ class TestHubUrlSchemeGuard:
             "https://abc/mcp",
         ],
     )
-    def test_ordinary_private_network_addresses_still_pass(self, private_url):
+    def test_ordinary_private_network_addresses_still_pass(self, private_url, monkeypatch):
+        _mock_public_dns(monkeypatch)
         hub_client._validate_hub_url(private_url)
 
     def test_plaintext_http_to_an_ip_that_is_not_loopback_is_rejected(self):
@@ -179,6 +199,52 @@ class TestHubUrlSchemeGuard:
 
         asyncio.run(go())
         assert calls == [], "a bad scheme must not trigger retry backoff"
+
+    def test_userinfo_is_rejected(self):
+        with pytest.raises(hub_client.HubConfigurationError, match="embedded credentials"):
+            hub_client._validate_hub_url("https://user:secret@hub.example/mcp")
+
+    def test_dns_resolution_failure_fails_closed(self, monkeypatch):
+        def refuse(*_args, **_kwargs):
+            raise OSError("temporary DNS failure")
+
+        monkeypatch.setattr(socket, "getaddrinfo", refuse)
+        with pytest.raises(hub_client.HubConfigurationError, match="could not be resolved securely"):
+            hub_client._validate_hub_url("https://hub.example/mcp")
+
+    def test_transport_errors_redact_url_userinfo(self):
+        err = hub_client._transport_failure("https://user:secret@hub.example/mcp", 1, Exception("dial failed"))
+        assert "secret" not in str(err) and "user@" not in str(err)
+
+
+def test_pinned_backend_dials_validated_ip(monkeypatch):
+    import asyncio
+
+    pytest.importorskip("httpx2")
+    pytest.importorskip("mcp.client.streamable_http")
+    _mock_public_dns(monkeypatch)
+    from httpcore2._backends.auto import AutoBackend
+
+    dialed = []
+    real_connect = AutoBackend.connect_tcp
+
+    async def capture_connect(self, host, port, **kwargs):
+        dialed.append((host, port))
+        return object()
+
+    async def exercise():
+        _, _, http_client, _ = await hub_client._open_session("https://hub.example/mcp", "key", 5.0)
+        try:
+            backend = http_client._transport._pool._network_backend
+            monkeypatch.setattr(AutoBackend, "connect_tcp", capture_connect)
+            stream = await backend.connect_tcp("hub.example", 443)
+            assert stream is not None
+        finally:
+            monkeypatch.setattr(AutoBackend, "connect_tcp", real_connect)
+            await http_client.aclose()
+
+    asyncio.run(exercise())
+    assert dialed == [("93.184.216.34", 443)]
 
 
 def _write_active_lesson(ldir, name, description, applies_when, rule, tags=None, extra=None):
@@ -819,6 +885,40 @@ class TestPullPaginatesAllResults:
             hub_client.pull_search_results("http://localhost:8420/mcp", "key", str(store), max_results=120)
         )
         assert result.n_found == 120
+
+    def test_non_advancing_pagination_fails_closed(self, store, monkeypatch):
+        import asyncio
+
+        async def fake_call_tool(hub_url, api_key, name, arguments, **kw):
+            return {
+                "traces": [{"id": "t0", "title": "trace zero"}],
+                "limit": 0,
+                "offset": 0,
+                "has_more": True,
+            }
+
+        monkeypatch.setattr(hub_client, "_call_tool", fake_call_tool)
+        with pytest.raises(hub_client.HubConnectionError, match="non-advancing"):
+            asyncio.run(hub_client.pull_search_results("http://localhost:8420/mcp", "key", str(store)))
+
+    @pytest.mark.parametrize(
+        ("limit", "offset"),
+        [(50.5, 0), (50, 0.5), (-1, 0), (50, -1), (True, 0), (50, False)],
+    )
+    def test_malformed_pagination_bounds_fail_closed(self, store, monkeypatch, limit, offset):
+        import asyncio
+
+        async def fake_call_tool(hub_url, api_key, name, arguments, **kw):
+            return {
+                "traces": [{"id": "t0", "title": "trace zero"}],
+                "limit": limit,
+                "offset": offset,
+                "has_more": False,
+            }
+
+        monkeypatch.setattr(hub_client, "_call_tool", fake_call_tool)
+        with pytest.raises(hub_client.HubConnectionError, match="malformed pagination"):
+            asyncio.run(hub_client.pull_search_results("http://localhost:8420/mcp", "key", str(store)))
 
 
 class TestPullSurfacesTermsTheHubDidNotSearchOn:

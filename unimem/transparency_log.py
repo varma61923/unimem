@@ -335,7 +335,11 @@ def append(
     without weakening tamper evidence: heads are always recomputed from leaves.
     """
     fp.text(event, "event", 128)
-    with _jsonl.locked(fp.filename(root, LEAVES)), fp._GUARD:
+    # One locked append re-resolves the same handful of paths through sign,
+    # append and checkpoint; memoizing path canonicalization inside this single
+    # operation preserves every validation while halving syscall cost on the
+    # hot write path.
+    with _jsonl.locked(fp.filename(root, LEAVES)), fp._GUARD, fp.memoized_paths():
         state = _tree(root)
         signed = fp.sign(root, {"event": event, "statement": statement, "created_at": fp.now()}, durable=durable)
         appended = fp.append(root, LEAVES, {"statement": signed}, durable=durable)
@@ -363,7 +367,7 @@ def append_many(
         fp.text(event, "event", 128)
     if not entries:
         return []
-    with _jsonl.locked(fp.filename(root, LEAVES)), fp._GUARD:
+    with _jsonl.locked(fp.filename(root, LEAVES)), fp._GUARD, fp.memoized_paths():
         state = _tree(root)
         fp.count(len(state.hashes) + len(entries), 1, MAX_TREE_LEAVES, "transparency leaves")
         signed_rows = [

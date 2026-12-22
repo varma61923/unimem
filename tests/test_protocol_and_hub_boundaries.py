@@ -261,6 +261,12 @@ class TestAmendTraceProfileRetention:
             session = AsyncMock()
             session.get.return_value = None  # No managed memory policy is enrolled in this fixture.
             session.add = MagicMock()
+            # SQLAlchemy's begin_nested() synchronously returns an async context
+            # manager; a bare AsyncMock would answer a coroutine instead.
+            nested = MagicMock()
+            nested.__aenter__ = AsyncMock(return_value=nested)
+            nested.__aexit__ = AsyncMock(return_value=False)
+            session.begin_nested = MagicMock(return_value=nested)
             org_id = str(uuid.uuid4())
             trace_id = str(uuid.uuid4())
             original_trace = Trace(

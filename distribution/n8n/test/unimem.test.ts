@@ -25,8 +25,10 @@ function makeFakeContext(
 	params: Record<string, unknown>,
 	handler: (call: RecordedCall) => unknown,
 	credentialMode: 'hub' | 'gateway' = 'hub',
+	credentialBaseUrl = 'https://hub.example.test/',
 ) {
 	const calls: RecordedCall[] = [];
+	const egressChecks: string[] = [];
 	const staticData: Record<string, unknown> = {};
 	const node = {
 		id: 'node-1',
@@ -42,7 +44,7 @@ function makeFakeContext(
 		getInputData: () => [{ json: { ok: true } }],
 		getCredentials: async () => ({
 			deploymentMode: credentialMode,
-			baseUrl: 'https://hub.example.test/',
+			baseUrl: credentialBaseUrl,
 			apiKey: 'unimem_test_key',
 		}),
 		getNodeParameter: (name: string, itemIndex = 0, fallback?: unknown) => {
@@ -63,7 +65,10 @@ function makeFakeContext(
 		},
 		helpers: {
 			getSecureEgressFilter: () => ({
-				validateUrl: async () => ({ ok: true, result: undefined }),
+				validateUrl: async (url: string) => {
+					egressChecks.push(url);
+					return { ok: true, result: undefined };
+				},
 			}),
 			httpRequestWithAuthentication: async function (
 				credentialType: string,
@@ -77,7 +82,7 @@ function makeFakeContext(
 		},
 	};
 
-	return { ctx: base, calls, staticData };
+	return { ctx: base, calls, staticData, egressChecks };
 }
 
 describe('n8n-nodes-unimem package & verification compliance', () => {
@@ -141,6 +146,39 @@ describe('n8n-nodes-unimem package & verification compliance', () => {
 		}
 	});
 
+	it('permits plaintext http only for inherently local hosts, never for metadata or public names', () => {
+		// Container-network topology: single-label service names, the docker host
+		// idiom, private IP literals and ULA v6 all resolve inside the trusted
+		// network boundary, so plaintext HTTP is the intended transport there.
+		for (const url of [
+			'http://hub:8420',
+			'http://gateway:8787',
+			'http://host.docker.internal:8420',
+			'http://hub.example.internal',
+			'http://10.0.0.8:8420',
+			'http://172.18.0.3:8420',
+			'http://192.168.1.20:8420',
+			'http://127.0.0.1:8420',
+			'http://[fd00::8]:8420',
+			'http://[::1]:8420',
+		]) {
+			expect(normalizeBaseUrl(url)).toBe(url);
+		}
+		// Public-routable plaintext and metadata/link-local stay forbidden — even
+		// in forms the URL parser rewrites, and even on .internal-looking names.
+		for (const url of [
+			'http://hub.example.com',
+			'http://8.8.8.8',
+			'http://169.254.169.254',
+			'http://0xa9fea9fe',
+			'http://2852039166',
+			'http://[fe80::1]',
+			'http://[fd00:ec2::254]',
+		]) {
+			expect(() => normalizeBaseUrl(url)).toThrow();
+		}
+	});
+
 	it('credential test validates before probing and disables redirects', async () => {
 		const cred = new UniMemApi();
 		if (typeof cred.test !== 'function') throw new Error('credential test must be custom');
@@ -170,6 +208,27 @@ describe('n8n-nodes-unimem package & verification compliance', () => {
 });
 
 describe('UniMem action & AI tool node', () => {
+	it('applies the enforced egress filter to public hosts but not to operator-controlled resolutions', async () => {
+		const node = new UniMem();
+		const params = { resource: 'governance', operation: 'accountUsage' };
+
+		// Public HTTPS target: resolution is attacker-influenceable, so the
+		// enforced pre-flight egress validation must be consulted.
+		const pub = makeFakeContext(params, () => ({ ok: true }), 'hub', 'https://hub.example.com/');
+		await node.execute.call(pub.ctx as unknown as IExecuteFunctions);
+		expect(pub.egressChecks).toHaveLength(1);
+
+		// Container-network target: resolution is operator-controlled inside the
+		// trust boundary; the enforced filter would unconditionally block the
+		// private resolution, so it must not gate the request.
+		for (const local of ['http://hub:8420', 'http://host.docker.internal:8420', 'http://10.0.0.8:8420', 'http://127.0.0.1:8420']) {
+			const priv = makeFakeContext(params, () => ({ ok: true }), 'hub', local);
+			await node.execute.call(priv.ctx as unknown as IExecuteFunctions);
+			expect(priv.egressChecks, local).toHaveLength(0);
+			expect(priv.calls).toHaveLength(1);
+		}
+	});
+
 	it('declares usableAsTool: true and main connections', () => {
 		const node = new UniMem();
 		expect(node.description.usableAsTool).toBe(true);

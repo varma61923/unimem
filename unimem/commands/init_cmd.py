@@ -59,7 +59,9 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "contradiction slots and FTS5, constant-time writes) or 'jsonl' (one append-only file, "
         "rewritten per change; slows as facts grow). Default from UNIMEM_FACT_STORE.",
     )
-    p.add_argument("--dest", default=".", help="Directory to scaffold into (default: current directory)")
+    p.add_argument(
+        "--dest", default=None, help="Directory to scaffold into (default: $UNIMEM_ROOT or the current directory)"
+    )
     p.add_argument("--agent", nargs="?", const="new", help="Mint a scoped local agent key after initialization.")
     p.add_argument(
         "--agent-caller",
@@ -143,7 +145,7 @@ def run(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"[unimem] error: {exc}", file=sys.stderr)
         return 2
-    root = os.path.abspath(args.dest)
+    root = paths.resolve_root(args.dest)
     try:
         backend = fact_store_choice(args)
     except ValueError as exc:

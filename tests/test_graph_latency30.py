@@ -6,6 +6,8 @@ import contextlib
 import errno
 import os
 
+import pytest
+
 from unimem import graph
 
 BASE = "2024-01-01T00:00:00+00:00"
@@ -38,7 +40,8 @@ def test_node_only_apis_never_read_or_filter_edges(tmp_path, monkeypatch):
     assert graph.extract_entities_from_text(root, "Target Service uses Peer Tool") == ["peer", "target"]
     assert graph.extract_entities_from_text(root, "Target Service uses Peer Tool") == ["peer", "target"]
     assert [node.id for node in graph.get_version_chain(root, "target")] == ["target"]
-    assert set(graph.list_version_chains(root)) == {"peer", "target", "unrelated"}
+    with pytest.warns(DeprecationWarning):
+        assert set(graph.list_version_chains(root)) == {"peer", "target", "unrelated"}
     assert not graph._GRAPH_INDEX_CACHE
 
 

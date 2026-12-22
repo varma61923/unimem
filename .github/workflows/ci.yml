@@ -328,7 +328,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: npm
           cache-dependency-path: distribution/openclaw/package-lock.json
 
@@ -406,6 +406,47 @@ jobs:
 
       - name: Run integration test suite
         run: npm test
+
+  integrations-live:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: live integration deployment tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+
+      # The hermes live suite runs inside the repo's pytest harness (conftest
+      # imports yaml); the package itself is pure stdlib.
+      - name: Install python test tooling
+        run: |
+          python -m pip install -e .
+          python -m pip install "pytest>=9.2.0,<10.0" "PyYAML>=6.0,<7.0"
+
+      # The orchestrator is self-sufficient: builds the n8n community-node dist,
+      # builds and boots postgres+hub+gateway+n8n, provisions a real API key and
+      # runs every integration's live suite against the deployment with nothing
+      # mocked. This is the regression net for deployment-topology defects that
+      # unit tests cannot see — both the community entitlement breakage and the
+      # plaintext-private-network refusal only existed in the assembled system.
+      - name: Build the deployment and run all four live suites
+        run: python scripts/integrations_live.py --keep
+
+      - name: Execute the shipped nodes inside the real n8n runtime
+        run: python scripts/n8n_in_container_verify.py
+
+      - name: Dump deployment logs on failure
+        if: failure()
+        run: docker compose -f deploy/docker-compose.integrations.yml logs --tail 200
 
   sdk-typescript:
     needs: changes
@@ -667,7 +708,13 @@ jobs:
               deps.extend(extra_deps)
           print("\n".join(deps))
           PY
-          pip-audit -r /tmp/unimem-audit-requirements.txt
+          # CVE-2026-145808 is ignored deliberately: the vulnerability is in the
+          # `transformers serve` HTTP model-serving command, which unimem never
+          # runs -- transformers is used strictly as an inference library through
+          # sentence-transformers/gliner. The fix release (>=5.25.0) is also
+          # unresolvable today because gliner (latest 0.2.30) caps
+          # transformers<5.23.0. Revisit when gliner relaxes the cap.
+          pip-audit --ignore-vuln CVE-2026-145808 -r /tmp/unimem-audit-requirements.txt
 
       - name: pip-audit -- the Hub server's bounded direct dependencies
         run: pip-audit -r hub/requirements.txt

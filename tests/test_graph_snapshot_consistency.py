@@ -100,9 +100,11 @@ def test_public_objects_cannot_mutate_cached_graph(tmp_path, method):
         assert fresh.relation == "uses"
         assert fresh.properties["nested"]["key"] == "original"
     else:
-        result = (
-            graph.get_version_chain(root, "target") if method == "chain" else graph.list_version_chains(root)["target"]
-        )
+        if method == "chain":
+            result = graph.get_version_chain(root, "target")
+        else:
+            with pytest.warns(DeprecationWarning):
+                result = graph.list_version_chains(root)["target"]
         result[0].name = "corrupted"
         result[0].properties["secret"] = "changed"
         fresh = graph.get_version_chain(root, "target")[0]

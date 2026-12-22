@@ -259,10 +259,12 @@ def report(root: str, identity: str, *, context: Sequence[str] = (), apply: bool
         delivery = store.get(root, "personalization-deliveries", fp.digest([identity, occasion]), context=context)
         labels = store.get(root, SECONDARY, fp.digest(occasion), context=context)
         anchor = secondary_anchors.get(fp.digest(occasion))
+        outcome_index = outcome_anchors.get(occasion)
         if (
             anchor is None
             or anchor[1] != fp.digest(labels)
-            or anchor[0] >= outcome_anchors[occasion]
+            or outcome_index is None
+            or anchor[0] >= outcome_index
             or delivery["arm"]["injected"] != row["injected"]
             or row["context"] != "domain:" + design["domain"]
         ):
@@ -327,6 +329,8 @@ def read_allowed(root: str, record: dict[str, Any], action_class: str) -> bool:
 
         path = lesson_io.lesson_path(root, identity)
         scopes = frontmatter.read(path)[0].get("scopes", []) if path else []
+    if not isinstance(scopes, list) or any(not isinstance(scope, str) for scope in scopes):
+        raise ValueError("personalization scopes must be a list of scope labels")
     domains = [scope[7:] for scope in scopes if scope.startswith("domain:")]
     if len(domains) != 1:
         return False
@@ -418,13 +422,14 @@ def benchmark(
 ) -> dict[str, Any]:
     """Read only an operator-supplied local dataset; never download or execute it."""
     import json
-    from pathlib import Path
 
     _store().operator()
     if license_confirmed is not True:
         raise PermissionError("UniMem review the local dataset license and third-party attribution before use")
     fp.text(license_notice, "operator-reviewed license notice", 2000)
-    with Path(path).open("rb") as stream:
+    from unimem.ingest.core import _open_regular
+
+    with _open_regular(str(path), fp.MAX_BYTES + 1) as stream:
         raw = stream.read(fp.MAX_BYTES + 1)
     if len(raw) > fp.MAX_BYTES:
         raise ValueError("UniMem benchmark input exceeds 1 MiB; select a bounded local subset")

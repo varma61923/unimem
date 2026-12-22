@@ -1213,6 +1213,10 @@ async def search_trace_content(
 ) -> list[dict]:
     limit = _clamp_int(limit, 1, MAX_CONTENT_SEARCH_LIMIT, MAX_CONTENT_SEARCH_LIMIT)
     reject_unstorable_text(pattern, "pattern")
+    from hub import policies
+
+    finite_policy = await policies.active(session, org_id)
+    finite_predicate = policies.trace_predicate(finite_policy)
     if regex:
         title_hit = Trace.title.op("~*")(pattern)
         context_hit = Trace.context_text.op("~*")(pattern)
@@ -1237,7 +1241,12 @@ async def search_trace_content(
             context_hit.label("context_hit"),
             solution_hit.label("solution_hit"),
         )
-        .where(Trace.org_id == org_id, or_(title_hit, context_hit, solution_hit))
+        .where(
+            Trace.org_id == org_id,
+            or_(title_hit, context_hit, solution_hit),
+            delegation.trace_predicate(),
+            finite_predicate,
+        )
         .order_by(Trace.created_at)
         .limit(limit)
     )
@@ -2017,14 +2026,18 @@ async def amend_trace(
         **_carry_commons_forward(original, resolved_title, resolved_context, resolved_tags),
     )
     await delegation.stamp_trace(session, org_id, amended, parent=original.id)
-    original.superseded_at = datetime.now(timezone.utc)
-    original.superseded_by_trace_id = amended_id
-
-    session.add(amended)
     try:
-        await session.flush()
+        # A savepoint, not a full rollback: losing an idempotency race must undo
+        # only this amend, not earlier writes in the same transaction (an OTLP
+        # batch) or the transaction-local tenant binding row-level security reads.
+        # The supersession of `original` is part of the unit of work: a replayed
+        # amend must not leave the original superseded by a trace that never landed.
+        async with session.begin_nested():
+            original.superseded_at = datetime.now(timezone.utc)
+            original.superseded_by_trace_id = amended_id
+            session.add(amended)
+            await session.flush()
     except IntegrityError:
-        await session.rollback()
         existing = (
             await session.execute(select(Trace).where(Trace.org_id == org_id, Trace.idempotency_key == idempotency_key))
         ).scalar_one_or_none()
@@ -3192,11 +3205,14 @@ async def submit_kb_entry(
             else None
         ),
     )
-    session.add(submission)
     try:
-        await session.flush()
+        # A savepoint, not a full rollback: losing an idempotency race must undo
+        # only this row, not earlier writes in the same transaction or the
+        # transaction-local tenant binding row-level security reads.
+        async with session.begin_nested():
+            session.add(submission)
+            await session.flush()
     except IntegrityError:
-        await session.rollback()
         existing = (
             await session.execute(
                 select(KnowledgeBaseSubmission).where(

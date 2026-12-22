@@ -53,18 +53,19 @@ def wrap_anthropic(client, *, root=".", budget=600, agent_id="", prices=None):
                 augmented.append({"role": "user", "content": text})
         import time
 
-        from unimem import assurance
+        from unimem import assurance, entitlements
 
         started = time.monotonic()
         response = completion(*args, messages=augmented, **kwargs)
-        assurance.usage(
-            root,
-            recalled["occasion_id"],
-            response,
-            seconds=time.monotonic() - started,
-            provider="anthropic",
-            prices=prices,
-        )
+        if entitlements.status().allows("assurance"):
+            assurance.usage(
+                root,
+                recalled["occasion_id"],
+                response,
+                seconds=time.monotonic() - started,
+                provider="anthropic",
+                prices=prices,
+            )
         blocks = response.get("content", []) if isinstance(response, dict) else getattr(response, "content", [])
         answer = "\n".join((b.get("text", "") if isinstance(b, dict) else getattr(b, "text", "")) for b in blocks)
         if query and answer:

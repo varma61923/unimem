@@ -54,6 +54,130 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_URL = "http://127.0.0.1:8787"
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+
+
+def _parse_legacy_ipv4(host: str) -> int | None:
+    """WHATWG-style IPv4 normalization: legacy resolvers accept decimal integer,
+    hex, octal and 1-4-part dotted forms (0xa9fea9fe, 2852039166, 127.1). Returns
+    the 32-bit address or None when the host is not a numeric IPv4 spelling."""
+    if not host or not all(c in "0123456789abcdefABCDEFxX." for c in host):
+        return None
+    parts = host.split(".")
+    if parts and parts[-1] == "":
+        parts = parts[:-1]
+    if not parts or len(parts) > 4 or any(p == "" for p in parts):
+        return None
+    numbers = []
+    for part in parts:
+        try:
+            if part.lower().startswith("0x"):
+                value = int(part, 16)
+            elif len(part) > 1 and part.startswith("0"):
+                value = int(part, 8)
+            else:
+                value = int(part, 10)
+        except ValueError:
+            return None
+        numbers.append(value)
+    for piece in numbers[:-1]:
+        if piece > 255:
+            return None
+    last_limit = 256 ** (5 - len(numbers))
+    if numbers[-1] >= last_limit:
+        return None
+    address = numbers[-1]
+    for index, piece in enumerate(numbers[:-1]):
+        address += piece * (256 ** (3 - index))
+    return address if address < 256**4 else None
+
+
+def _ipv4_classify(address: int) -> str:
+    a, b = address >> 24, (address >> 16) & 0xFF
+    if a == 169 and b == 254:
+        return "link-local"
+    if (
+        a == 0
+        or a in (10, 127)
+        or (a == 172 and 16 <= b <= 31)
+        or (a == 192 and b == 168)
+        or (a == 100 and 64 <= b <= 127)
+    ):
+        return "private"
+    return "public"
+
+
+def _ip_addr(host: str):
+    """Parse any IP literal spelling (v4 legacy forms, canonical v6) into
+    ipaddress objects; None for names."""
+    import ipaddress
+
+    stripped = host.strip("[]").split("%", 1)[0]
+    v4 = _parse_legacy_ipv4(stripped)
+    if v4 is not None:
+        return ipaddress.ip_address(v4)
+    if ":" in stripped:
+        try:
+            return ipaddress.ip_address(stripped)
+        except ValueError:
+            return None
+    return None
+
+
+def _is_private_ip_literal(host: str) -> bool:
+    addr = _ip_addr(host)
+    if addr is None:
+        return False
+    if addr.version == 4:
+        return _ipv4_classify(int(addr)) == "private"
+    v6 = addr.ipv4_mapped or addr
+    if v6.version == 4:
+        return _ipv4_classify(int(v6)) == "private"
+    if addr.is_loopback:
+        return True
+    # fc00::/7 unique-local, excluding link-local
+    return addr.is_private and not addr.is_link_local
+
+
+def _is_link_local_or_metadata(host: str) -> bool:
+    addr = _ip_addr(host)
+    if addr is None:
+        return False
+    if addr.is_link_local:
+        return True
+    if addr.version == 4:
+        a, b = int(addr) >> 24, (int(addr) >> 16) & 0xFF
+        return a == 169 and b == 254
+    # AWS IPv6 instance metadata, NAT64/6to4/4mapped forms of v4 metadata
+    if str(addr) == "fd00:ec2::254":
+        return True
+    mapped = addr.ipv4_mapped
+    if mapped is not None:
+        return _is_link_local_or_metadata(str(mapped))
+    bits = int(addr)
+    if bits >> 32 == int(__import__("ipaddress").ip_address("64:ff9b::")) >> 32:  # NAT64 well-known prefix
+        embedded = bits & 0xFFFFFFFF
+        return embedded >> 24 == 169 and (embedded >> 16) & 0xFF == 254
+    if bits >> 112 == 0x2002:  # 6to4 embeds the v4 address in bits 16..48
+        embedded = (bits >> 80) & 0xFFFFFFFF
+        return embedded >> 24 == 169 and (embedded >> 16) & 0xFF == 254
+    return False
+
+
+def _is_inherently_local_host(host: str) -> bool:
+    """Hosts whose resolution is operator-controlled by construction: single-label
+    container-service names, the ICANN-reserved .internal suffix (docker's
+    host.docker.internal idiom), and private/loopback IP literals. Public DNS
+    can never legitimately resolve these, so plaintext HTTP inside the trust
+    boundary is the intended transport — while link-local and cloud-metadata
+    targets stay forbidden everywhere."""
+    normalized = host.strip("[]").rstrip(".").lower()
+    if _is_private_ip_literal(normalized):
+        return True
+    if "." in normalized:
+        return normalized.endswith(".internal") and len(normalized) > len(".internal")
+    return bool(normalized) and all(c.isalnum() or c == "-" for c in normalized) and normalized.isascii()
+
+
 MEMORY_TYPES = ("general", "preference", "procedure", "environment", "identity", "temporary", "personal-opinion")
 MAX_TEXT = 20_000
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -115,8 +239,13 @@ def validate_url(raw: str) -> str:
     parts = urllib.parse.urlsplit(raw)
     if parts.username or parts.password or parts.query or parts.fragment or not parts.hostname:
         raise ValueError("UniMem gateway URL must not embed credentials, a query or a fragment")
-    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in LOOPBACK):
-        raise ValueError("UniMem gateway URL must use HTTPS unless it is a loopback address")
+    host = parts.hostname.lower()
+    if parts.scheme != "https" and not (
+        parts.scheme == "http" and (host in LOOPBACK or _is_inherently_local_host(host))
+    ):
+        raise ValueError("UniMem gateway URL must use HTTPS unless it targets a loopback or private-network host")
+    if _is_link_local_or_metadata(host):
+        raise ValueError("UniMem gateway URL must not target a link-local or cloud-metadata address")
     return raw.rstrip("/")
 
 
@@ -249,7 +378,7 @@ class UniMemMemoryProvider(MemoryProvider):
             },
             {
                 "key": "gateway_url",
-                "description": "UniMem gateway URL (HTTPS unless loopback)",
+                "description": "UniMem gateway URL (HTTPS unless loopback or private-network host)",
                 "default": DEFAULT_URL,
                 "env_var": "UNIMEM_GATEWAY_URL",
             },

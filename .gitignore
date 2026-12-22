@@ -97,3 +97,6 @@ facts.sqlite3.migrating*
 # Native effect prover build products; lockfiles remain tracked.
 /zk/target/
 /zk/methods/guest/target/
+
+# local deployment-verification scratch (contains live throwaway credentials)
+.audit4/

@@ -204,8 +204,8 @@ def enqueue(
 
 def claim(root: str, *, kinds: Sequence[str] | None = None, lease: float = DEFAULT_LEASE) -> Job | None:
     """Take the next ready job (queued, retry due, or lease expired) for this worker."""
-    if not math.isfinite(lease):
-        raise JobError("job lease must be finite")
+    if isinstance(lease, bool) or not isinstance(lease, (int, float)) or not math.isfinite(lease) or lease <= 0:
+        raise JobError("job lease must be positive and finite")
     db = _connect(root)
     try:
         with _write(db):

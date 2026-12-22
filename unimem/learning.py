@@ -285,8 +285,10 @@ def operate(
     from unimem.memory_control import REQUIRED_PRINCIPAL_SCOPE
 
     principal = REQUIRED_PRINCIPAL_SCOPE.get()
-    if principal and actual_scope.get("agent") != principal.partition(":")[2]:
-        raise PermissionError("learning scope must match the authenticated principal")
+    if principal:
+        dimension, separator, principal_agent = principal.partition(":")
+        if not separator or not dimension or not principal_agent or actual_scope.get("agent") != principal_agent:
+            raise PermissionError("learning scope must match the authenticated principal")
     namespace = contract.digest(actual_scope)
     delegated = authority.CURRENT.get() is not None
     if operation in ("configure", "run", "rollback") and (
@@ -513,8 +515,9 @@ def operate(
     original_cache = {}
     for assignment in assignments:
         original = assignment.get("_authority")
+        original_digest = contract.digest(original)
         for source in assignment["sources"]:
-            authority_key = (contract.digest(original), source["id"], source["revision"])
+            authority_key = (original_digest, source["id"], source["revision"])
             if authority_key not in original_cache:
                 original_cache[authority_key] = _original_permits(journal, source, actual_scope, original)
             if not original_cache[authority_key]:

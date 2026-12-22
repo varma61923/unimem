@@ -7,6 +7,7 @@ import glob
 import json
 import os
 import re
+import sys
 from typing import Any
 
 from unimem import frontmatter, paths
@@ -25,6 +26,7 @@ RECORD_KINDS = (KIND_LESSON, KIND_FACT, KIND_GRAPH_NODE, KIND_GRAPH_EDGE, KIND_B
 ACCEPTED_KINDS = RECORD_KINDS + (KIND_TRACE,)
 
 _MAX_TEXT = 20_000
+MAX_COGX_BYTES = 64 * 1024 * 1024
 _SLUG_RE = re.compile(r"[^a-z0-9_-]+")
 
 
@@ -107,9 +109,16 @@ def write_cogx(path: str, records: list[dict[str, Any]] | dict[str, Any]) -> str
 
 
 def read_cogx(path: str) -> dict[str, Any]:
-    """Read and validate a COGX envelope file. Raises ValueError/OSError."""
-    with open(path, "r", encoding="utf-8-sig") as fh:
-        return loads_cogx(fh.read())
+    """Read and validate a bounded COGX envelope file. Raises ValueError/OSError."""
+    from unimem.ingest.core import _open_regular
+
+    with _open_regular(path, MAX_COGX_BYTES) as fh:
+        raw = fh.read(MAX_COGX_BYTES + 1)
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"not a COGX document: invalid UTF-8: {exc}") from exc
+    return loads_cogx(text)
 
 
 def is_cogx_document(obj: object) -> bool:
@@ -123,16 +132,25 @@ def detect_file_format(path: str) -> str:
     if ext == ".csv":
         return "csv"
     try:
-        with open(path, "r", encoding="utf-8-sig") as fh:
-            head = fh.read(65536).strip()
-    except (OSError, UnicodeDecodeError):
+        from unimem.ingest.core import _open_regular
+
+        # Detection is intentionally prefix-based; validation of the selected
+        # envelope still reads the whole bounded document in read_cogx().
+        # Only a fixed prefix is needed for detection. Do not reject an
+        # oversized envelope here: recognizing its marker lets read_cogx()
+        # enforce the COGX cap instead of silently falling back to JSONL.
+        with _open_regular(path, sys.maxsize) as fh:
+            raw = fh.read(65536)
+        # A multibyte UTF-8 character may straddle the fixed detection prefix.
+        # Replacement decoding is safe here: only the ASCII envelope marker is matched.
+        head = raw.decode("utf-8-sig", errors="replace").strip()
+    except (OSError, UnicodeDecodeError, ValueError):
         return "jsonl"
     if not head.startswith("{"):
         return "jsonl"
-    try:
-        return "cogx" if is_cogx_document(json.loads(head)) else "jsonl"
-    except ValueError:
-        return "jsonl"
+    # Standard COGX writers place the top-level format marker near the start;
+    # anything else remains JSONL until read_cogx performs complete validation.
+    return "cogx" if re.search(r'"format"\s*:\s*"cogx/v1"', head) else "jsonl"
 
 
 def _lesson_records(root: str, status: str | None = None, agent_type: str | None = None) -> list[dict[str, Any]]:

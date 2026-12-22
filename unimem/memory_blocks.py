@@ -227,13 +227,14 @@ def list_blocks(root: str, *, scope: str = "") -> list[MemoryBlock]:
     if not os.path.isdir(b_dir):
         return blocks
 
-    for fname in sorted(os.listdir(b_dir)):
-        if fname.endswith(".meta.json"):
-            name = fname[:-10]
-            try:
-                blocks.append(get_block(root, name, scope=scope))
-            except MemoryBlockError:
-                continue
+    with _jsonl.locked(_lock_path(root)):
+        for fname in sorted(os.listdir(b_dir)):
+            if fname.endswith(".meta.json"):
+                name = fname[:-10]
+                try:
+                    blocks.append(_get_block_locked(root, name, scope))
+                except MemoryBlockError:
+                    continue
     return blocks
 
 
@@ -251,8 +252,8 @@ def list_scopes(root: str) -> list[str]:
                 continue
             for fname in sorted(os.listdir(directory)):
                 if fname.endswith(".meta.json"):
-                    label = _read_meta(os.path.join(directory, fname)).get("scope")
                     try:
+                        label = _read_meta(os.path.join(directory, fname)).get("scope")
                         scope = normalize_scope(label)
                     except MemoryBlockError:
                         continue
@@ -294,9 +295,13 @@ def _read_meta(meta_path: str) -> dict[str, Any]:
     try:
         with open(meta_path, encoding="utf-8") as f:
             meta = json.load(f)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return meta if isinstance(meta, dict) else {}
+    except (OSError, ValueError) as exc:
+        raise MemoryBlockError(f"memory block metadata is unreadable: {exc}") from None
+    if not isinstance(meta, dict):
+        raise MemoryBlockError("memory block metadata is not an object")
+    return meta
 
 
 def _log(root: str, entry: dict[str, Any]) -> None:
@@ -340,7 +345,11 @@ def _write_locked(
     read_only: bool = False,
     scope: str = "",
 ) -> MemoryBlock:
-    if int(max_chars) > MAX_QUOTA_CHARS:
+    if type(max_chars) is not int:
+        raise MemoryBlockError("block quota must be an integer")
+    if max_chars < 0:
+        raise QuotaExceededError(f"block quota must be nonnegative, got {max_chars}")
+    if max_chars > MAX_QUOTA_CHARS:
         raise MemoryBlockError(f"block quota cannot exceed {MAX_QUOTA_CHARS} characters")
     if len(content) > max_chars:
         raise QuotaExceededError(

@@ -522,7 +522,7 @@ async def create_user(
                 },
             )
     print(f"user_id: {user_id}")
-    print(f"  {email}  role={role}  org={org_id}")
+    print(f"  {audit.strip_unprintable(email)}  role={role}  org={org_id}")
     print("  No SSO identity is linked yet -- this user cannot sign in until you run `link-sso`.")
     return True
 
@@ -545,10 +545,13 @@ async def list_users(org_id: str, session_factory=None) -> bool:
         return True
     for u in users:
         state = "disabled" if u.disabled_at is not None else "active"
+        # Emails and SSO subjects arrive through SCIM/SSO, outside the operator's
+        # control; never hand a terminal raw provisioned text.
+        clean = audit.strip_unprintable
         linked = f"{u.issuer} / {u.external_subject}" if u.external_subject else "no SSO linked"
         last = u.last_login_at.isoformat() if u.last_login_at else "never"
-        print(f"{u.id}  {u.email}  role={u.role}  {state}")
-        print(f"    {linked}  last_login={last}")
+        print(f"{u.id}  {clean(u.email)}  role={u.role}  {state}")
+        print(f"    {clean(linked)}  last_login={last}")
     return True
 
 
@@ -1073,7 +1076,7 @@ async def kb_stats(session_factory=None) -> None:
     for trace in entries[:10]:
         if trace.commons_hits == 0:
             break
-        print(f"  {trace.commons_hits:>4}  {trace.title[:70]}")
+        print(f"  {trace.commons_hits:>4}  {audit.strip_unprintable(trace.title[:70])}")
 
     if len(zero_hit) / len(entries) > 0.5:
         print(
@@ -1348,7 +1351,7 @@ async def harm_policy(
             print(f"error: no such organization: {org_id}", file=sys.stderr)
             return False
         if not policy:
-            print(f"{org.name}  ({org_id})   harm policy: {org.harm_policy}")
+            print(f"{audit.strip_unprintable(org.name)}  ({org_id})   harm policy: {org.harm_policy}")
             return True
         previous = org.harm_policy
         org.harm_policy = policy
@@ -1388,7 +1391,10 @@ async def experiment_results(org_id: str, session_factory=None) -> bool:
         report = await crud.causal_effects(session, org_id)
 
     state = "running" if report["experiment_running"] else "stopped"
-    print(f"{org.name}  ({org_id})   experiment {state}, holdout rate {report['holdout_rate']:.0%}")
+    print(
+        f"{audit.strip_unprintable(org.name)}  ({org_id})   experiment {state}, "
+        f"holdout rate {report['holdout_rate']:.0%}"
+    )
     print(f"  {report['n_observations']} resolved observation(s) across {report['n_occasions']} occasion(s)")
     if not report["effects"]:
         print("\n  Nothing measured yet. Agents must call holdout_assign(...) before")
@@ -1440,8 +1446,9 @@ async def kb_review(limit: str = "50", session_factory=None) -> bool:
         if item["bucket"] != current:
             current = item["bucket"]
             print(f"\n{_REVIEW_BUCKET_HEADINGS[current]}")
-        print(f"  {item['id']}  {item['title'][:60]}")
-        print(f"      {item['why']}  --  {item['commons_hits']} hit(s) delivered")
+        # Titles are customer-submitted text; keep control characters out of the terminal.
+        print(f"  {item['id']}  {audit.strip_unprintable(item['title'][:60])}")
+        print(f"      {audit.strip_unprintable(item['why'])}  --  {item['commons_hits']} hit(s) delivered")
 
     print(f"\n{len(queue)} entry(ies) listed.")
     print('  `kb-retract <trace_id> "<reason>"` withdraws one. Reversible with `kb-restore`.')
@@ -1461,9 +1468,9 @@ async def kb_retract(trace_id: str, reason: str = "", session_factory=None) -> b
             file=sys.stderr,
         )
         return False
-    print(f"retracted: {entry['title'][:70]}")
+    print(f"retracted: {audit.strip_unprintable(entry['title'][:70])}")
     print(f"  It had collected {entry['vote_count']} vote(s) of feedback before withdrawal.")
-    print(f"  reason: {entry['retraction_reason'] or '(none given)'}")
+    print(f"  reason: {audit.strip_unprintable(entry['retraction_reason'] or '(none given)')}")
     print("  No longer returned by commons_overlap, commons_search, or vote_trace.")
     print(f"  `kb-restore {entry['id']}` puts it back.")
     return True
@@ -1481,7 +1488,7 @@ async def kb_restore(trace_id: str, session_factory=None) -> bool:
             file=sys.stderr,
         )
         return False
-    print(f"restored: {entry['title'][:70]}")
+    print(f"restored: {audit.strip_unprintable(entry['title'][:70])}")
     print(f"  standing: {entry['standing']}  ({entry['vote_count']} vote(s), trust {entry['trust']:.2f})")
     return True
 
@@ -1504,7 +1511,7 @@ async def list_submissions(status: str | None = None, session_factory=None) -> b
         if s["rationale"]:
             print(f"    rationale: {s['rationale']!r}")
         if s["status"] != "pending":
-            print(f"    reviewed_by={s['reviewed_by']} at={s['reviewed_at']}")
+            print(f"    reviewed_by={audit.strip_unprintable(str(s['reviewed_by']))} at={s['reviewed_at']}")
             if s["status"] == "approved":
                 print(f"    -> trace={s['resulting_trace_id']}  credit_awarded={s['credit_awarded']}")
             else:
@@ -1932,9 +1939,12 @@ async def audit_log(org_id: str | None = None, session_factory=None) -> None:
         return
     for r in rows:
         target = f"{r.target_type}:{r.target_id}" if r.target_type else "-"
-        print(f"{r.created_at.isoformat()}  {r.actor:24s} {r.action:20s} {target}")
+        # Rows written before summaries were stripped at the write boundary can
+        # still carry control characters; keep the terminal safe regardless.
+        clean = audit.strip_unprintable
+        print(f"{r.created_at.isoformat()}  {clean(r.actor):24s} {clean(r.action):20s} {clean(target)}")
         if r.summary:
-            print(f"    {r.summary}")
+            print(f"    {clean(r.summary)}")
 
 
 async def export_audit(
@@ -2173,7 +2183,7 @@ async def value(org_id: str, value_per_occasion: str | None = None, session_fact
             return False
         report = await crud.value_delivered(session, org_id, value_per_occasion=rate)
 
-    print(f"{org.name} ({org_id})  plan={org.plan}")
+    print(f"{audit.strip_unprintable(org.name)} ({org_id})  plan={org.plan}")
     if not report["readable"]:
         print(f"not readable: {report['reason']}")
         return True

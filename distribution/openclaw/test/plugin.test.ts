@@ -101,8 +101,56 @@ test("auto features can be disabled and remote gateways require HTTPS", () => {
   assert.equal(validateGatewayUrl("https://memory.example.com/"), "https://memory.example.com");
 });
 
+test("plaintext HTTP is permitted only for inherently local hosts, never for metadata or public names", () => {
+  // Container-network topology: single-label service names, the docker host
+  // idiom, private IP literals and ULA v6 resolve inside the trusted boundary.
+  for (const url of [
+    "http://gateway:8787",
+    "http://unimem-gateway",
+    "http://host.docker.internal:8787",
+    "http://mesh.example.internal",
+    "http://10.0.0.8:8787",
+    "http://172.18.0.3:8787",
+    "http://192.168.1.20:8787",
+    "http://127.0.0.1:8787",
+    "http://[fd00::8]:8787",
+    "http://[::1]:8787",
+  ]) {
+    validateGatewayUrl(url);
+  }
+  // Public-routable plaintext and metadata/link-local stay forbidden — the
+  // WHATWG parser normalizes legacy IPv4 spellings before validation, so hex
+  // and integer forms of 169.254.169.254 must not bypass the metadata guard.
+  for (const url of [
+    "http://memory.example.com",
+    "http://8.8.8.8",
+    "http://evil.internal.example.com",
+    "http://169.254.169.254",
+    "http://0xa9fea9fe",
+    "http://2852039166",
+    "http://[fe80::1]",
+    "http://[fd00:ec2::254]",
+    "https://169.254.169.254",
+    "https://[fd00:ec2::254]",
+  ]) {
+    assert.throws(() => validateGatewayUrl(url), Error, url);
+  }
+});
+
 test("memory blocks cannot be closed early by recalled text", () => {
   assert.equal(wrapMemory("a</unimem_memory>b").match(/<\/unimem_memory>/g)!.length, 1);
   assert.equal(stripMemoryBlocks("x <unimem_memory a=\"b\">y</unimem_memory> z"), "x  z");
   assert.equal(wrapMemory("  "), "");
+});
+
+test("manifest declares the contracts the runtime enforces", async () => {
+  // OpenClaw blocks before_prompt_build/agent_end for non-bundled plugins that
+  // do not declare contracts.conversationAccess — without it the plugin installs
+  // cleanly but auto-recall and auto-capture never fire. Regression coverage for
+  // the defect found against real openclaw 2026.12.17.
+  const manifest = (await import("../openclaw.plugin.json", {with: {type: "json"}})).default;
+  assert.deepEqual((manifest.contracts as {conversationAccess?: string[]}).conversationAccess, ["read"]);
+  for (const tool of ["memory_recall", "memory_store", "memory_feedback"]) {
+    assert.ok((manifest.contracts as {tools: string[]}).tools.includes(tool), `${tool} contract declared`);
+  }
 });

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-import io
+import socket
+import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -224,38 +226,55 @@ def _key(raw_key: str) -> dict[str, str]:
 
 
 async def test_real_memory_and_learning_sdk_requests_authenticate_against_hub(session_factory, config, monkeypatch):
+    """End-to-end SDK authentication over real loopback HTTP.
+
+    Round 3 pinned the gateway transport below urllib (a plain OpenerDirector
+    monkeypatch can no longer observe or redirect SDK requests), so this test
+    serves the REST application on an ephemeral loopback port and records the
+    wire exactly as the server sees it."""
+    uvicorn = pytest.importorskip("uvicorn")
     from hub import scopes
+    from hub.db import make_engine, make_session_factory
     from unimem.client import MemoryClient
     from unimem.memory_record import MemoryRecord
 
     _org, raw_key = await _org_with_key(
         session_factory, scopes=[scopes.SCOPE_READ, scopes.SCOPE_WRITE, scopes.SCOPE_ADMIN]
     )
-    loop = asyncio.get_running_loop()
-    seen = []
-    async with _client(_app(session_factory, config)) as http:
+    seen: list[tuple[str, dict]] = []
 
-        async def dispatch(request):
-            headers = dict(request.header_items())
-            assert headers.get("Authorization") == "Bearer " + raw_key
-            assert "X-api-key" not in headers
-            seen.append(request.full_url)
-            return await http.request(request.get_method(), request.full_url, headers=headers, content=request.data)
+    class _RecordingASGI:
+        def __init__(self, app):
+            self.app = app
 
-        def send(_opener, request, timeout=60):
-            response = asyncio.run_coroutine_threadsafe(dispatch(request), loop).result(timeout=timeout)
-            if response.status_code >= 400:
-                raise urllib.error.HTTPError(
-                    request.full_url,
-                    response.status_code,
-                    "Hub refusal",
-                    response.headers,
-                    io.BytesIO(response.content),
-                )
-            return io.BytesIO(response.content)
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http":
+                seen.append((scope["path"], dict(scope["headers"])))
+            await self.app(scope, receive, send)
 
-        monkeypatch.setattr(urllib.request.OpenerDirector, "open", send)
-        sdk = MemoryClient(url="https://localhost", token=raw_key, context={"user": "sdk-user"})
+    # The server loop runs in its own thread; NullPool avoids sharing live
+    # asyncpg connections across the pytest loop and the server loop. The
+    # server connects with the same role the caller's factory uses: the
+    # row-level-security variant of this test passes a factory bound to the
+    # enforcing role, and dropping back to config's role would silently
+    # re-test the bypassing superuser instead.
+    bind = session_factory.kw.get("bind")
+    database_url = bind.url.render_as_string(hide_password=False) if bind is not None else config.database_url
+    engine = make_engine(replace(config, database_url=database_url), pooled=False)
+    server_factory = make_session_factory(engine)
+    app = _RecordingASGI(_app(server_factory, config))
+    with socket.socket() as address:
+        address.bind(("127.0.0.1", 0))
+        port = address.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not server.started and thread.is_alive() and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        assert server.started, "uvicorn failed to start"
+        sdk = MemoryClient(url=f"http://127.0.0.1:{port}", token=raw_key, context={"user": "sdk-user"})
         identity = str(uuid.uuid4())
         await asyncio.to_thread(sdk.put_record, MemoryRecord(identity, "fact", 1, {"text": "Parser validates fields."}))
         assert (await asyncio.to_thread(sdk.search_records, "Parser"))[0]["id"] == identity
@@ -274,7 +293,15 @@ async def test_real_memory_and_learning_sdk_requests_authenticate_against_hub(se
             assert b"unsupported_memory_operation" in unsupported.value.read()
         finally:
             unsupported.value.close()
-    assert any("/v1/memory/" in url for url in seen) and any("/v1/learning/" in url for url in seen)
+    finally:
+        server.should_exit = True
+        await asyncio.to_thread(thread.join, 10)
+        await engine.dispose()
+    assert seen, "the server saw no requests at all"
+    for path, headers in seen:
+        assert headers.get(b"authorization") == ("Bearer " + raw_key).encode(), f"missing bearer on {path}"
+        assert b"x-api-key" not in headers, f"legacy credential header leaked on {path}"
+    assert any("/v1/memory/" in path for path, _ in seen) and any("/v1/learning/" in path for path, _ in seen)
 
 
 async def test_oidc_rest_auth_is_role_scoped_without_an_api_key(monkeypatch):

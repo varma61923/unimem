@@ -73,17 +73,24 @@ def test_backoff_delays_retry(root, flaky, monkeypatch):
     assert jobs.claim(root) is None  # not due yet
 
 
+def _expire_running_leases(root):
+    with closing(jobs._connect(root)) as db:
+        db.execute("UPDATE jobs SET lease_until=0 WHERE status='running'")
+
+
 def test_expired_lease_is_reclaimed(root, flaky):
     job = jobs.enqueue(root, "test", {})
-    claimed = jobs.claim(root, lease=-1)
+    claimed = jobs.claim(root)
     assert claimed.id == job.id
+    _expire_running_leases(root)
     again = jobs.claim(root)
     assert again.id == job.id and again.attempts == 2
 
 
 def test_reclaimed_attempt_cannot_publish_fail_or_renew(root, flaky):
     job = jobs.enqueue(root, "test", {})
-    old = jobs.claim(root, lease=-1)
+    old = jobs.claim(root)
+    _expire_running_leases(root)
     current = jobs.claim(root)
     assert old.lease_token != current.lease_token
     assert "lease_token" not in current.to_dict()
@@ -155,8 +162,10 @@ def test_concurrent_workers_claim_each_job_once(root, monkeypatch):
 
 def test_worker_crash_loop_stops_at_attempt_budget(root, flaky):
     job = jobs.enqueue(root, "test", {}, max_attempts=2)
-    assert jobs.claim(root, lease=-1).attempts == 1
-    assert jobs.claim(root, lease=-1).attempts == 2
+    assert jobs.claim(root).attempts == 1
+    _expire_running_leases(root)
+    assert jobs.claim(root).attempts == 2
+    _expire_running_leases(root)
     assert jobs.claim(root) is None
     stored = jobs.get(root, job.id)
     assert stored.status == "dead" and stored.attempts == 2

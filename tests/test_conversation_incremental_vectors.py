@@ -245,3 +245,37 @@ def test_stalled_build_budget_aborts_private_state_and_recovers(tmp_path, engine
             await index.close()
 
     asyncio.run(run())
+
+
+def test_close_waits_for_an_active_vector_recall(tmp_path, engine, encoder, monkeypatch):
+    tenant, opening = engine
+
+    async def run():
+        index = await opening()
+        try:
+            with Store(str(tmp_path), "memory") as canonical:
+                canonical.add("cats", [{"text": "Lynx resting"}], extract_profile=False)
+            store = await AsyncStore.open(str(tmp_path), "memory", vector_index=index, tenant=tenant)
+            entered = asyncio.Event()
+            release = asyncio.Event()
+            original = index.snapshots.search
+
+            async def delayed(*args, **kwargs):
+                entered.set()
+                await release.wait()
+                return await original(*args, **kwargs)
+
+            monkeypatch.setattr(index.snapshots, "search", delayed)
+            recall_task = asyncio.create_task(store.recall("feline", options=options(pool=3)))
+            await asyncio.wait_for(entered.wait(), 5)
+            close_task = asyncio.create_task(store.close())
+            await asyncio.sleep(0.05)
+            assert not close_task.done()
+            release.set()
+            result = await asyncio.wait_for(recall_task, 5)
+            await asyncio.wait_for(close_task, 5)
+            assert "Lynx" in result.context
+        finally:
+            await index.close()
+
+    asyncio.run(run())

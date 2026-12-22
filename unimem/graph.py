@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import threading
+import warnings
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
@@ -761,11 +762,14 @@ def get_neighbors(
     known_at: str | None = None,
     *,
     relations: list[str] | None = None,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """Nodes one edge away from *node_id*, with the connecting relation."""
     clean_id = _clean_id(node_id)
     if direction not in ("in", "out", "both"):
         raise ValueError("direction must be in, out or both")
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10000):
+        raise ValueError("neighbor limit must be an integer in 1..10000")
     selected = _relation_filter(relations)
     if relation is not None:
         selected = {relation} if selected is None else selected & {relation}
@@ -800,11 +804,18 @@ def get_neighbors(
                 }
             )
             break
+        if limit is not None and len(results) >= limit:
+            return results
     return results
 
 
 def feedback_edge(root: str, source: str, target: str, relation: str, *, event_id: str, helpful: bool) -> GraphEdge:
-    """Feedback-weighted edge revisions; replay of one outcome cannot add weight."""
+    """Deprecated experimental feedback-weighted edge revision helper."""
+    warnings.warn(
+        "graph.feedback_edge is deprecated; wire feedback through the evolution loop instead",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     if not event_id or not isinstance(helpful, bool):
         raise ValueError("feedback needs an event id and a boolean outcome")
     with batch(root) as txn:
@@ -1037,7 +1048,7 @@ def _phrase_index(root: str) -> dict[str, list[tuple[tuple[str, ...], str]]]:
             return hit
     index: dict[str, list[tuple[tuple[str, ...], str]]] = {}
     for nid, node in snapshot.nodes.items():
-        if node.is_forgotten:
+        if node.is_forgotten or node.properties.get("merged_into"):
             continue
         for words in set(_node_terms(nid, node)):
             index.setdefault(words[0], []).append((words, nid))
@@ -1074,7 +1085,9 @@ def extract_entities_from_text(root: str, text: str) -> list[str]:
         return sorted(
             nid
             for nid, node in snapshot.nodes.items()
-            if not node.is_forgotten and any(f" {' '.join(t)} " in norm for t in _node_terms(nid, node))
+            if not node.is_forgotten
+            and not node.properties.get("merged_into")
+            and any(f" {' '.join(t)} " in norm for t in _node_terms(nid, node))
         )
     index = _phrase_index(root)
     matched: set[str] = set()
@@ -1299,7 +1312,12 @@ def get_version_chain(root: str, node_id: str) -> list[GraphNode]:
 
 
 def list_version_chains(root: str) -> dict[str, list[GraphNode]]:
-    """Nodes grouped by version-chain root, each chain oldest first."""
+    """Deprecated bulk inspection helper: nodes grouped by version-chain root."""
+    warnings.warn(
+        "graph.list_version_chains is deprecated; use get_version_chain for a known entity",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     index = _node_index(root)
     return copy.deepcopy(index.chains)
 

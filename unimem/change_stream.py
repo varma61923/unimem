@@ -10,15 +10,89 @@ from __future__ import annotations
 import base64
 import json
 import os
+import threading
+from collections import OrderedDict
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from unimem import _jsonl, memory_authority, paths
 from unimem import frontier_protocol as fp
 
 KINDS = {"assert", "retract", "contradict", "supersede", "erase", "quarantine"}
 JOURNAL = "memory-changes.jsonl"
+_EVENT_INDEXES: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_EVENT_INDEX_LOCK = threading.RLock()
+
+
+def _event_binding(record: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        record.get("sequence"),
+        record.get("kind"),
+        record.get("target"),
+        tuple(record.get("scopes") or ()),
+        record.get("namespace") or "",
+        record.get("entity") or "",
+        record.get("predicate") or "",
+        record.get("revision") or "",
+    )
+
+
+def _change_event_ids(root: str) -> dict[str, tuple[Any, ...]]:
+    """Incremental event-id index validated against the signed journal head."""
+    path = os.path.realpath(fp.filename(root, JOURNAL))
+    for _attempt in range(3):
+        length, tip = fp.checkpoint(root, JOURNAL)
+        with _EVENT_INDEX_LOCK:
+            state = _EVENT_INDEXES.get(path)
+            if state is not None and state["count"] == length and state["tip"] == tip:
+                _EVENT_INDEXES.move_to_end(path)
+                return cast("dict[str, tuple[Any, ...]]", state["ids"])
+            extended = False
+            if state is not None and 0 < state["count"] <= length:
+                extended = fp.digest(fp.signed_at(root, JOURNAL, state["count"] - 1)) == state["tip"]
+            elif state is not None and state["count"] == 0:
+                extended = True
+            if extended and state is not None:
+                ids = dict(state["ids"])
+                start = state["count"]
+            else:
+                ids = {}
+                start = 0
+            for index in range(start, length):
+                record = fp.signed_at(root, JOURNAL, index)["record"]
+                event_id = record.get("event_id")
+                if event_id:
+                    ids[event_id] = _event_binding(record)
+            if fp.checkpoint(root, JOURNAL) == (length, tip):
+                _EVENT_INDEXES[path] = {"count": length, "tip": tip, "ids": ids}
+                _EVENT_INDEXES.move_to_end(path)
+                while len(_EVENT_INDEXES) > 16:
+                    _EVENT_INDEXES.popitem(last=False)
+                return ids
+    raise ValueError("UniMem change stream changed while indexing; retry")
+
+
+def _remember_published_event(root: str, record: dict[str, Any]) -> None:
+    path = os.path.realpath(fp.filename(root, JOURNAL))
+    length, tip = fp.checkpoint(root, JOURNAL)
+    with _EVENT_INDEX_LOCK:
+        state = _EVENT_INDEXES.get(path)
+        if state is None or state["count"] != length - 1:
+            _EVENT_INDEXES.pop(path, None)
+            return
+        event_id = record.get("event_id")
+        if event_id:
+            state["ids"][event_id] = _event_binding(record)
+        state["count"], state["tip"] = length, tip
+
+
+def _published_event(root: str, event_id: str) -> dict[str, Any] | None:
+    binding = _change_event_ids(root).get(event_id)
+    if binding is None:
+        return None
+    record = fp.signed_at(root, JOURNAL, binding[0])["record"]
+    return record if _event_binding(record) == binding else None
 
 
 def _flag(root: str) -> str:
@@ -98,8 +172,8 @@ def publish(
         fp.text(event_id)
     with _jsonl.locked(fp.filename(root, JOURNAL) + ".delivery"):
         if event_id:
-            prior = [e for e in fp.journal(root, JOURNAL) if e.get("event_id") == event_id]
-            if prior:
+            prior = _published_event(root, event_id)
+            if prior is not None:
                 expected = {
                     "kind": kind,
                     "target": identity,
@@ -109,26 +183,23 @@ def publish(
                     "predicate": predicate,
                     "revision": revision,
                 }
-                if any(prior[0][k] != v for k, v in expected.items()):
+                if any(prior[k] != v for k, v in expected.items()):
                     raise ValueError("UniMem change event identity is already bound")
-                return prior[0]
-        return dict(
-            fp.append(
-                root,
-                JOURNAL,
-                {
-                    "kind": kind,
-                    "target": identity,
-                    "scopes": labels,
-                    "namespace": namespace,
-                    "entity": entity,
-                    "predicate": predicate,
-                    "revision": revision,
-                    "at": fp.now(),
-                    "event_id": event_id,
-                },
-            )["record"]
-        )
+                return dict(prior)
+        record = {
+            "kind": kind,
+            "target": identity,
+            "scopes": labels,
+            "namespace": namespace,
+            "entity": entity,
+            "predicate": predicate,
+            "revision": revision,
+            "at": fp.now(),
+            "event_id": event_id,
+        }
+        published = dict(fp.append(root, JOURNAL, record)["record"])
+        _remember_published_event(root, published)
+        return published
 
 
 def _subscription(root: str, identity: str, context: Sequence[str]) -> dict[str, Any]:
@@ -212,27 +283,31 @@ def _poll(
     fp.count(limit, 1, 256)
     sub = _subscription(root, identity, context)
     position = _position(root, cursor, identity, sub["filters"])
-    events = fp.journal(root, JOURNAL)
-    if position > len(events):
+    journal_length, _tip = fp.checkpoint(root, JOURNAL)
+    if position > journal_length:
         raise ValueError("UniMem cursor is ahead of this stream")
+    events = fp.events_since(root, JOURNAL, position)
     delivered = _deliveries(root, identity)
     known = {r["target"] for r in delivered.values()}
     result: list[dict[str, Any]] = []
     bytes_used = 0
-    for event in events[position:]:
+    filters = sub["filters"]
+    fact_index = {}
+    if filters["predicate"]:
+        from unimem import hierarchical
+
+        fact_index = hierarchical.load_facts(root)
+    for event in events:
         # Advance through denied events too; the returned opaque cursor is
         # bound to this subscription, never another caller's visible list.
         position = event["sequence"] + 1
         labels_visible = store.visible(event["scopes"], context)
-        filters = sub["filters"]
         if filters["namespace"] and filters["namespace"] != event["namespace"]:
             continue
         admitted = store.admit(root, [event["target"]], context=context) if labels_visible else {}
         matches = True
         if filters["predicate"]:
-            from unimem import hierarchical
-
-            fact = hierarchical.load_facts(root).get(event["target"]) if admitted else None
+            fact = fact_index.get(event["target"]) if admitted else None
             actual_predicate = fact.category if fact is not None else event["predicate"]
             matches = filters["predicate"] == actual_predicate
         if filters["entity"]:
@@ -301,6 +376,13 @@ def obligations(
     erased = [e for e in fp.journal(root, JOURNAL) if e["kind"] == "erase"]
     deliveries = store.events(root, "stream-deliveries")
     pending = []
+    lineage_cache: dict[str, bool] = {}
+
+    def lineage_blocked(target: str) -> bool:
+        if target not in lineage_cache:
+            lineage_cache[target] = memory_authority.lineage_blocked(root, target, canonical_only=True)
+        return lineage_cache[target]
+
     for sub_id, metadata in store.latest(root, "stream-subscriptions").items():
         if identity and sub_id != identity:
             continue
@@ -315,9 +397,7 @@ def obligations(
         for target in sorted(seen):
             if targets and target not in targets:
                 continue
-            if memory_authority.lineage_blocked(root, target, canonical_only=True) and not any(
-                e["target"] == target for e in erased
-            ):
+            if lineage_blocked(target) and not any(e["target"] == target for e in erased):
                 pending.append(
                     {
                         "subscriber": sub_id,
@@ -412,17 +492,6 @@ def notification(identity: str) -> dict[str, Any]:
     return {"method": "notifications/resources/updated", "params": {"uri": resource_uri(identity)}}
 
 
-def kafka_send(producer: Any, topic: str, result: dict[str, Any]) -> int:
-    """Producer-compatible adapter; callers own broker authentication/residency."""
-    fp.text(topic, "topic", 249)
-    fp.wire(result)
-    for event in result["events"]:
-        producer.produce(topic, key=fp.digest(event).encode(), value=fp.wire(event))
-    if producer.flush(10):
-        raise ConnectionError("UniMem Kafka delivery remains pending")
-    return len(result["events"])
-
-
 def forward_kafka(
     root: str,
     identity: str,
@@ -452,14 +521,6 @@ def forward_kafka(
     if producer.flush(10):
         raise ConnectionError("UniMem Kafka delivery remains pending; retry the input cursor")
     return {"cursor": result["cursor"], "sent": len(result["events"]), "delivery": "broker transport acknowledgement"}
-
-
-def kafka_producer(config: dict[str, Any]) -> Any:
-    try:
-        from confluent_kafka import Producer
-    except ImportError:
-        raise RuntimeError("install unimem[kafka] for Kafka/Redpanda delivery") from None
-    return Producer(config)
 
 
 async def notify(root: str, identity: str, session: Any, *, cursor: str = "", context: Sequence[str] = ()) -> bool:

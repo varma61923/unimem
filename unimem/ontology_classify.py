@@ -187,7 +187,10 @@ class Exemplars:
         pairs = [
             (n.name, n.entity_type)
             for n in graph.load_nodes(root).values()
-            if n.is_latest and not n.is_forgotten and n.entity_type not in (FALLBACK_TYPE, *INTERNAL_TYPES)
+            if n.is_latest
+            and not n.is_forgotten
+            and not n.properties.get("merged_into")
+            and n.entity_type not in (FALLBACK_TYPE, *INTERNAL_TYPES)
         ]
         found = cls(pairs)
         with _EXEMPLAR_LOCK:

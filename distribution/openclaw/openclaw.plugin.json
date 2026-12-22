@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "kind": "memory",
   "categories": ["memory"],
-  "contracts": {"tools": ["memory_recall", "memory_store", "memory_feedback"]},
+  "contracts": {"tools": ["memory_recall", "memory_store", "memory_feedback"], "conversationAccess": ["read"]},
   "toolMetadata": {
     "memory_store": {"sideEffecting": true},
     "memory_feedback": {"sideEffecting": true}

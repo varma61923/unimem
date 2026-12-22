@@ -1721,6 +1721,7 @@ def list_facts(
     now: datetime | None = None,
     stability: str = "",
     known_at: str | None = None,
+    _facts: dict[str, AtomicFact] | None = None,
 ) -> list[AtomicFact]:
     """Facts matching the filters; with `as_of`, the facts valid at that moment.
 
@@ -1745,7 +1746,7 @@ def list_facts(
     else:
         reference = reference.astimezone(timezone.utc)
     results: list[AtomicFact] = []
-    facts = load_facts(root)
+    facts = load_facts(root) if _facts is None else _facts
     resolver = EvidenceResolver(root, facts, as_of=as_of)
     from unimem import memory_authority
 
