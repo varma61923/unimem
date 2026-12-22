@@ -863,7 +863,14 @@ def record_forgetting(root: str, record_id: str, *, forgotten: bool):
         safety.assert_mutable(root, [record_id])
     path = os.path.join(paths.memory_dir(root), "forgetting.jsonl")
     with _jsonl.locked(path):
-        sequence = len(_jsonl.read_rows(path))
+        rows = _jsonl.read_rows(path)
+        current = None
+        for row in rows:
+            if row.get("target_id") == record_id and isinstance(row.get("forgotten"), bool):
+                current = row["forgotten"]
+        if current is forgotten:
+            return
+        sequence = len(rows)
         record = {"id": f"revocation:{sequence}", "target_id": record_id, "forgotten": forgotten, "sequence": sequence}
         _jsonl.append_row(path, {**record, "origin": bind(root, record)})
 

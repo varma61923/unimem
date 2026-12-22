@@ -6,11 +6,15 @@ projection; generated answers retain evidence and are never promoted to rules.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
 import re
+import threading
 import uuid
+import warnings
+from collections import OrderedDict
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
@@ -27,6 +31,10 @@ _PROFILE_ORDER: RuntimeCache[tuple[str, ...]] = RuntimeCache(
 )
 DIMENSIONS = ("tenant", "user", "agent", "app", "project", "session", "repo", "domain")
 REQUIRED_PRINCIPAL_SCOPE: ContextVar[str] = ContextVar("unimem_required_principal_scope", default="")
+_CONTROL_REVISIONS: OrderedDict[str, dict] = OrderedDict()
+_CONTROL_REVISIONS_LOCK = threading.RLock()
+_QUERY_OCCASIONS: OrderedDict[str, dict] = OrderedDict()
+_QUERY_OCCASIONS_LOCK = threading.RLock()
 
 
 def occasion(value: str | None, *, principal: str = "", generate: bool = True) -> str:
@@ -48,6 +56,31 @@ def scopes(values: dict[str, str]) -> list[str]:
     if any(not isinstance(v, str) or not re.fullmatch(r"[\w.@:-]{1,128}", v) for v in values.values()):
         raise ValueError("scope values must be 1-128 identifier characters")
     return sorted(f"{k}:{v}" for k, v in values.items())
+
+
+def _parse_moment_or_none(value):
+    try:
+        return lesson_cache.parse_moment(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _model_json_object(output: str) -> dict:
+    stripped = output.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        stripped = "\n".join(lines).strip()
+    try:
+        payload = json.loads(stripped)
+    except ValueError as exc:
+        raise ValueError("model reply was not valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("model reply was valid JSON but not an object")
+    return payload
 
 
 def matches(labels: list[str], context: list[str], *, governed: bool = True) -> bool:
@@ -78,6 +111,7 @@ def put(
     labels: list[str] | None = None,
     actor: str = "local",
     data: dict | None = None,
+    expected_revision: str | None = None,
 ) -> dict:
     if not isinstance(text, str) or not text.strip() or len(text) > 20000:
         raise ValueError("text must contain 1-20000 characters")
@@ -106,24 +140,117 @@ def put(
     row["origin"] = memory_authority.bind(root, {**row, "text": text.strip()}, sources=(data or {}).get("sources", []))
     filename = os.path.join(directory, revision + ".md")
     with _jsonl.locked(directory):
+        if expected_revision is not None:
+            current = next((item for item in records(root, kind) if item["id"] == rid), None)
+            if current is None or current.get("revision") != expected_revision:
+                raise ValueError("control record revision conflict")
         frontmatter.write(filename, row, text.strip() + "\n")
     return {**row, "text": text.strip()}
 
 
+def _latest_control_rows(directory: str) -> list[dict]:
+    """Latest rows per id, parsing only revision files not seen before."""
+    key = os.path.realpath(directory)
+    with _CONTROL_REVISIONS_LOCK:
+        state = _CONTROL_REVISIONS.get(key)
+        if state is None:
+            state = {"files": {}, "latest": {}}
+            _CONTROL_REVISIONS[key] = state
+        _CONTROL_REVISIONS.move_to_end(key)
+        while len(_CONTROL_REVISIONS) > 32:
+            _CONTROL_REVISIONS.popitem(last=False)
+        try:
+            names = {name for name in os.listdir(directory) if name.endswith(".md")}
+        except FileNotFoundError:
+            names = set()
+        signatures: dict[str, tuple[int, int, int, int, int] | None] = {}
+        for name in names:
+            try:
+                info = os.stat(os.path.join(directory, name))
+            except OSError:
+                signatures[name] = None
+            else:
+                signatures[name] = paths.file_cache_identity(os.path.join(directory, name), info)
+        if signatures != state.get("signatures"):
+            for removed in set(state["files"]) - names:
+                state["files"].pop(removed, None)
+            for name in sorted(names):
+                fingerprint = signatures[name]
+                entry = state["files"].get(name)
+                if entry is not None and entry.get("fingerprint") == fingerprint:
+                    continue
+                path = os.path.join(directory, name)
+                row = None
+                if fingerprint is not None:
+                    try:
+                        fm, text = frontmatter.read(path)
+                        if not isinstance(fm.get("id"), str) or not isinstance(fm.get("recorded_at"), str):
+                            raise ValueError("invalid control revision")
+                        row = {**fm, "text": text.strip()}
+                    except (ValueError, frontmatter.FrontmatterError) as exc:
+                        warnings.warn(
+                            f"corrupted control revision skipped: {path}: {exc}",
+                            RuntimeWarning,
+                            stacklevel=2,
+                        )
+                state["files"][name] = {"fingerprint": fingerprint, "row": row}
+            latest: dict[str, dict] = {}
+            for entry in state["files"].values():
+                row = entry.get("row")
+                if row is None:
+                    continue
+                before = latest.get(row["id"])
+                if before is None or (row["recorded_at"], row["revision"]) > (
+                    before["recorded_at"],
+                    before["revision"],
+                ):
+                    latest[row["id"]] = row
+            state["latest"] = latest
+            state["signatures"] = signatures
+        return [copy.deepcopy(row) for row in state["latest"].values()]
+
+
+def _query_occasion_ids(path: str) -> set[str]:
+    try:
+        stamp_info = os.stat(path)
+        stamp = paths.file_cache_identity(path, stamp_info)
+    except FileNotFoundError:
+        stamp = None
+    key = os.path.realpath(path)
+    with _QUERY_OCCASIONS_LOCK:
+        cached = _QUERY_OCCASIONS.get(key)
+        if cached is not None and cached["stamp"] == stamp:
+            _QUERY_OCCASIONS.move_to_end(key)
+            return set(cached["ids"])
+        ids = {str(row.get("occasion_id")) for row in _jsonl.read_rows(path) if isinstance(row.get("occasion_id"), str)}
+        _QUERY_OCCASIONS[key] = {"stamp": stamp, "ids": frozenset(ids)}
+        _QUERY_OCCASIONS.move_to_end(key)
+        while len(_QUERY_OCCASIONS) > 64:
+            _QUERY_OCCASIONS.popitem(last=False)
+        return ids
+
+
+def _remember_query_occasion(path: str, occasion_id: str) -> None:
+    try:
+        stamp_info = os.stat(path)
+        stamp = paths.file_cache_identity(path, stamp_info)
+    except FileNotFoundError:
+        stamp = None
+    key = os.path.realpath(path)
+    with _QUERY_OCCASIONS_LOCK:
+        cached = _QUERY_OCCASIONS.get(key, {"ids": frozenset()})
+        _QUERY_OCCASIONS[key] = {"stamp": stamp, "ids": frozenset(set(cached["ids"]) | {occasion_id})}
+        _QUERY_OCCASIONS.move_to_end(key)
+
+
 def records(root: str, kind: str, *, context: list[str] | None = None) -> list[dict]:
     directory = _directory(root, kind)
-    latest: dict[str, dict] = {}
     if not os.path.isdir(directory):
         return []
-    for filename in sorted(os.listdir(directory)):
-        if not filename.endswith(".md"):
-            continue
-        fm, text = frontmatter.read(os.path.join(directory, filename))
-        if not isinstance(fm.get("id"), str) or not isinstance(fm.get("recorded_at"), str):
-            raise ValueError("invalid control revision")
-        row = {**fm, "text": text.strip()}
-        from unimem import memory_authority
+    visible_rows = []
+    from unimem import memory_authority
 
+    for row in _latest_control_rows(directory):
         if (
             row.get("origin")
             and not memory_authority.verify(root, row["origin"], {k: v for k, v in row.items() if k != "origin"})
@@ -131,14 +258,8 @@ def records(root: str, kind: str, *, context: list[str] | None = None) -> list[d
             if kind == "directive":
                 raise PermissionError("mandatory directive has an invalid origin receipt")
             continue
-        before = latest.get(row["id"])
-        if before is None or (row["recorded_at"], row["revision"]) > (before["recorded_at"], before["revision"]):
-            latest[row["id"]] = row
-    return [
-        row
-        for row in latest.values()
-        if context is None or matches(row.get("scopes", []), context, governed=kind != "directive")
-    ]
+        visible_rows.append(row)
+    return [row for row in visible_rows if context is None or matches(row.get("scopes", []), context)]
 
 
 def directive(
@@ -155,11 +276,22 @@ def directive(
 
 
 def check_action(root: str, tool: str, *, tags: list[str] | None = None, context: list[str] | None = None) -> None:
-    """Machine-enforced rules for integrations that use this action gate."""
+    """Machine-enforced rules for integrations that use this action gate.
+
+    Unscoped owner directives are global enforcement policy. That enforcement
+    must not make them readable through ordinary principal-scoped control
+    queries, so this gate performs its own scope-dimensional selection.
+    """
     from unimem import compression
 
-    promoted = [r for r in compression.active(root, context=context or []) if r["data"]["level"] == "directive"]
-    for rule in [*records(root, "directive", context=context or []), *promoted]:
+    selected_context = context or []
+    directives = [r for r in records(root, "directive") if matches(r["scopes"], selected_context, governed=False)]
+    promoted = [
+        r
+        for r in compression.active(root)
+        if r["data"]["level"] == "directive" and matches(r["scopes"], selected_context, governed=False)
+    ]
+    for rule in [*directives, *promoted]:
         data = rule["data"]
         if tool in data.get("deny_tools", []) or not set(data.get("required_tags", [])) <= set(tags or []):
             raise PermissionError(f"action blocked by directive {rule['id']}")
@@ -404,8 +536,8 @@ def _reflect(
     # The snapshot is a cache of evidence, never a new fact or a directive.
     live_rows = {r["id"]: r for r in [*curated, *raw]}
     for model in records(root, "mental-model", context=context):
-        last = model["data"].get("refreshed_at")
-        age = (lesson_cache.parse_moment(now) - lesson_cache.parse_moment(last)).total_seconds() if last else None
+        last = _parse_moment_or_none(model["data"].get("refreshed_at"))
+        age = (lesson_cache.parse_moment(now) - last).total_seconds() if last is not None else None
         if age is None or age > model["data"]["refresh_seconds"]:
             continue
         evidence = model["data"].get("answer", {}).get("evidence", [])
@@ -415,12 +547,14 @@ def _reflect(
                 consolidated.append({"id": model["id"], "text": text, "sources": [r["id"] for r in evidence]})
     for note in records(root, "foresight", context=context):
         data = note["data"]
+        valid_from = _parse_moment_or_none(data.get("valid_from"))
+        expires_at = _parse_moment_or_none(data.get("expires_at"))
+        if valid_from is None or expires_at is None:
+            continue
         if (
             data.get("status") == "active"
             and q & set(terms(note["text"]))
-            and lesson_cache.parse_moment(data["valid_from"])
-            <= lesson_cache.parse_moment(now)
-            < lesson_cache.parse_moment(data["expires_at"])
+            and valid_from <= lesson_cache.parse_moment(now) < expires_at
             and set(data["sources"]) <= live_ids
             and memory_authority.permits_record(
                 root,
@@ -563,7 +697,7 @@ def _reflect(
         ]
         query_path = os.path.join(paths.memory_dir(root), "queries.jsonl")
         with _jsonl.locked(query_path):
-            if not any(r["occasion_id"] == occasion_value for r in _jsonl.read_rows(query_path)):
+            if occasion_value not in _query_occasion_ids(query_path):
                 _jsonl.append_row(
                     query_path,
                     {
@@ -574,11 +708,21 @@ def _reflect(
                         "recorded_at": now,
                     },
                 )
+                _remember_query_occasion(query_path, occasion_value)
     rule_evidence = [{"id": r["id"], "text": r["text"], "layer": "directive"} for r in rules]
     if causal and record_receipt:
-        from unimem import assurance
+        # The signed, replayable recall receipt is assurance evidence (Enterprise);
+        # recall itself is Community. Community builds must not fail the recall —
+        # the measurement loop keeps its own unsigned occasion record in
+        # queries.jsonl, and downstream consumers tolerate a missing receipt.
+        from unimem import entitlements
 
-        assurance.record_recall(root, occasion_value, [*selected, *rule_evidence], "\n".join(rendered), context or [])
+        if entitlements.status().allows("assurance"):
+            from unimem import assurance
+
+            assurance.record_recall(
+                root, occasion_value, [*selected, *rule_evidence], "\n".join(rendered), context or []
+            )
     out = {
         "context": "\n".join(rendered),
         "tokens_estimate": used,
@@ -613,6 +757,7 @@ def refresh_model(root: str, model_id: str) -> dict:
         record_id=model_id,
         labels=model["scopes"],
         data={**model["data"], "answer": result, "refreshed_at": datetime.now(timezone.utc).isoformat()},
+        expected_revision=model["revision"],
     )
 
 
@@ -637,8 +782,8 @@ def enqueue_refreshes(root: str, *, context: list[str] | None = None) -> int:
     now = datetime.now(timezone.utc)
     queued = enqueue_changed(root, context=context)
     for row in records(root, "mental-model", context=context):
-        last = row["data"].get("refreshed_at")
-        if last is None or (now - lesson_cache.parse_moment(last)).total_seconds() >= row["data"]["refresh_seconds"]:
+        last = _parse_moment_or_none(row["data"].get("refreshed_at"))
+        if last is None or (now - last).total_seconds() >= row["data"]["refresh_seconds"]:
             jobs.enqueue(
                 root, "mental-model", {"id": row["id"]}, dedupe_key="mental-model:" + row["id"] + ":" + row["revision"]
             )
@@ -764,7 +909,7 @@ def distill_session(root: str, session_id: str, entries: list[dict], complete) -
             'Distill contrastive success/failure lessons; return JSON {"lessons": ["..."]}.\n'
             + json.dumps(new, ensure_ascii=False)
         )
-        payload = json.loads(output)
+        payload = _model_json_object(output)
         lessons = payload.get("lessons")
         if not isinstance(lessons, list) or any(not isinstance(t, str) or not t.strip() for t in lessons):
             raise ValueError("invalid distillation result; watermark not advanced")

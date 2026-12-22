@@ -59,6 +59,10 @@ LSH_MIN_ITEMS = 200
 MAX_EMBED_GROUP = 2000  # exact cosine is quadratic; larger groups use the lexical arm only
 MAX_EVIDENCE = 200
 MAX_VARIANTS = 3
+MAX_LSH_BUCKET = 64
+MAX_CANDIDATE_PAIRS = 200_000
+MAX_SUMMARY_STATEMENTS = 100
+MAX_SUMMARY_CHARS = 24_000
 EMBEDDER_ENV = "UNIMEM_CONSOLIDATE_EMBEDDER"
 CLUSTER_PREFIX = "fcl-"
 
@@ -144,10 +148,19 @@ def _lexical_pairs(norms: Sequence[str], threshold: float) -> dict[tuple[int, in
             for band in range(bands):
                 buckets[(band, tuple(signature[band * rows : (band + 1) * rows]))].append(index)
         seen: set[tuple[int, int]] = set()
+        exhausted = False
         for members in buckets.values():
+            members = members[:MAX_LSH_BUCKET]
             for pos, i in enumerate(members):
                 for j in members[pos + 1 :]:
+                    if len(seen) >= MAX_CANDIDATE_PAIRS:
+                        exhausted = True
+                        break
                     seen.add((i, j) if i < j else (j, i))
+                if exhausted:
+                    break
+            if exhausted:
+                break
         candidates = iter(sorted(seen))
     out: dict[tuple[int, int], float] = {}
     for i, j in candidates:
@@ -301,7 +314,9 @@ def cluster_facts(
     groups: dict[tuple[str, ...], list[hierarchical.AtomicFact]] = defaultdict(list)
     from unimem import safety, sentinel_io
 
-    sentinel_io.assert_generalize(root, [fact.id for fact in pool], context=[scope] if scope else [])
+    fact_ids = [fact.id for fact in pool]
+    for offset in range(0, len(fact_ids), 2000):
+        sentinel_io.assert_generalize(root, fact_ids[offset : offset + 2000], context=[scope] if scope else [])
 
     hazards = safety.protected(root)
     for fact in sorted(pool, key=lambda f: f.id):
@@ -404,7 +419,21 @@ def _model_summary(statements: Sequence[str], complete) -> str:
         from unimem import llm
 
         complete = llm.complete
-    text, _usage = complete(SUMMARY_PROMPT.format(facts="\n".join(f"- {s}" for s in statements)))
+    from unimem.ingest.core import contextualize_for_llm
+
+    cleaned: list[str] = []
+    total = 0
+    for statement in statements[:MAX_SUMMARY_STATEMENTS]:
+        safe = contextualize_for_llm(statement, max_len=500)
+        if not safe or total + len(safe) + 3 > MAX_SUMMARY_CHARS:
+            continue
+        cleaned.append(safe)
+        total += len(safe) + 3
+        if total >= MAX_SUMMARY_CHARS:
+            break
+    if not cleaned:
+        raise ValueError("no bounded fact statements are available for model consolidation")
+    text, _usage = complete(SUMMARY_PROMPT.format(facts="\n".join(f"- {s}" for s in cleaned)))
     text = " ".join(str(text or "").split())
     if not text:
         raise ValueError("the model returned an empty summary")

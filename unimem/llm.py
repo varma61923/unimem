@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -43,6 +44,27 @@ _CIRCUITS = RuntimeCache[CircuitBreaker](
 _OVERLOADS: RuntimeCache[OverloadPolicy] = RuntimeCache(
     max_entries=128, max_bytes=128 * 1024, ttl=3600, weigh=lambda _key, _value: 1024
 )
+_CLOUD_CLIENTS: dict[tuple, tuple[object, object]] = {}
+_CLOUD_CLIENTS_LOCK = threading.Lock()
+_PRICE_TABLES: dict[tuple, dict] = {}
+_PRICE_TABLES_LOCK = threading.Lock()
+
+
+def _cached_cloud_client(owner: object, key: tuple, factory):
+    cache_key = (id(owner),) + key
+    with _CLOUD_CLIENTS_LOCK:
+        cached = _CLOUD_CLIENTS.get(cache_key)
+        if cached is not None and cached[0] is owner:
+            return cached[1]
+    client = factory()
+    with _CLOUD_CLIENTS_LOCK:
+        cached = _CLOUD_CLIENTS.get(cache_key)
+        if cached is not None and cached[0] is owner:
+            return cached[1]
+        while len(_CLOUD_CLIENTS) >= 16:
+            _CLOUD_CLIENTS.pop(next(iter(_CLOUD_CLIENTS)))
+        _CLOUD_CLIENTS[cache_key] = (owner, client)
+        return client
 
 
 def _transient_provider_failure(error: BaseException | None) -> bool:
@@ -194,7 +216,7 @@ def load_config() -> Config:
                 "(e.g. a local model server, or a provider's OpenAI-compatible endpoint)."
             )
     if base_url and not _is_http_url(base_url):
-        raise LLMUnavailable(f"UNIMEM_LLM_BASE_URL must be an http(s) URL, got {base_url!r}.")
+        raise LLMUnavailable(f"UNIMEM_LLM_BASE_URL must be an http(s) URL, got {_redacted_url(base_url)!r}.")
     return Config(provider=provider, model=model, api_key=api_key, base_url=base_url, cache_namespace=cache_namespace)
 
 
@@ -203,6 +225,27 @@ def _is_http_url(url: str) -> bool:
 
     parts = urlsplit(url)
     return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def _redacted_url(url: str) -> str:
+    from urllib.parse import urlsplit, urlunsplit
+
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        try:
+            port = f":{parsed.port}" if parsed.port is not None else ""
+        except ValueError:
+            port = ""
+        return urlunsplit((parsed.scheme, host + port, parsed.path, "", ""))
+    except (TypeError, ValueError):
+        return "<invalid URL>"
+
+
+def _allow_insecure_http() -> bool:
+    return _configuration_getenv("UNIMEM_LLM_ALLOW_INSECURE_HTTP", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 @dataclass(frozen=True)
@@ -219,25 +262,31 @@ def _post_json(url: str, headers: dict, payload: dict, *, timeout: float | None 
     import urllib.error
     import urllib.request
 
+    safe_url = _redacted_url(url)
     if not _is_http_url(url):
-        raise LLMUnavailable(f"refusing a non-http(s) URL: {url!r}")
+        raise LLMUnavailable(f"refusing a non-http(s) URL: {safe_url!r}")
+    if timeout is not None and (
+        isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0
+    ):
+        raise ValueError("provider timeout must be a positive finite number of seconds")
+    effective_timeout = float(timeout) if timeout is not None else float(_TIMEOUT_SECONDS)
     from unimem import offline
 
     if offline.enabled() and not offline.is_loopback(url):
         raise LLMUnavailable("offline mode: hosted model providers are disabled (UNIMEM_OFFLINE)")
     body = json.dumps(payload).encode("utf-8")
 
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, _hdrs, newurl):
-            # urllib's redirect interface passes response headers here.
-            return None
+    from unimem.client import _gateway_opener
 
-    opener = urllib.request.build_opener(NoRedirect)
+    try:
+        opener = _gateway_opener(url, allow_insecure_http=_allow_insecure_http())
+    except (OSError, ValueError) as exc:
+        raise LLMUnavailable(f"refusing unsafe provider URL {safe_url!r}: {exc}") from exc
 
     def read_bounded(response) -> str:
         from unimem.retry import read_within
 
-        raw = read_within(response, 8 * 1024 * 1024, timeout or _TIMEOUT_SECONDS)
+        raw = read_within(response, 8 * 1024 * 1024, effective_timeout)
         if len(raw) > 8 * 1024 * 1024:
             raise LLMUnavailable("provider response exceeds 8 MiB")
         return raw.decode("utf-8")
@@ -245,7 +294,7 @@ def _post_json(url: str, headers: dict, payload: dict, *, timeout: float | None 
     def _once() -> str:
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
-            with opener.open(request, timeout=timeout or _TIMEOUT_SECONDS) as resp:  # nosec B310 - scheme checked above
+            with opener.open(request, timeout=effective_timeout) as resp:  # nosec B310 - pinned/validated opener
                 return read_bounded(resp)
         except urllib.error.HTTPError as exc:
             exc.close()
@@ -264,11 +313,11 @@ def _post_json(url: str, headers: dict, payload: dict, *, timeout: float | None 
     try:
         data = json.loads(raw)
     except ValueError as exc:
-        raise LLMUnavailable(f"{url} returned a non-JSON response") from exc
+        raise LLMUnavailable(f"{safe_url} returned a non-JSON response") from exc
     # Every caller reads fields off an object; an array or scalar would raise
     # AttributeError past the LLMUnavailable handlers instead of degrading.
     if not isinstance(data, dict):
-        raise LLMUnavailable(f"{url} returned JSON that is not an object")
+        raise LLMUnavailable(f"{safe_url} returned JSON that is not an object")
     return data
 
 
@@ -503,7 +552,22 @@ def _call_bedrock(config: Config, prompt: str) -> tuple[str, dict]:
     except ImportError:
         raise _sdk_missing("bedrock", "boto3") from None
     try:
-        client = boto3.client("bedrock-runtime", region_name=config.region)
+        try:
+            from botocore.config import Config as BotoConfig
+        except ImportError:  # test doubles for boto3 do not necessarily install botocore
+            BotoConfig = None
+
+        def make_client():
+            kwargs = {"region_name": config.region}
+            if BotoConfig is not None:
+                kwargs["config"] = BotoConfig(
+                    connect_timeout=min(10, _TIMEOUT_SECONDS),
+                    read_timeout=_TIMEOUT_SECONDS,
+                    retries={"max_attempts": 1},
+                )
+            return boto3.client("bedrock-runtime", **kwargs)
+
+        client = _cached_cloud_client(boto3, ("bedrock", config.region), make_client)
         data = client.converse(
             modelId=config.model,
             messages=[{"role": "user", "content": [{"text": prompt}]}],
@@ -530,7 +594,16 @@ def _call_vertex(config: Config, prompt: str) -> tuple[str, dict]:
     except ImportError:
         raise _sdk_missing("vertex", "google-genai") from None
     try:
-        client = genai.Client(vertexai=True, project=config.project, location=config.region)
+
+        def make_client():
+            kwargs = {"vertexai": True, "project": config.project, "location": config.region}
+            try:
+                kwargs["http_options"] = types.HttpOptions(timeout=int(_TIMEOUT_SECONDS * 1000))
+            except (TypeError, ValueError):
+                pass
+            return genai.Client(**kwargs)
+
+        client = _cached_cloud_client(genai, ("vertex", config.project, config.region), make_client)
         response = client.models.generate_content(
             model=config.model,
             contents=prompt,
@@ -692,16 +765,37 @@ def draft(
     )
 
 
+def _pricing_table(path: str) -> dict | None:
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size)
+    with _PRICE_TABLES_LOCK:
+        cached = _PRICE_TABLES.get(key)
+        if cached is not None:
+            return cached
+    try:
+        with open(path, encoding="utf-8") as fh:
+            table = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(table, dict):
+        return None
+    with _PRICE_TABLES_LOCK:
+        while len(_PRICE_TABLES) >= 8:
+            _PRICE_TABLES.pop(next(iter(_PRICE_TABLES)))
+        return _PRICE_TABLES.setdefault(key, table)
+
+
 def cost_usd(usage: dict, model: str, prices: dict | None = None) -> float | None:
     """What one call cost, from a price table the OWNER supplies."""
     if prices is None:
         path = _configuration_getenv("UNIMEM_LLM_PRICES", "").strip()
         if not path:
             return None
-        try:
-            with open(path, encoding="utf-8") as fh:
-                prices = json.load(fh)
-        except (OSError, ValueError):
+        prices = _pricing_table(path)
+        if prices is None:
             return None
     entry = prices.get(model) if isinstance(prices, dict) else None
     if not isinstance(entry, dict):

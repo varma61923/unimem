@@ -1,0 +1,33 @@
+# Operator-style override enabling the integration-facing features of the
+# production stack for fullscale verification. Usage:
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.fullscale-test.yml --profile local up -d
+# This mirrors exactly how a real operator enables optional hub capabilities:
+# the base compose file ships minimal secure defaults; features are opt-in
+# through environment overrides.
+services:
+  hub:
+    # Linux docker lacks the host.docker.internal mapping that Desktop
+    # platforms provide; webhook callbacks into host-side receivers need it.
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    environment:
+      # Signup is required to provision organizations without a pre-seeded key.
+      HUB_SIGNUP_ENABLED: "true"
+      # The operator console at /app mounts only when a session secret is set
+      # (hub/server.py: `if config.console_secret`). Ephemeral test value.
+      HUB_CONSOLE_SECRET: fullscale-ephemeral-console-secret-not-for-production
+      # Webhook delivery signs payloads with secrets derived from this key;
+      # without it subscriptions are refused with webhook_signer_unconfigured.
+      # Ephemeral test value — operators generate their own.
+      HUB_LEDGER_SIGNING_KEY: 2ab8d6d55cb34069f50740a232c4752680d672efe107bd6406ba9ace32e63576
+      # Webhook delivery: zapier/n8n triggers depend on the scheduler; the
+      # allowlist permits delivery to the docker-internal integration hosts.
+      HUB_WEBHOOK_SCHEDULER_ENABLED: "true"
+      HUB_WEBHOOK_SCHEDULER_INTERVAL_SECONDS: "5"
+      HUB_WEBHOOK_ALLOW_INSECURE_HTTP: "true"
+      HUB_WEBHOOK_ALLOWLIST_HOSTS: host.docker.internal,n8n
+      # The verification license is injected at up-time, never committed.
+      HUB_LICENSE_KEY: ${HUB_LICENSE_KEY}
+      # Loopback plaintext is inherent to the reference topology (TLS terminates
+      # in front of the hub in real deployments).
+      HUB_ALLOW_INSECURE_HTTP: "true"

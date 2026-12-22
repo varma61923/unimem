@@ -58,8 +58,15 @@ class TestFormats:
     def test_cef_escapes_separators_and_newlines(self):
         line = audit_export.to_cef(_entry(action="a|b", summary="x=1\ny\\z"))
         assert "|a\\|b|" in line
-        assert "msg=x\\=1\\ny\\\\z" in line
+        # safe_summary strips control characters at the boundary, so the newline
+        # never reaches the wire; CEF's own escaping remains for what survives.
+        assert "msg=x\\=1y\\\\z" in line
         assert "\n" not in line
+
+    def test_cef_extension_still_escapes_newlines_defense_in_depth(self):
+        # Fields that do not pass through safe_summary (actor, target) could in
+        # principle carry a legacy newline; the extension escaping must hold.
+        assert audit_export._ext("a\nb\rc\\d=e") == "a\\nb\\rc\\\\d\\=e"
 
     def test_severity_marks_destructive_actions(self):
         assert audit_export.severity("revoke_key") == 8

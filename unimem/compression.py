@@ -146,6 +146,7 @@ class _CompressionEventLog:
 _EVENT_LOGS: OrderedDict[str, _CompressionEventLog] = OrderedDict()
 _EVENT_LOGS_LOCK = threading.Lock()
 _EVENT_LOGS_MAX = 16
+MAX_EVENT_LOG_BYTES = 64 * 1024 * 1024
 _EVENT_LOG_GUARD_BYTES = 64
 
 
@@ -191,6 +192,8 @@ def _event_rows(root: str, path: str) -> list[dict]:
         with _EVENT_LOGS_LOCK:
             _EVENT_LOGS.pop(key, None)
         return []
+    if stat_info.st_size > MAX_EVENT_LOG_BYTES:
+        raise ValueError(f"compression event log exceeds the {MAX_EVENT_LOG_BYTES}-byte bound")
     signing_stamp = _signing_stamp(root)
     with _EVENT_LOGS_LOCK:
         index = _EVENT_LOGS.get(key)
@@ -212,6 +215,8 @@ def _event_rows(root: str, path: str) -> list[dict]:
         return []
     with handle, _EVENT_LOGS_LOCK:
         info = os.fstat(handle.fileno())
+        if info.st_size > MAX_EVENT_LOG_BYTES:
+            raise ValueError(f"compression event log exceeds the {MAX_EVENT_LOG_BYTES}-byte bound")
         index = _EVENT_LOGS.get(key)
         if index is not None:
             intact = (
@@ -377,6 +382,13 @@ def active(root: str, *, context: list[str] | None = None) -> list[dict]:
     events = _events(root)
     log_sha256 = policy.digest(events) if candidates else ""
     admissions = [r for r in events if r["event"] == "admit"]
+    evaluations: dict[str, dict] = {}
+
+    def evaluated(experiment_id: str) -> dict:
+        if experiment_id not in evaluations:
+            evaluations[experiment_id] = _evaluate_events(events, experiment_id, log_sha256=log_sha256)
+        return evaluations[experiment_id]
+
     valid: dict[str, dict] = {}
     for row in sorted(candidates.values(), key=lambda r: LEVELS.index(r["data"]["level"])):
         data = row["data"]
@@ -386,7 +398,7 @@ def active(root: str, *, context: list[str] | None = None) -> list[dict]:
         )
         if admission is None or admission["actor"] == data["author"]:
             continue
-        admitted = _evaluate_events(events, admission["experiment_id"], log_sha256=log_sha256)
+        admitted = evaluated(admission["experiment_id"])
         if admitted["verdict"] != "HELPS":
             continue
         revisions = {policy.digest(row), admitted["proposal_sha256"]}
@@ -395,7 +407,7 @@ def active(root: str, *, context: list[str] | None = None) -> list[dict]:
             for r in events
             if r["event"] == "register" and r["proposal_id"] == row["id"] and r["proposal_sha256"] in revisions
         ]
-        if any(_evaluate_events(events, e["id"], log_sha256=log_sha256)["verdict"] == "HURTS" for e in experiments):
+        if any(evaluated(e["id"])["verdict"] == "HURTS" for e in experiments):
             continue
         if memory_authority.lineage_blocked(root, row["id"]):
             continue
@@ -408,11 +420,7 @@ def active(root: str, *, context: list[str] | None = None) -> list[dict]:
         if parent and (parent not in valid or policy.digest(valid[parent]) != data["parent_sha256"]):
             continue
         valid[row["id"]] = row
-    return [
-        r
-        for r in valid.values()
-        if context is None or memory_control.matches(r["scopes"], context, governed=r["data"]["level"] != "directive")
-    ]
+    return [r for r in valid.values() if context is None or memory_control.matches(r["scopes"], context)]
 
 
 def register(root: str, proposal_id: str, *, trials: int = 300, seed: str | None = None) -> dict:
@@ -609,7 +617,16 @@ def export_preferences(root: str, *, context: list[str] | None = None) -> dict:
     """
     pairs = []
     rows = {r["id"]: r for r in memory_control.records(root, "compression")}
-    for experiment in (r for r in _events(root) if r["event"] == "register"):
+    events = _events(root)
+    log_sha256 = policy.digest(events)
+    evaluations: dict[str, dict] = {}
+
+    def evaluated(experiment_id: str) -> dict:
+        if experiment_id not in evaluations:
+            evaluations[experiment_id] = _evaluate_events(events, experiment_id, log_sha256=log_sha256)
+        return evaluations[experiment_id]
+
+    for experiment in (r for r in events if r["event"] == "register"):
         row = rows.get(experiment["proposal_id"])
         if (
             row is None
@@ -619,7 +636,7 @@ def export_preferences(root: str, *, context: list[str] | None = None) -> dict:
             continue
         if context is not None and not memory_control.matches(row["scopes"], context):
             continue
-        report = evaluate(root, experiment["id"])
+        report = evaluated(experiment["id"])
         for arm, comparison in (report.get("comparisons") or {}).items():
             if comparison["ci_low"] > 0:
                 chosen, rejected = experiment["contexts"]["candidate"], experiment["contexts"][arm]

@@ -14,14 +14,18 @@ from hub.config import HubConfig
 from hub.db import make_engine, make_session_factory, session_scope
 from hub.models import Base, Organization
 
+_DEFAULT_DATABASE_URL = "postgresql+asyncpg://unimem_dev:devpassword@localhost:5432/unimem_hub_test"
+
 
 def _per_worker_database() -> None:
     """Under pytest-xdist each worker gets its own database (`<name>_gw0`, ...), created
     on first use, so parallel workers never truncate each other's tables. Runs at import,
-    before any test module reads HUB_TEST_DATABASE_URL; without xdist nothing changes."""
+    before any test module reads HUB_TEST_DATABASE_URL; without xdist nothing changes.
+    The default URL is rewritten too: without it every worker shares one database and
+    parallel teardowns deadlock each other."""
     worker = os.environ.get("PYTEST_XDIST_WORKER", "")
-    url = os.environ.get("HUB_TEST_DATABASE_URL", "")
-    if not worker or not url or not worker.isalnum() or os.environ.get("HUB_TEST_DATABASE_WORKER") == worker:
+    url = os.environ.get("HUB_TEST_DATABASE_URL", "") or _DEFAULT_DATABASE_URL
+    if not worker or not worker.isalnum() or os.environ.get("HUB_TEST_DATABASE_WORKER") == worker:
         return
     base, sep, query = url.partition("?")
     head, _, name = base.rpartition("/")
@@ -47,10 +51,7 @@ def _per_worker_database() -> None:
 
 _per_worker_database()
 
-TEST_DATABASE_URL = os.environ.get(
-    "HUB_TEST_DATABASE_URL",
-    "postgresql+asyncpg://unimem_dev:devpassword@localhost:5432/unimem_hub_test",
-)
+TEST_DATABASE_URL = os.environ.get("HUB_TEST_DATABASE_URL", _DEFAULT_DATABASE_URL)
 
 _db_reachable: bool | None = None
 

@@ -1064,9 +1064,18 @@ class TestHttpsEnforcedForRemoteHub:
         with pytest.raises(hub_client.HubConnectionError, match="plaintext http"):
             hub_client._validate_hub_url("http://external-untrusted-server.com/mcp")
 
-    def test_https_is_unaffected(self):
+    def test_https_is_unaffected(self, monkeypatch):
+        import socket
+
         from unimem import hub_client
 
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda _host, port, *_args, **_kwargs: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+            ],
+        )
         hub_client._validate_hub_url("https://hub.example.com/mcp")
 
 

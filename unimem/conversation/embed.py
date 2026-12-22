@@ -39,6 +39,39 @@ _QUERY_IDENTITIES: weakref.WeakKeyDictionary[object, object] = weakref.WeakKeyDi
 QUERY_CACHE_ENTRIES = 512
 QUERY_CACHE_BYTES = 8 * 1024 * 1024
 QUERY_CACHE_SECONDS = 300
+_QUERY_CACHE_BYTES_USED = 0
+_QUERY_CACHE_EXPIRY: list[tuple[float, int, object]] = []
+_QUERY_CACHE_SEQUENCE = 0
+
+
+def _query_cache_drop(key) -> None:
+    global _QUERY_CACHE_BYTES_USED
+    old = _QUERY_CACHE.pop(key, None)
+    if old is not None:
+        _QUERY_CACHE_BYTES_USED -= old[1].nbytes
+
+
+def _query_cache_evict_expired(now: float) -> None:
+    while _QUERY_CACHE_EXPIRY and _QUERY_CACHE_EXPIRY[0][0] <= now:
+        expires, sequence, key = heapq.heappop(_QUERY_CACHE_EXPIRY)
+        current = _QUERY_CACHE.get(key)
+        if current is not None and current[0] == expires and current[2] == sequence:
+            _query_cache_drop(key)
+
+
+def _query_cache_put(key, expires: float, vector) -> None:
+    global _QUERY_CACHE_BYTES_USED, _QUERY_CACHE_SEQUENCE
+    _query_cache_drop(key)
+    _QUERY_CACHE_SEQUENCE += 1
+    _QUERY_CACHE[key] = (expires, vector, _QUERY_CACHE_SEQUENCE)
+    heapq.heappush(_QUERY_CACHE_EXPIRY, (expires, _QUERY_CACHE_SEQUENCE, key))
+    if len(_QUERY_CACHE_EXPIRY) > max(64, QUERY_CACHE_ENTRIES * 2):
+        live = {(entry[0], entry[2], entry_key) for entry_key, entry in _QUERY_CACHE.items()}
+        _QUERY_CACHE_EXPIRY[:] = [item for item in _QUERY_CACHE_EXPIRY if item in live]
+        heapq.heapify(_QUERY_CACHE_EXPIRY)
+    _QUERY_CACHE_BYTES_USED += vector.nbytes
+    while _QUERY_CACHE and (len(_QUERY_CACHE) > QUERY_CACHE_ENTRIES or _QUERY_CACHE_BYTES_USED > QUERY_CACHE_BYTES):
+        _query_cache_drop(next(iter(_QUERY_CACHE)))
 
 
 def _work_lock(key):
@@ -162,10 +195,10 @@ class Embedder:
         else:
             os.makedirs(directory, exist_ok=True)
             self.db = _store.connect(path, "CREATE TABLE IF NOT EXISTS vec (hash TEXT PRIMARY KEY, v BLOB NOT NULL)")
-        # Separate connections share the same content-hash cache. Serialise the
-        # read/miss/encode/write sequence, so concurrent requests encode a hash
-        # once in this process. A SQLite writer lock is never held during encode.
-        self._lock = _work_lock(("vectors", os.path.realpath(path)))
+        # Database statements stay serialized, but model inference runs outside
+        # this lock; per-content-hash work locks coalesce duplicate misses.
+        self._cache_key = os.path.realpath(path)
+        self._lock = _work_lock(("vectors", self._cache_key))
 
     def close(self) -> None:
         with self._lock:
@@ -212,10 +245,7 @@ class Embedder:
         def cached():
             found = {}
             with _QUERY_LOCK:
-                now = time.monotonic()
-                for key in list(_QUERY_CACHE):
-                    if _QUERY_CACHE[key][0] <= now:
-                        del _QUERY_CACHE[key]
+                _query_cache_evict_expired(time.monotonic())
                 for key in keys:
                     if key in _QUERY_CACHE:
                         _QUERY_CACHE.move_to_end(key)
@@ -224,9 +254,13 @@ class Embedder:
 
         found = cached()
         if len(found) < len(set(keys)):
-            # Identical facet batches coalesce even when callers order them
-            # differently. Cache hits never wait for unrelated model inference.
-            with _work_lock(("query", self.tag, identity, tuple(sorted(k[2] for k in set(keys))))):
+            # Per-text work locks coalesce duplicate inference without making
+            # unrelated cache hits wait behind a slow model call.
+            ordered_hashes = sorted({key[2] for key in keys})
+            locks = [_work_lock(("query-text", self.tag, identity, digest)) for digest in ordered_hashes]
+            for lock in locks:
+                lock.acquire()
+            try:
                 found = cached()
                 missing = {key: text for key, text in zip(keys, texts) if key not in found}
                 if missing:
@@ -236,13 +270,11 @@ class Embedder:
                         for key, vector in zip(missing, vecs):
                             vector = vector.copy()
                             vector.flags.writeable = False
-                            _QUERY_CACHE[key] = (expires, vector)
+                            _query_cache_put(key, expires, vector)
                             found[key] = vector
-                        while _QUERY_CACHE and (
-                            len(_QUERY_CACHE) > QUERY_CACHE_ENTRIES
-                            or sum(v[1].nbytes for v in _QUERY_CACHE.values()) > QUERY_CACHE_BYTES
-                        ):
-                            _QUERY_CACHE.popitem(last=False)
+            finally:
+                for lock in reversed(locks):
+                    lock.release()
         # Only hashes and immutable vectors are shared, never raw query text or
         # retrieved evidence. Stacking gives each caller an independent array.
         return self.np.stack([found[key] for key in keys])
@@ -250,31 +282,49 @@ class Embedder:
     def vectors(self, items: list[tuple[str, str]]):
         """Vectors for (content hash, text) pairs, embedding only what is not cached."""
         np = self.np
-        found: dict[str, bytes] = {}
         hashes = list(dict.fromkeys(h for h, _t in items))
-        with self._lock:
-            if hashes:
-                found.update(
+        dimension = self._provider.spec.dimensions if self._provider is not None else None
+
+        def read_cached(selected: list[str]) -> dict[str, bytes]:
+            if not selected:
+                return {}
+            with self._lock:
+                rows = dict(
                     self.db.execute(
-                        "SELECT hash, v FROM vec WHERE hash IN (SELECT value FROM json_each(?))", (json.dumps(hashes),)
+                        "SELECT hash, v FROM vec WHERE hash IN (SELECT value FROM json_each(?))",
+                        (json.dumps(selected),),
                     )
                 )
-            dimension = self._provider.spec.dimensions if self._provider is not None else None
             if dimension:
                 # Older custom-provider tags ignored @dimensions. Rebuild only
                 # mismatched derived rows rather than accepting stale vectors.
-                found = {key: blob for key, blob in found.items() if len(blob) == dimension * 2}
-            todo = {h: t for h, t in items if h not in found}
-            if todo:
-                keys = list(todo)
-                for start in range(0, len(keys), 1024):
-                    batch = keys[start : start + 1024]
-                    vecs = self.encode([todo[h] for h in batch]).astype(np.float16)
-                    rows = [(h, v.tobytes()) for h, v in zip(batch, vecs)]
-                    if not self.read_only:
-                        with _store.write_txn(self.db):
-                            self.db.executemany("INSERT OR REPLACE INTO vec VALUES (?, ?)", rows)
-                    found.update(rows)
+                rows = {key: blob for key, blob in rows.items() if len(blob) == dimension * 2}
+            return rows
+
+        found = read_cached(hashes)
+        todo = {h: t for h, t in items if h not in found}
+        if todo:
+            keys = list(todo)
+            for start in range(0, len(keys), 1024):
+                batch = keys[start : start + 1024]
+                locks = [_work_lock(("vector-hash", self._cache_key, h)) for h in sorted(batch)]
+                for lock in locks:
+                    lock.acquire()
+                try:
+                    present = read_cached(batch)
+                    found.update(present)
+                    missing = [h for h in batch if h not in present]
+                    if missing:
+                        vecs = self.encode([todo[h] for h in missing]).astype(np.float16)
+                        rows = [(h, v.tobytes()) for h, v in zip(missing, vecs)]
+                        if not self.read_only:
+                            with self._lock:
+                                with _store.write_txn(self.db):
+                                    self.db.executemany("INSERT OR REPLACE INTO vec VALUES (?, ?)", rows)
+                        found.update(rows)
+                finally:
+                    for lock in reversed(locks):
+                        lock.release()
         if not items:
             return np.zeros((0, 0), dtype=np.float32)
         return np.stack([np.frombuffer(found[h], dtype=np.float16) for h, _t in items]).astype(np.float32)

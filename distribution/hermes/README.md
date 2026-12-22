@@ -9,9 +9,22 @@ pip install unimem                                   # Community edition, free
 export UNIMEM_GATEWAY_TOKEN="$(openssl rand -hex 32)"
 unimem gateway --token "$UNIMEM_GATEWAY_TOKEN"       # http://127.0.0.1:8787
 
-pip install unimem-hermes                            # or copy unimem_hermes/ to $HERMES_HOME/plugins/unimem/
+pip install unimem-hermes
+python -m unimem_hermes install                      # link the provider into $HERMES_HOME/plugins/unimem/
 hermes memory setup                                  # pick "unimem", paste the token
 ```
+
+Hermes discovers memory providers by scanning `$HERMES_HOME/plugins/` — pip
+alone cannot place files there, so `python -m unimem_hermes install` copies the
+provider into the location Hermes scans (`uninstall` and `status` subcommands
+do what their names say). Copying `unimem_hermes/` to
+`$HERMES_HOME/plugins/unimem/` by hand works exactly the same.
+
+Running the gateway anywhere but the same host — Docker, a VM, a LAN box —
+means Hermes reaches it by a non-loopback name, and the gateway's DNS-rebinding
+protection refuses unknown Host headers. List them when you start the gateway:
+`unimem gateway --allow-host gateway.lan ...` or
+`UNIMEM_GATEWAY_ALLOW_HOSTS=gateway.lan,host.docker.internal`.
 
 `hermes memory setup` writes `memory.provider: unimem` to `config.yaml` and stores `UNIMEM_GATEWAY_TOKEN` (and optionally `UNIMEM_GATEWAY_URL`) in `.env`.
 

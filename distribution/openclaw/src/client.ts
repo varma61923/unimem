@@ -25,13 +25,58 @@ function isLinkLocalOrMetadata(hostname: string): boolean {
   return host === "fd00:ec2::254";
 }
 
+function isPrivateIpv4Literal(host: string): boolean {
+  // The WHATWG URL parser has already normalized legacy spellings (hex, octal,
+  // integer, collapsed parts) into canonical dotted decimal at this point.
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  return (
+    a === 10 ||
+    a === 127 ||
+    a === 0 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) // CGNAT shared address space
+  );
+}
+
+function isPrivateIpv6Literal(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "::1") return true;
+  // fc00::/7 unique-local — cheap prefix test on the first hextet
+  const first = h.split(":", 1)[0]!;
+  if (/^[0-9a-f]{1,4}$/.test(first) && (parseInt(first, 16) & 0xfe00) === 0xfc00) return true;
+  // IPv4-mapped ::ffff:a.b.c.d
+  const mapped = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (mapped) return isPrivateIpv4Literal(mapped.slice(1).join("."));
+  return false;
+}
+
+function isInherentlyLocalHost(hostname: string): boolean {
+  // Hosts whose resolution is operator-controlled by construction: single-label
+  // container-service names, the ICANN-reserved .internal suffix (docker's
+  // host.docker.internal idiom) and private/loopback IP literals. Public DNS
+  // can never legitimately resolve these, so plaintext HTTP inside the trust
+  // boundary is the intended transport — link-local and cloud-metadata targets
+  // stay forbidden everywhere.
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (isPrivateIpv4Literal(host) || isPrivateIpv6Literal(host)) return true;
+  if (/^[a-z0-9-]+$/.test(host)) return true; // single-label service name
+  return host.endsWith(".internal") && host.length > ".internal".length;
+}
+
 export function validateGatewayUrl(raw: string): string {
   const url = new URL(raw);
   if (url.username || url.password || url.search || url.hash) {
     throw new Error("UniMem gateway URL must not embed credentials, a query or a fragment");
   }
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) {
-    throw new Error("UniMem gateway URL must use HTTPS unless it is a loopback address");
+  if (
+    url.protocol !== "https:" &&
+    !(url.protocol === "http:" && (LOOPBACK.has(url.hostname) || isInherentlyLocalHost(url.hostname)))
+  ) {
+    throw new Error("UniMem gateway URL must use HTTPS unless it targets a loopback or private-network host");
   }
   if (isLinkLocalOrMetadata(url.hostname)) {
     throw new Error("UniMem gateway URL must not target a link-local or cloud-metadata address");

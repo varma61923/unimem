@@ -13,7 +13,7 @@ import os
 import secrets
 import sqlite3
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
@@ -23,8 +23,35 @@ from unimem import _jsonl, lineage, memory_authority, paths
 from unimem import capabilities as cap
 from unimem import frontier_protocol as fp
 from unimem import nextwave_store as store
+from unimem.runtime_cache import RuntimeCache
+from unimem.sqlite_pool import Connection, ConnectionPool
 
 CURRENT, STICKY = cap.CURRENT, cap.STICKY
+
+
+def _nonce_connect(path: str) -> Connection:
+    return sqlite3.connect(path, timeout=2, isolation_level=None, check_same_thread=False, factory=Connection)
+
+
+_NONCE_CONNECTIONS = ConnectionPool(_nonce_connect)
+_NONCE_INITIALIZED: RuntimeCache[bool] = RuntimeCache(
+    max_entries=64, max_bytes=64 * 1024, ttl=600, weigh=lambda key, value: len(repr(key)) + 1
+)
+
+
+@contextmanager
+def _nonce_db(filename: str) -> Iterator[Connection]:
+    key, db, generation = _NONCE_CONNECTIONS.borrow(filename)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        yield db
+        db.close_cursors()
+        db.commit()
+    except BaseException:
+        db.close()
+        raise
+    else:
+        _NONCE_CONNECTIONS.release(key, db, generation)
 
 
 def _config_path(root: str) -> str:
@@ -141,7 +168,15 @@ def register_agent(
             "require_capability": require_capability,
         }
         config["agents"][identity] = registration
-        _save(root, config)
+        try:
+            _save(root, config)
+        except BaseException:
+            if filename:
+                try:
+                    os.remove(filename)
+                except FileNotFoundError:
+                    pass
+            raise
     return {key: item for key, item in registration.items() if key != "public_key"}
 
 
@@ -260,22 +295,28 @@ def consume_nonce(root: str, identity: str, expires_at: str) -> None:
         os.close(fd)
     except FileExistsError:
         pass
-    db = sqlite3.connect(filename, timeout=2, isolation_level=None)
-    try:
+
+    def initialize() -> bool:
         from unimem import windows_acl
 
         windows_acl.make_owner_only(filename)
-        db.execute("CREATE TABLE IF NOT EXISTS nonces(id TEXT PRIMARY KEY,expires REAL NOT NULL)")
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("DELETE FROM nonces WHERE expires<=?", (now,))
-        if db.execute("SELECT count(*) FROM nonces").fetchone()[0] >= 10000:
-            raise RuntimeError("UniMem live nonce bound exceeded")
-        db.execute("INSERT INTO nonces VALUES(?,?)", (fp.text(identity), expiry))
-        db.commit()
+        db = sqlite3.connect(filename, timeout=2, isolation_level=None)
+        try:
+            db.execute("CREATE TABLE IF NOT EXISTS nonces(id TEXT PRIMARY KEY,expires REAL NOT NULL)")
+        finally:
+            db.close()
+        return True
+
+    stamp = os.stat(filename)
+    _NONCE_INITIALIZED.get_or_load((os.path.realpath(filename), stamp.st_dev, stamp.st_ino), initialize)
+    try:
+        with _nonce_db(filename) as db:
+            db.execute("DELETE FROM nonces WHERE expires<=?", (now,))
+            if db.execute("SELECT count(*) FROM nonces").fetchone()[0] >= 10000:
+                raise RuntimeError("UniMem live nonce bound exceeded")
+            db.execute("INSERT INTO nonces VALUES(?,?)", (fp.text(identity), expiry))
     except sqlite3.IntegrityError:
         raise PermissionError("UniMem capability request nonce was already consumed") from None
-    finally:
-        db.close()
 
 
 def authenticate(
@@ -469,12 +510,16 @@ def stamp(root: str, record: Mapping[str, Any], *, namespace: str = "") -> None:
 
 _QUARANTINES: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _QUARANTINE_LOCK = threading.RLock()
+_STICKY_LABELS: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+_STICKY_LABELS_LOCK = threading.RLock()
 
 
 def _after_fork() -> None:
-    global _QUARANTINE_LOCK
+    global _QUARANTINE_LOCK, _STICKY_LABELS_LOCK
     _QUARANTINES.clear()
     _QUARANTINE_LOCK = threading.RLock()
+    _STICKY_LABELS.clear()
+    _STICKY_LABELS_LOCK = threading.RLock()
 
 
 if hasattr(os, "register_at_fork"):
@@ -545,9 +590,9 @@ def _quarantine_snapshot(root: str) -> frozenset[str]:
         if revoked:
             for impact in store.events(root, "capability-impacts"):
                 children.setdefault(impact["source"], set()).add(impact["target"])
-        pending = [(identity, 0) for identity in blocked]
+        pending = deque((identity, 0) for identity in blocked)
         while pending:
-            identity, depth = pending.pop()
+            identity, depth = pending.popleft()
             fp.count(len(blocked), 0, 2000, "UniMem delegated quarantine namespace")
             descendants = children.get(identity, set()) - blocked
             if descendants and depth >= 16:
@@ -629,10 +674,30 @@ def revoke(root: str, chain_id: str, *, reason: str, context: Sequence[str] = ()
 
 def sticky_labels(root: str, principal: str) -> list[str]:
     labels = set(STICKY.get())
-    for row in store.events(root, "handoff-redemptions"):
-        if row["recipient_principal"] == principal and cap.moment(row["expires_at"]) > cap.moment(fp.now()):
-            labels.update(row["labels"])
-    return sorted(labels)
+    filename = fp.filename(root, store.journal_name("handoff-redemptions"))
+    stamp = fp._stamp(filename)
+    now = cap.moment(fp.now())
+    key = (os.path.realpath(root), principal)
+    with _STICKY_LABELS_LOCK:
+        cached = _STICKY_LABELS.get(key)
+        if cached is not None and cached["stamp"] == stamp and now < cached["deadline"]:
+            _STICKY_LABELS.move_to_end(key)
+            return sorted(labels | cached["labels"])
+        inherited = set()
+        next_expiry = None
+        for row in store.events(root, "handoff-redemptions"):
+            if row["recipient_principal"] != principal:
+                continue
+            expires = cap.moment(row["expires_at"])
+            if expires > now:
+                inherited.update(row["labels"])
+                next_expiry = expires if next_expiry is None else min(next_expiry, expires)
+        deadline = next_expiry or (now + timedelta(minutes=5))
+        _STICKY_LABELS[key] = {"stamp": stamp, "deadline": deadline, "labels": frozenset(inherited)}
+        _STICKY_LABELS.move_to_end(key)
+        while len(_STICKY_LABELS) > 128:
+            _STICKY_LABELS.popitem(last=False)
+        return sorted(labels | inherited)
 
 
 def inherit_labels(root: str, labels: Sequence[str]) -> list[str]:

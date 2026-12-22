@@ -459,7 +459,10 @@ def shadow(root: str, identity: str, *, actor: str, replay_successes=0, replay_f
     ):
         raise ValueError("identified reviewer and nonnegative replay counts required")
     journal = Journal(root)
-    record = journal.history(identity)[-1]
+    history = journal.history(identity)
+    if not history:
+        raise ValueError("unknown lesson cannot enter shadow")
+    record = history[-1]
     if record.status != "quarantined":
         raise ValueError("only quarantined lessons enter shadow")
     payload = {

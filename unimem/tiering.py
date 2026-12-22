@@ -87,8 +87,10 @@ class LocalCold:
         _write(filename, value, self.root)
 
     def get(self, key: str, region: str) -> bytes:
-        with open(self._path(key, region), "rb") as stream:
-            value = stream.read(store.MAX_BLOB + 2)
+        from unimem.ingest.core import _open_regular
+
+        with _open_regular(self._path(key, region), store.MAX_BLOB + 1) as stream:
+            value = bytes(stream.read(store.MAX_BLOB + 2))
         if len(value) > store.MAX_BLOB + 1:
             raise ValueError("UniMem cold payload exceeds its bound")
         return value
@@ -217,21 +219,21 @@ def hibernate(
     store.operator()
     config = _namespace(root, namespace, region, context)
     fp.count(idle_seconds, 0, 365 * 86400)
-    last = max(
-        store.latest(root, "tier-access").get(namespace, {}).get("at", ""),
-        _state(root, namespace).get("at", ""),
-        store.latest(root, "tier-namespaces")[namespace]["recorded_at"],
-    )
-    if (
-        idle_seconds
-        and (datetime.fromisoformat(fp.now()) - datetime.fromisoformat(last)).total_seconds() < idle_seconds
-    ):
-        return {"namespace": namespace, "state": _state(root, namespace)["state"], "reason": "not idle"}
     if config["cold_region"] not in config["allowed_regions"]:
         raise PermissionError("UniMem cold migration violates residency")
     kind = config["kind"]
     backend = _backend(root, config)
     with _jsonl.locked(fp.filename(root, store.journal_name(kind))):
+        last = max(
+            store.latest(root, "tier-access").get(namespace, {}).get("at", ""),
+            _state(root, namespace).get("at", ""),
+            store.latest(root, "tier-namespaces")[namespace]["recorded_at"],
+        )
+        if (
+            idle_seconds
+            and (datetime.fromisoformat(fp.now()) - datetime.fromisoformat(last)).total_seconds() < idle_seconds
+        ):
+            return {"namespace": namespace, "state": _state(root, namespace)["state"], "reason": "not idle"}
         records = store.latest(root, kind)
         sources = {
             source for row in records.values() if row.get("status") == "active" for source in row.get("sources", [])
@@ -256,7 +258,9 @@ def hibernate(
             paths.enforce_boundary(root, str(filename))
             if filename.is_symlink():
                 raise ValueError("UniMem hibernation cannot follow symlinks")
-            with filename.open("rb") as stream:
+            from unimem.ingest.core import _open_regular
+
+            with _open_regular(str(filename), store.MAX_BLOB + 1) as stream:
                 raw = stream.read(store.MAX_BLOB + 2)
             if len(raw) > store.MAX_BLOB + 1 or fp.digest(json.loads(raw)) != filename.stem:
                 raise ValueError("UniMem hot payload content hash is invalid")

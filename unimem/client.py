@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import copy
 import http.client
+import io
 import ipaddress
 import json
 import socket
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
@@ -35,7 +37,7 @@ def _check_gateway_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, url: 
         raise ValueError(f"gateway URL {url!r} points to a link-local or cloud-metadata address")
 
 
-def _validate_gateway_url(url: str) -> urllib.parse.SplitResult:
+def _validate_gateway_url(url: str, *, allow_insecure_http: bool = False) -> urllib.parse.SplitResult:
     cleaned = url.strip()
     if any(char.isspace() for char in cleaned):
         raise ValueError("url must not contain whitespace")
@@ -47,7 +49,7 @@ def _validate_gateway_url(url: str) -> urllib.parse.SplitResult:
     if parsed.query or parsed.fragment:
         raise ValueError("url must not contain a query string or fragment")
     host = parsed.hostname.lower().strip("[]")
-    if parsed.scheme == "http" and host not in _LOOPBACK_HOSTS:
+    if parsed.scheme == "http" and host not in _LOOPBACK_HOSTS and not allow_insecure_http:
         raise ValueError("remote gateway URLs must use https:// (plaintext http:// is restricted to loopback hosts)")
     try:
         ip = ipaddress.ip_address(host)
@@ -58,8 +60,8 @@ def _validate_gateway_url(url: str) -> urllib.parse.SplitResult:
     return parsed
 
 
-def _validate_resolved_gateway_url(url: str):
-    parsed = _validate_gateway_url(url)
+def _validate_resolved_gateway_url(url: str, *, allow_insecure_http: bool = False):
+    parsed = _validate_gateway_url(url, allow_insecure_http=allow_insecure_http)
     host = (parsed.hostname or "").lower().strip("[]")
     port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
     addrinfo = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -102,8 +104,8 @@ def _pin_connection(conn, addrinfo: Sequence[Any] | None = None, *, url: str = "
     conn._create_connection = create_connection
 
 
-def _gateway_opener(url: str):
-    parsed, addrinfo = _validate_resolved_gateway_url(url)
+def _gateway_opener(url: str, *, allow_insecure_http: bool = False):
+    parsed, addrinfo = _validate_resolved_gateway_url(url, allow_insecure_http=allow_insecure_http)
     origin_host = (parsed.hostname or "").lower().strip("[]")
     origin_port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
 
@@ -128,7 +130,129 @@ def _gateway_opener(url: str):
         def https_open(self, req):
             return self.do_open(connection_factory(http.client.HTTPSConnection), req, context=self._context)
 
-    return urllib.request.build_opener(NoRedirect(), PinnedHTTPHandler(), PinnedHTTPSHandler())
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoRedirect(), PinnedHTTPHandler(), PinnedHTTPSHandler()
+    )
+
+
+def _canonical_origin(url: str) -> tuple[urllib.parse.SplitResult, str, int]:
+    parsed = _validate_gateway_url(url)
+    host = (parsed.hostname or "").lower().strip("[]").rstrip(".")
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    return parsed, host, port
+
+
+class _GatewayConnectionPool:
+    """Small thread-safe persistent pool whose sockets are bound to validated addresses."""
+
+    def __init__(self, *, max_idle_per_origin: int = 4):
+        self._lock = threading.Lock()
+        self._entries: dict[tuple[str, str, int], dict] = {}
+        self._max_idle = max_idle_per_origin
+
+    def acquire(self, base_url: str, timeout: float):
+        parsed, host, port = _canonical_origin(base_url)
+        key = (parsed.scheme, host, port)
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                addrinfo = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                for _family, _type, _proto, _canon, sockaddr in addrinfo:
+                    _check_gateway_ip(ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0]), base_url)
+                entry = {"addrinfo": tuple(addrinfo), "idle": []}
+                self._entries[key] = entry
+            while entry["idle"]:
+                conn = entry["idle"].pop()
+                if conn.sock is not None:
+                    return conn, key, entry
+        klass = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+        conn = klass(host, port, timeout=timeout)
+        _pin_connection(conn, entry["addrinfo"], url=base_url)
+        return conn, key, entry
+
+    def release(self, conn, key: tuple[str, str, int], entry: dict, *, reusable: bool) -> None:
+        if not reusable or conn.sock is None:
+            self.discard(conn)
+            return
+        with self._lock:
+            if len(entry["idle"]) < self._max_idle and self._entries.get(key) is entry:
+                entry["idle"].append(conn)
+                return
+        self.discard(conn)
+
+    def close_idle(self) -> None:
+        # Close every pooled idle connection; in-flight acquisitions are unaffected.
+        with self._lock:
+            entries = list(self._entries.values())
+            self._entries.clear()
+        for entry in entries:
+            for conn in entry["idle"]:
+                self.discard(conn)
+
+    @staticmethod
+    def discard(conn) -> None:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+_GATEWAY_POOL = _GatewayConnectionPool()
+
+
+def _pooled_gateway_request(base_url: str, request: urllib.request.Request, *, timeout: float, limit: int) -> bytes:
+    """Execute one same-origin request without redirects, reusing pinned keep-alive sockets."""
+    _parsed_base, base_host, base_port = _canonical_origin(base_url)
+    endpoint = urllib.parse.urlsplit(request.full_url)
+    endpoint_host = (endpoint.hostname or "").lower().strip("[]").rstrip(".")
+    endpoint_port = endpoint.port if endpoint.port is not None else (443 if endpoint.scheme == "https" else 80)
+    if endpoint.scheme != _parsed_base.scheme or endpoint_host != base_host or endpoint_port != base_port:
+        raise ValueError("gateway endpoint must remain on the validated origin")
+    conn, key, entry = _GATEWAY_POOL.acquire(base_url, timeout)
+    released = False
+    response = None
+    try:
+        path = endpoint.path or "/"
+        if endpoint.query:
+            path += "?" + endpoint.query
+        conn.request(
+            request.get_method(),
+            path,
+            body=request.data,
+            headers=dict(request.header_items()),
+        )
+        response = conn.getresponse()
+        data = read_within(response, limit, timeout)
+        reusable = len(data) <= limit and not response.will_close
+        # Python 3.10/3.11 keep an http.client response open after read1()
+        # drains the body (3.12+ closes it); an unclosed prior response makes
+        # the next getresponse() on the reused connection raise ResponseNotReady,
+        # and the dangling response socket-finalizes noisily whichever path the
+        # connection takes. The body is fully consumed here, so sealing is safe
+        # on every path.
+        try:
+            response.close()
+        except OSError:
+            pass
+        _GATEWAY_POOL.release(conn, key, entry, reusable=reusable)
+        released = True
+        if response.status >= 300:
+            raise urllib.error.HTTPError(
+                request.full_url,
+                response.status,
+                response.reason,
+                response.headers,
+                io.BytesIO(data),
+            )
+        return data
+    finally:
+        if not released:
+            if response is not None:
+                try:
+                    response.close()
+                except OSError:
+                    pass
+            _GATEWAY_POOL.discard(conn)
 
 
 def learning_reply(result: dict) -> dict:
@@ -266,14 +390,13 @@ class MemoryClient:
         )
 
         # A gateway redirect must never forward the bearer key.
-        with _gateway_opener(self.url).open(req, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            data = read_within(response, 8 * 1024 * 1024, REQUEST_TIMEOUT_SECONDS)
-            if len(data) > 8 * 1024 * 1024:
-                raise ValueError("gateway response exceeds 8 MiB")
-            result = json.loads(data)
-            if not isinstance(result, dict):
-                raise ValueError("gateway response must be an object")
-            return result
+        data = _pooled_gateway_request(self.url, req, timeout=REQUEST_TIMEOUT_SECONDS, limit=8 * 1024 * 1024)
+        if len(data) > 8 * 1024 * 1024:
+            raise ValueError("gateway response exceeds 8 MiB")
+        result = json.loads(data)
+        if not isinstance(result, dict):
+            raise ValueError("gateway response must be an object")
+        return result
 
     @configured
     def _learning_request(self, operation: str, payload: dict) -> dict:
@@ -289,7 +412,14 @@ class MemoryClient:
         read = operation in {"capabilities", "status"}
         endpoint = self.url.rstrip("/") + "/v1/learning/" + operation
         if read:
-            endpoint += "?" + urllib.parse.urlencode({**payload, "context": self.context}, doseq=True)
+            query = dict(payload)
+            if self.context:
+                query["context"] = (
+                    json.dumps(self.context, separators=(",", ":"), allow_nan=False)
+                    if isinstance(self.context, dict)
+                    else self.context
+                )
+            endpoint += "?" + urllib.parse.urlencode(query, doseq=True)
         request = urllib.request.Request(
             endpoint,
             data=None if read else json.dumps({**payload, "context": self.context}, allow_nan=False).encode(),
@@ -297,11 +427,10 @@ class MemoryClient:
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.token},
         )
 
-        with _gateway_opener(self.url).open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            raw = read_within(response, 8 * 1024 * 1024, REQUEST_TIMEOUT_SECONDS)
-            if len(raw) > 8 * 1024 * 1024:
-                raise ValueError("learning response exceeds 8 MiB")
-            return learning_reply(json.loads(raw))
+        raw = _pooled_gateway_request(self.url, request, timeout=REQUEST_TIMEOUT_SECONDS, limit=8 * 1024 * 1024)
+        if len(raw) > 8 * 1024 * 1024:
+            raise ValueError("learning response exceeds 8 MiB")
+        return learning_reply(json.loads(raw))
 
     def put_record(self, record) -> dict:
         return self._record_operation("record-put", {"record": record.to_dict()})
@@ -694,7 +823,7 @@ class MemoryClient:
                     }
                 )
             result["shared"] = shared
-        from unimem import assurance
+        from unimem import assurance, entitlements
 
         combined = [*result["evidence"]]
         for shared in result.get("shared", []):
@@ -706,7 +835,10 @@ class MemoryClient:
             for rid in result["authority_sources"]
             if rid not in {r["id"] for r in combined}
         ]
-        assurance.record_recall(self.root, result["occasion_id"], [*combined, *rules], result["context"], self.context)
+        if entitlements.status().allows("assurance"):
+            assurance.record_recall(
+                self.root, result["occasion_id"], [*combined, *rules], result["context"], self.context
+            )
         return result
 
     def outcome(
@@ -795,18 +927,19 @@ def wrap(
             augmented.append({"role": "user", "content": context})
         import time
 
-        from unimem import assurance
+        from unimem import assurance, entitlements
 
         started = time.monotonic()
         response = completion(*args, messages=augmented, **kwargs)
-        assurance.usage(
-            root,
-            recalled["occasion_id"],
-            response,
-            seconds=time.monotonic() - started,
-            provider="openai-compatible",
-            prices=prices,
-        )
+        if entitlements.status().allows("assurance"):
+            assurance.usage(
+                root,
+                recalled["occasion_id"],
+                response,
+                seconds=time.monotonic() - started,
+                provider="openai-compatible",
+                prices=prices,
+            )
         if query:
             from unimem import trace_io
 

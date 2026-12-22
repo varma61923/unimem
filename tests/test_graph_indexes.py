@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from unimem import graph, lesson_cache
 
 BASE = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -127,7 +129,8 @@ def test_version_chain_equivalence(tmp_path):
         new = [n.to_dict() for n in graph.get_version_chain(root, nid)]
         old = [n.to_dict() for n in _old_get_version_chain(root, nid)]
         assert new == old
-    new_all = {k: [n.to_dict() for n in v] for k, v in graph.list_version_chains(root).items()}
+    with pytest.warns(DeprecationWarning):
+        new_all = {k: [n.to_dict() for n in v] for k, v in graph.list_version_chains(root).items()}
     old_all = {k: [n.to_dict() for n in v] for k, v in _old_list_version_chains(root).items()}
     assert new_all == old_all
 

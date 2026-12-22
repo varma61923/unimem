@@ -2239,6 +2239,9 @@ class Gateway:
             except Exception:  # noqa: BLE001 - one unreadable lesson must not stop retrieval
                 return None
 
+        # This wrapper preserves the canonical projection; it only suppresses
+        # one corrupt file, exactly like the default lesson-cache reader.
+        setattr(read, "_unimem_canonical_frontmatter", True)
         active, term_cache = _cached_active(self.root, read)
         from unimem import dosage, lesson_admission, lesson_cache
 

@@ -145,20 +145,46 @@ def _iter_captured_trace_paths(root: str):
         yield p
 
 
-def _validate_hub_url(hub_url: str) -> None:
+def _redacted_url(url: str) -> str:
+    from urllib.parse import urlsplit, urlunsplit
+
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        try:
+            port = f":{parsed.port}" if parsed.port is not None else ""
+        except ValueError:
+            port = ""
+        return urlunsplit((parsed.scheme, host + port, parsed.path, parsed.query, parsed.fragment))
+    except (TypeError, ValueError):
+        return "<invalid URL>"
+
+
+def _validate_hub_url(hub_url: str) -> dict[str, Any]:
     import ipaddress
     from urllib.parse import urlparse
 
+    safe_url = _redacted_url(hub_url)
     parsed = urlparse(hub_url)
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
         raise HubConfigurationError(
-            f"refusing to use Hub URL {hub_url!r}: scheme must be http or https, got {scheme or '(none)'!r}"
+            f"refusing to use Hub URL {safe_url!r}: scheme must be http or https, got {scheme or '(none)'!r}"
         )
+    if parsed.username is not None or parsed.password is not None:
+        raise HubConfigurationError(f"refusing to use Hub URL {safe_url!r}: embedded credentials are not allowed")
     hostname = (parsed.hostname or "").lower().rstrip(".")
+    if not hostname:
+        raise HubConfigurationError(f"refusing to use Hub URL {safe_url!r}: a hostname is required")
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError as exc:
+        raise HubConfigurationError(f"refusing to use Hub URL {safe_url!r}: invalid port") from exc
     if scheme == "http" and hostname not in ("localhost", "127.0.0.1", "::1"):
         raise HubConfigurationError(
-            f"refusing to use plaintext http:// for remote Hub URL {hub_url!r}: "
+            f"refusing to use plaintext http:// for remote Hub URL {safe_url!r}: "
             "the API key is sent as a Bearer token on every call. Use https://, "
             "or connect to localhost/127.0.0.1 for local development."
         )
@@ -170,28 +196,61 @@ def _validate_hub_url(hub_url: str) -> None:
             ip = ipaddress.IPv4Address(socket.inet_aton(hostname)) if hostname else None
         except (OSError, ValueError):
             ip = None
-    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
-    if ip is not None:
-        candidates.append(ip)
-    elif hostname and hostname not in ("localhost", "127.0.0.1", "::1"):
-        try:
-            for answer in socket.getaddrinfo(
-                hostname, parsed.port or (443 if scheme == "https" else 80), type=socket.SOCK_STREAM
-            ):
-                raw_addr = answer[4][0]
-                if isinstance(raw_addr, str):
-                    candidates.append(ipaddress.ip_address(raw_addr.split("%", 1)[0]))
-        except OSError:
-            pass
-    for addr in candidates:
-        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-            addr = addr.ipv4_mapped
-        if addr.is_link_local or str(addr) == "fd00:ec2::254":
+    resolve_host = str(ip) if ip is not None else hostname
+    try:
+        answers = socket.getaddrinfo(resolve_host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise HubConfigurationError(
+            f"refusing to use Hub URL {safe_url!r}: {hostname} could not be resolved securely"
+        ) from exc
+    if not answers:
+        raise HubConfigurationError(f"refusing to use Hub URL {safe_url!r}: {hostname} resolved no addresses")
+    pinned = []
+    seen = set()
+    for family, socktype, proto, _canon, sockaddr in answers:
+        raw_addr = sockaddr[0]
+        if not isinstance(raw_addr, str):
+            continue
+        addr = ipaddress.ip_address(raw_addr.split("%", 1)[0])
+        check = addr.ipv4_mapped if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None else addr
+        if check.is_link_local or str(check) == "fd00:ec2::254":
             raise HubConfigurationError(
-                f"refusing to use Hub URL {hub_url!r}: {hostname} resolves to a link-local or "
+                f"refusing to use Hub URL {safe_url!r}: {hostname} resolves to a link-local or "
                 "cloud-metadata address (e.g. 169.254.169.254, fd00:ec2::254) -- "
                 "refusing to send the Hub API key there."
             )
+        key = (family, sockaddr)
+        if key not in seen:
+            seen.add(key)
+            pinned.append((family, socktype, proto, sockaddr))
+    if not pinned:
+        raise HubConfigurationError(f"refusing to use Hub URL {safe_url!r}: {hostname} resolved no usable addresses")
+    return {"host": str(ip) if ip is not None else hostname, "port": port, "addresses": tuple(pinned)}
+
+
+_RETRY_AFTER_MAX_SECONDS = 3600.0
+
+
+def _parse_retry_after(raw: object) -> float | None:
+    from datetime import datetime, timezone
+    from email.utils import parsedate_to_datetime
+
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            moment = parsedate_to_datetime(text)
+        except (TypeError, ValueError):
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        seconds = (moment - datetime.now(timezone.utc)).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return min(max(seconds, 0.0), _RETRY_AFTER_MAX_SECONDS)
 
 
 @dataclass
@@ -245,22 +304,27 @@ class HttpStatusProbe:
         observation.status = response.status_code
         raw = response.headers.get("retry-after")
         if raw:
-            try:
-                observation.retry_after = max(0.0, float(str(raw).strip()))
-            except ValueError:
-                observation.retry_after = None
+            observation.retry_after = _parse_retry_after(raw)
 
 
 async def _open_session(hub_url: str, api_key: str, timeout_seconds: float):
-    _validate_hub_url(hub_url)
+    pin = _validate_hub_url(hub_url)
     from unimem import offline
 
     if offline.enabled() and not offline.is_loopback(hub_url):
         raise HubConfigurationError("offline mode: Hub sync to a non-local host is disabled (UNIMEM_OFFLINE)")
-    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or not math.isfinite(timeout_seconds)
+        or timeout_seconds <= 0
+    ):
         raise HubConfigurationError("Hub timeout must be a finite positive number")
     try:
+        import httpcore2
         import httpx2 as httpx
+        from httpcore2._backends.auto import AutoBackend
+        from httpx2._transports.default import AsyncResponseStream, map_httpcore_exceptions
         from mcp import ClientSession
         from mcp.client.streamable_http import streamable_http_client
     except ImportError as exc:
@@ -268,7 +332,73 @@ async def _open_session(hub_url: str, api_key: str, timeout_seconds: float):
             "the Hub client needs the optional 'mcp' dependency. Install it with `pip install unimem[hub-sync]`."
         ) from exc
 
+    expected_hosts = {pin["host"].lower().rstrip(".")}
+    try:
+        expected_hosts.add(pin["host"].encode("idna").decode("ascii").lower().rstrip("."))
+    except (UnicodeError, ValueError):
+        pass
+
+    class PinnedBackend(AutoBackend):
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            normalized = str(host).lower().rstrip(".").strip("[]")
+            if normalized not in expected_hosts or port != pin["port"]:
+                raise httpcore2.ConnectError("refusing to connect to an unpinned Hub origin")
+            last_error = None
+            for _family, _socktype, _proto, sockaddr in pin["addresses"]:
+                try:
+                    return await super().connect_tcp(
+                        str(sockaddr[0]),
+                        port,
+                        timeout=timeout,
+                        local_address=local_address,
+                        socket_options=socket_options,
+                    )
+                except Exception as exc:  # try every validated address before failing
+                    last_error = exc
+            if last_error is not None:
+                raise last_error
+            raise httpcore2.ConnectError("Hub hostname resolved no usable pinned addresses")
+
+    class PinnedTransport(httpx.AsyncBaseTransport):
+        def __init__(self, limits):
+            self._pool = httpcore2.AsyncConnectionPool(
+                max_connections=limits.max_connections,
+                max_keepalive_connections=limits.max_keepalive_connections,
+                keepalive_expiry=limits.keepalive_expiry,
+                network_backend=PinnedBackend(),
+            )
+
+        async def handle_async_request(self, request):
+            req = httpcore2.Request(
+                method=request.method,
+                url=httpcore2.URL(
+                    scheme=request.url.raw_scheme,
+                    host=request.url.raw_host,
+                    port=request.url.port,
+                    target=request.url.raw_path,
+                ),
+                headers=request.headers.raw,
+                content=request.stream,
+                extensions=request.extensions,
+            )
+            with map_httpcore_exceptions():
+                resp = await self._pool.handle_async_request(req)
+            return httpx.Response(
+                status_code=resp.status,
+                headers=resp.headers,
+                stream=AsyncResponseStream(resp.stream),
+                extensions=resp.extensions,
+            )
+
+        async def aclose(self):
+            await self._pool.aclose()
+
     probe = HttpStatusProbe()
+    limits = httpx.Limits(
+        max_connections=_HTTP_MAX_CONNECTIONS,
+        max_keepalive_connections=_HTTP_MAX_KEEPALIVE_CONNECTIONS,
+        keepalive_expiry=_HTTP_KEEPALIVE_EXPIRY_SECONDS,
+    )
     http_client = httpx.AsyncClient(
         headers={"Authorization": f"Bearer {api_key}"},
         follow_redirects=False,
@@ -278,11 +408,7 @@ async def _open_session(hub_url: str, api_key: str, timeout_seconds: float):
             write=timeout_seconds,
             pool=min(timeout_seconds, _HTTP_POOL_TIMEOUT_SECONDS),
         ),
-        limits=httpx.Limits(
-            max_connections=_HTTP_MAX_CONNECTIONS,
-            max_keepalive_connections=_HTTP_MAX_KEEPALIVE_CONNECTIONS,
-            keepalive_expiry=_HTTP_KEEPALIVE_EXPIRY_SECONDS,
-        ),
+        transport=PinnedTransport(limits),
         event_hooks={"response": [probe.record]},
     )
     return streamable_http_client(hub_url, http_client=http_client), ClientSession, http_client, probe
@@ -339,8 +465,8 @@ def _http_status(exc: BaseException) -> int | None:
 def _retry_after_seconds(exc: BaseException) -> float | None:
     for candidate in _iter_causes(exc):
         direct = getattr(candidate, "retry_after", None)
-        if isinstance(direct, (int, float)) and direct >= 0:
-            return float(direct)
+        if isinstance(direct, (int, float)) and math.isfinite(direct) and direct >= 0:
+            return min(float(direct), _RETRY_AFTER_MAX_SECONDS)
         headers = getattr(getattr(candidate, "response", None), "headers", None)
         if headers is None:
             continue
@@ -350,11 +476,8 @@ def _retry_after_seconds(exc: BaseException) -> float | None:
             continue
         if not raw:
             continue
-        try:
-            seconds = float(str(raw).strip())
-        except ValueError:
-            continue
-        if seconds >= 0:
+        seconds = _parse_retry_after(raw)
+        if seconds is not None:
             return seconds
     return None
 
@@ -427,6 +550,8 @@ def _tool_rate_limit(payload: dict) -> _ToolRateLimited | None:
     retry_after = payload.get("retry_after")
     try:
         retry_after = float(retry_after) if retry_after is not None else None
+        if retry_after is not None and not math.isfinite(retry_after):
+            retry_after = None
     except (TypeError, ValueError):
         retry_after = None
     return _ToolRateLimited(str(payload.get("detail") or "rate_limited"), retry_after)
@@ -463,6 +588,7 @@ def _transport_failure(
     already = _already_classified(exc)
     if already is not None:
         return already
+    hub_url = _redacted_url(hub_url)
     cause = root_cause(exc)
     detail = f"{type(cause).__name__}: {cause}"
     plural = "attempt" if attempts == 1 else "attempts"
@@ -973,22 +1099,71 @@ async def _gather_bounded(
 
 
 class _LazyHubSession:
-    def __init__(self, stack, hub_url: str, api_key: str, on_first_pause=None):
-        self._stack = stack
+    """A shared hub session opened on first use and closed deterministically,
+    with the transport's whole lifecycle inside one dedicated owner task.
+
+    The MCP streamable-http transport runs an anyio task group, and anyio
+    cancel scopes must exit in the task that entered them. Opening lazily from
+    whichever gather worker first needed the hub — while the shared exit stack
+    unwound in the batch task — killed every real `sync --push` with
+    "Attempted to exit cancel scope in a different task than it was entered
+    in". Unit tests never saw it because they stub `_call_tool`, so no session
+    is ever opened; only a live deployment surfaces it. Opening eagerly in the
+    batch task is not an option either: pushes whose every file is skipped
+    locally (inactive, scaffolding, unchanged) must not require a reachable
+    hub at all. The owner task is the shape that satisfies both constraints.
+    """
+
+    def __init__(self, hub_url: str, api_key: str, on_first_pause=None):
         self._hub_url = hub_url
         self._api_key = api_key
         self._on_first_pause = on_first_pause
         self._session: HubSession | None = None
-        self._lock = asyncio.Lock()
+        self._open_error: Exception | None = None
+        self._exit_error: Exception | None = None
+        self._owner: asyncio.Task | None = None
+        self._ready = asyncio.Event()
+        self._close_event = asyncio.Event()
+
+    async def _run_owner(self) -> None:
+        try:
+            async with open_hub_session(self._hub_url, self._api_key, on_first_pause=self._on_first_pause) as session:
+                self._session = session
+                self._ready.set()
+                await self._close_event.wait()
+        except Exception as exc:  # noqa: BLE001 - surfaced through get()/aclose() instead
+            if self._session is None:
+                self._open_error = exc
+            else:
+                self._exit_error = exc
+        finally:
+            # Never strand a waiter, whatever happens during enter or exit.
+            self._ready.set()
 
     async def get(self) -> HubSession:
+        if self._owner is None:
+            # No await between the check and the spawn: atomic within the loop,
+            # so racing workers can never start two owners.
+            self._ready = asyncio.Event()
+            self._close_event = asyncio.Event()
+            self._owner = asyncio.create_task(self._run_owner())
+        await self._ready.wait()
+        if self._open_error is not None:
+            raise self._open_error
         if self._session is None:
-            async with self._lock:
-                if self._session is None:
-                    self._session = await self._stack.enter_async_context(
-                        open_hub_session(self._hub_url, self._api_key, on_first_pause=self._on_first_pause)
-                    )
+            raise RuntimeError("hub session owner finished without a session or an error")
         return self._session
+
+    async def aclose(self) -> None:
+        if self._owner is None:
+            return
+        self._close_event.set()
+        try:
+            await self._owner
+        finally:
+            self._owner = None
+        if self._exit_error is not None:
+            raise self._exit_error
 
 
 async def _push_batch(
@@ -1010,9 +1185,13 @@ async def _push_batch(
             file=sys.stderr,
         )
 
-    async with contextlib.AsyncExitStack() as stack:
-        session = _LazyHubSession(stack, hub_url, api_key, on_first_pause=_announce)
+    session = _LazyHubSession(hub_url, api_key, on_first_pause=_announce)
+    try:
         return await _gather_bounded(files, make_push_one(session), concurrency)
+    finally:
+        # gather's own finally settles worker cancellation first, so the owner
+        # task is the only session user left by the time it exits here.
+        await session.aclose()
 
 
 async def push_active_lessons(
@@ -1470,8 +1649,8 @@ async def pull_search_results(
     traces: list[dict] = []
     ignored_terms: list[str] = []
     offset = 0
-    async with contextlib.AsyncExitStack() as stack:
-        session = _LazyHubSession(stack, hub_url, api_key)
+    session = _LazyHubSession(hub_url, api_key)
+    try:
         while True:
             response = await _call_tool(
                 hub_url,
@@ -1486,13 +1665,21 @@ async def pull_search_results(
             if isinstance(raw_ignored, list):
                 ignored_terms = [str(t) for t in raw_ignored]
             page = response.get("traces", [])
+            if not isinstance(page, list) or any(not isinstance(row, dict) for row in page):
+                raise HubConnectionError("search_traces returned a malformed traces page")
+            raw_offset = response.get("offset", offset)
+            raw_limit = response.get("limit", 0)
+            if type(raw_offset) is not int or type(raw_limit) is not int or raw_offset < 0 or raw_limit < 0:
+                raise HubConnectionError("search_traces returned malformed pagination bounds")
             traces.extend(page[: max_results - len(traces)])
             if not page or not response.get("has_more") or len(traces) >= max_results:
                 break
-            next_offset = int(response.get("offset", offset)) + (int(response.get("limit", 0)) or len(page))
+            next_offset = raw_offset + (raw_limit or len(page))
             if next_offset <= offset:
                 raise HubConnectionError("search_traces returned a non-advancing pagination offset")
             offset = next_offset
+    finally:
+        await session.aclose()
 
     written = await asyncio.to_thread(_write_pulled_traces, root, traces)
 
@@ -1516,9 +1703,10 @@ def _write_pulled_traces(root: str, traces: list[dict]) -> list[str]:
         slug = re.sub(r"[^a-z0-9]+", "-", raw_title.lower()).strip("-")[:60] or "trace"
         suffix = _trace_filename_suffix(clean_trace_id)
         filename = f"hub_{slug}_{suffix}.md" if clean_trace_id else f"hub_{slug}.md"
-        out_path = os.path.abspath(os.path.join(tdir_abs, filename))
-        if not (out_path == tdir_abs or out_path.startswith(tdir_abs + os.sep)):
-            raise ValueError(f"Path traversal detected in trace id: {raw_trace_id!r}")
+        candidate = os.path.join(tdir_abs, filename)
+        if paths.is_link_or_junction(candidate):
+            raise ValueError(f"refusing to overwrite a symlinked pulled trace path: {candidate!r}")
+        out_path = paths.enforce_boundary(root, candidate)
         if os.path.exists(out_path) and _stored_trace_id(out_path) == clean_trace_id:
             continue
 

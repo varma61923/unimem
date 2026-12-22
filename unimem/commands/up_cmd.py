@@ -7,7 +7,7 @@ from unimem import cli, paths
 
 def add_parser(subparsers):
     parser = subparsers.add_parser("up", help="Initialize a store and run its local memory API and console.")
-    parser.add_argument("--dest", default=".")
+    parser.add_argument("--dest", default=None, help="Store directory (default: $UNIMEM_ROOT or the current directory)")
     parser.add_argument("--host", default=None)
     parser.add_argument("--profile", choices=("local", "team", "server"))
     parser.add_argument("--setup-only", action="store_true", help="Configure the runtime and exit without serving.")

@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any
 
-from unimem import frontmatter, paths, ttl
+from unimem import _jsonl, frontmatter, paths, ttl
 
 CACHE_NAME = "lessons.json"
 CACHE_DIR = ".cache"
@@ -393,7 +393,20 @@ def _load_entries(root: str, reader=None) -> tuple[dict[str, dict], list[str]]:
     return entries, ordered
 
 
+def _is_canonical_reader(reader) -> bool:
+    """Whether a reader is exactly the canonical frontmatter projection."""
+    return reader is None or reader is frontmatter.read or bool(getattr(reader, "_unimem_canonical_frontmatter", False))
+
+
 def _load_entries_keyed(root: str, reader) -> tuple[dict[str, dict], list[str], tuple]:
+    if _is_canonical_reader(reader):
+        with _jsonl.locked(cache_path(root)):
+            return _load_entries_keyed_unlocked(root, reader)
+    return _load_entries_keyed_unlocked(root, reader)
+
+
+def _load_entries_keyed_unlocked(root: str, reader) -> tuple[dict[str, dict], list[str], tuple]:
+    custom_reader = not _is_canonical_reader(reader)
     if reader is None:
 
         def reader(p):  # noqa: E306
@@ -406,6 +419,25 @@ def _load_entries_keyed(root: str, reader) -> tuple[dict[str, dict], list[str], 
         listing = _listing(root)
     except OSError:
         return {}, [], ()
+
+    if custom_reader:
+        entries: dict = {}
+        lesson_paths = [p for p, _m, _s in listing]
+        stamps = {p: (m, size) for p, m, size in listing}
+        for path in lesson_paths:
+            result = reader(path)
+            if result is None or not isinstance(result[0], dict):
+                continue
+            projected = project(result[0])
+            entries[path] = {
+                "mtime_ns": stamps[path][0],
+                "size": stamps[path][1],
+                "source_identity": list(listing.identities[path]),
+                "fm": projected,
+                "terms": field_terms(projected),
+            }
+        ordered = [p for p in lesson_paths if p in entries]
+        return entries, ordered, listing.fingerprint
 
     cpath = cache_path(root)
     source_key = listing.fingerprint
@@ -426,7 +458,7 @@ def _load_entries_keyed(root: str, reader) -> tuple[dict[str, dict], list[str], 
     lesson_paths = [p for p, _m, _s in listing]
     stamps = {p: (m, size) for p, m, size in listing}
 
-    entries: dict = {}
+    entries = {}
     repaired = False
     for path in lesson_paths:
         stamp = stamps[path]
@@ -513,6 +545,7 @@ class TermCache(dict):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.shared = True
         self.stamps: dict[str, tuple] = {}
         self.lessons: list | None = None
         self.fingerprint: tuple | None = None
@@ -526,6 +559,7 @@ class TermCache(dict):
         scoped.lessons = lessons
         scoped.fingerprint = tuple((path, scoped.stamps[path]) for path, _fm in lessons)
         scoped.fingerprint_hash = hash(scoped.fingerprint)
+        scoped.shared = self.shared
         return scoped
 
 
@@ -538,12 +572,14 @@ def load_active_with_terms(
     reader=None,
 ) -> tuple[list[tuple[str, dict]], TermCache]:
     entries, ordered, snap_key = _load_entries_keyed(root, reader)
+    custom_reader = not _is_canonical_reader(reader)
     memo_key = (os.path.abspath(root), agent_type)
-    with _CACHE_LOCK:
-        prior = _SNAPSHOTS.get(memo_key)
-        if prior is not None and prior[0] == snap_key:
-            _SNAPSHOTS.move_to_end(memo_key)
-            return prior[1], prior[2]
+    if not custom_reader:
+        with _CACHE_LOCK:
+            prior = _SNAPSHOTS.get(memo_key)
+            if prior is not None and prior[0] == snap_key:
+                _SNAPSHOTS.move_to_end(memo_key)
+                return prior[1], prior[2]
     lessons: list[tuple[str, dict]] = []
     term_cache = TermCache()
     for path in ordered:
@@ -559,14 +595,16 @@ def load_active_with_terms(
         term_cache[path] = entry["terms"]
         term_cache.stamps[path] = tuple(entry["source_identity"])
     term_cache.lessons = lessons
+    term_cache.shared = not custom_reader
     term_cache.fingerprint = tuple((p, term_cache.stamps[p]) for p, _fm in lessons)
     term_cache.fingerprint_hash = hash(term_cache.fingerprint)
     term_cache.bin_dir = os.path.join(paths.memory_dir(root), CACHE_DIR)
-    with _CACHE_LOCK:
-        _SNAPSHOTS[memo_key] = (snap_key, lessons, term_cache)
-        _SNAPSHOTS.move_to_end(memo_key)
-        while len(_SNAPSHOTS) > _LISTING_ROOTS_MAX:
-            _SNAPSHOTS.popitem(last=False)
+    if not custom_reader:
+        with _CACHE_LOCK:
+            _SNAPSHOTS[memo_key] = (snap_key, lessons, term_cache)
+            _SNAPSHOTS.move_to_end(memo_key)
+            while len(_SNAPSHOTS) > _LISTING_ROOTS_MAX:
+                _SNAPSHOTS.popitem(last=False)
     return lessons, term_cache
 
 

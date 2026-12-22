@@ -418,7 +418,9 @@ def import_history(
 ) -> dict:
     if agent not in ("claude", "codex", "cursor", "gemini"):
         raise ValueError("unsupported history format")
-    with open(filename, "rb") as handle:
+    from unimem.ingest.core import _open_regular
+
+    with _open_regular(filename, MAX_HISTORY_BYTES) as handle:
         raw = handle.read(MAX_HISTORY_BYTES + 1)
     if len(raw) > MAX_HISTORY_BYTES:
         raise ValueError("history exceeds 20 MiB; split the export")
@@ -426,11 +428,16 @@ def import_history(
         cwd, state, _ = _session_cwd_from_stream(io.BytesIO(raw), agent)
         if state != "ok" or not _within_project(cwd, expected_project):
             raise ValueError("host history changed or does not identify this project")
-    text = raw.decode("utf-8")
-    if filename.endswith((".jsonl", ".ndjson")):
-        data = [json.loads(line) for line in text.splitlines() if line.strip()]
-    else:
-        data = json.loads(text)
+    try:
+        text = raw.decode("utf-8")
+        if filename.endswith((".jsonl", ".ndjson")):
+            data = [json.loads(line) for line in text.splitlines() if line.strip()]
+        else:
+            data = json.loads(text)
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"history import is not valid UTF-8: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"history import is not valid JSON: {exc}") from exc
     source = hashlib.sha256((os.path.realpath(filename) + json.dumps(scope, sort_keys=True)).encode()).hexdigest()
     journal = Journal(root)
     claims, imported, seeded = [], 0, []

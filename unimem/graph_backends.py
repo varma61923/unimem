@@ -199,10 +199,12 @@ class _SnapshotGraph:
             },
         )
 
-    def neighbors(self, node_id: str, *, as_of=None, known_at=None) -> list[dict]:
+    def neighbors(self, node_id: str, *, as_of=None, known_at=None, limit: int | None = None) -> list[dict]:
         """Nodes one visible edge away, through any relation: [{neighbor_id, weight}]."""
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_ROWS):
+            raise ValueError(f"neighbor limit must be an integer from 1 to {MAX_ROWS}")
         rows = self._edges_from(
-            [node_id], direction="both", relations=None, as_of=as_of, known_at=known_at, limit=MAX_ROWS
+            [node_id], direction="both", relations=None, as_of=as_of, known_at=known_at, limit=limit or MAX_ROWS
         )
         return [{"neighbor_id": row[1], "weight": row[4]} for row in rows]
 

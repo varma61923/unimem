@@ -29,6 +29,16 @@ from unimem.commands._format import read_or_warn
 from unimem.commands._shellout import has_attention_deps, run_script
 
 
+def _canonical_lesson_reader(path: str):
+    """Canonical frontmatter reader with user-visible corrupt-file warnings."""
+    return read_or_warn(frontmatter.read, path)
+
+
+# The reader is exactly frontmatter.read plus diagnostics, so lesson_cache may
+# persist rows it parses in the shared canonical cache.
+setattr(_canonical_lesson_reader, "_unimem_canonical_frontmatter", True)
+
+
 def _relevance_floor(raw: str) -> float:
     try:
         value = float(raw)
@@ -157,7 +167,7 @@ def _iter_active_lessons(
     lessons = lesson_cache.load_active(
         root,
         agent_type,
-        reader=lambda p: read_or_warn(frontmatter.read, p),
+        reader=_canonical_lesson_reader,
     )
     return lesson_cache.filter_eligible(
         lessons,
@@ -386,7 +396,7 @@ def _semantic_dose_or_pinned(
             lesson_cache.load_active(
                 root,
                 agent_type,
-                reader=lambda p: read_or_warn(frontmatter.read, p),
+                reader=_canonical_lesson_reader,
             ),
             scope=scope,
             as_of=as_of or None,
@@ -674,7 +684,7 @@ def _run_lexical(args: argparse.Namespace, root: str) -> int:
     lessons, term_cache = lesson_cache.load_active_with_terms(
         root,
         args.agent_type,
-        reader=lambda p: read_or_warn(frontmatter.read, p),
+        reader=_canonical_lesson_reader,
     )
     scope = getattr(args, "scope", "")
     as_of = getattr(args, "as_of", "") or None
@@ -859,7 +869,7 @@ def _run_hybrid(args: argparse.Namespace, root: str, missing_hint: str) -> int:
     lessons, term_cache = lesson_cache.load_active_with_terms(
         root,
         args.agent_type,
-        reader=lambda p: read_or_warn(frontmatter.read, p),
+        reader=_canonical_lesson_reader,
     )
     scope = getattr(args, "scope", "")
     as_of = getattr(args, "as_of", "") or None
@@ -1120,9 +1130,7 @@ def _index_is_unusable(root: str) -> str:
 
 
 def _has_candidates(args: argparse.Namespace, root: str) -> bool:
-    lessons, _terms = lesson_cache.load_active_with_terms(
-        root, args.agent_type, reader=lambda p: read_or_warn(frontmatter.read, p)
-    )
+    lessons, _terms = lesson_cache.load_active_with_terms(root, args.agent_type, reader=_canonical_lesson_reader)
     lessons = lesson_cache.filter_eligible(
         lessons,
         scope=getattr(args, "scope", ""),

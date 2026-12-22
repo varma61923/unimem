@@ -127,6 +127,41 @@ def test_unavailable_without_token_and_remote_http_is_refused(monkeypatch):
     assert "not configured" in json.loads(bad.handle_tool_call("unimem-recall", {"query": "q"}))["error"]
 
 
+def test_plaintext_http_only_for_inherently_local_hosts():
+    # Container-network topology: single-label service names, the docker host
+    # idiom, private IP literals and ULA v6 resolve inside the trusted boundary.
+    for url in (
+        "http://gateway:8787",
+        "http://unimem-gateway",
+        "http://host.docker.internal:8787",
+        "http://mesh.example.internal",
+        "http://10.0.0.8:8787",
+        "http://172.18.0.3:8787",
+        "http://192.168.1.20:8787",
+        "http://127.0.0.1:8787",
+        "http://[fd00::8]:8787",
+        "http://[::1]:8787",
+    ):
+        assert hermes.validate_url(url) == url
+    # Public-routable plaintext and metadata/link-local stay forbidden — legacy
+    # resolver spellings (hex, integer, octal-collapsed) must not bypass the guard.
+    for url in (
+        "http://memory.example.com",
+        "http://8.8.8.8",
+        "http://evil.internal.example.com",
+        "http://169.254.169.254",
+        "http://0xa9fea9fe",
+        "http://2852039166",
+        "http://[fe80::1]",
+        "http://[fd00:ec2::254]",
+        "https://169.254.169.254",
+        "https://[fd00:ec2::254]",
+        "https://0xa9fea9fe",
+    ):
+        with pytest.raises(ValueError):
+            hermes.validate_url(url)
+
+
 def test_register_hands_hermes_a_fresh_provider():
     seen = []
     hermes.register(type("Ctx", (), {"register_memory_provider": lambda self, p: seen.append(p)})())

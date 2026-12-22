@@ -103,6 +103,13 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Containers and VMs reach this gateway by non-loopback names (the docker host
+    # bridge, the compose service name); the gateway's DNS-rebinding protection
+    # refuses those Host headers unless listed. These two cover the canonical
+    # local topologies — fronting with a real hostname means adding it here or in
+    # .env (comma-separated), never disabling the check.
+    environment:
+      UNIMEM_GATEWAY_ALLOW_HOSTS: ${UNIMEM_GATEWAY_ALLOW_HOSTS:-host.docker.internal,gateway}
     command: ["gateway", "--host", "0.0.0.0", "--port", "8787"]
     volumes:
       - local_store:/data

@@ -137,7 +137,6 @@ _PATTERNS = (
     ("symbol", re.compile(r"`([A-Za-z_][\w.:]{2,})`")),
     ("concept", re.compile(r"\b([A-Z][A-Z0-9]*_[A-Z0-9_]{2,})\b")),  # environment variables, constants
 )
-_PROPER = re.compile(r"\b([A-Z][a-z]+(?:[ -](?:[A-Z][a-z]+|of|de|von|van|the))*(?: [A-Z][a-z]+)?)\b")
 _ACRONYM = re.compile(r"\b([A-Z]{2,6}s?)\b")
 _COMMON = frozenset(
     """
@@ -693,6 +692,7 @@ def link_lessons(
         for m in found:
             counts[m.key] = counts.get(m.key, 0) + 1
     edges = nodes = retired = 0
+    touched: set[str] = set()
     with graph.batch(root) as txn:
         for name, found in zip(names, mentions):
             lesson_id = f"lesson:{name}"
@@ -706,12 +706,13 @@ def link_lessons(
                 if node is None:
                     nodes += 1
                 variants = sorted({*(node.properties.get("aliases", []) if node else []), m.name})[:20]
+                touched.add(m.key)
                 graph._put_node(
                     txn,
                     m.key,
                     m.type,
                     m.name if node is None else "",
-                    {"aliases": variants, "mentions": counts[m.key]},
+                    {"aliases": variants},
                     None,
                 )
                 key = (lesson_id, m.key, "mentions")
@@ -729,7 +730,16 @@ def link_lessons(
                 if edge.invalid_at is None and edge.target not in keep and (edge.properties or {}).get("extracted_by"):
                     graph._close(edge, graph._now(), graph._now(), "no longer mentioned")
                     txn.edges_dirty = True
+                    touched.add(edge.target)
                     retired += 1
+        mention_totals: dict[str, int] = {}
+        for edge in txn.edges:
+            if edge.relation == "mentions" and edge.invalid_at is None and edge.source.startswith("lesson:"):
+                mention_totals[edge.target] = mention_totals.get(edge.target, 0) + 1
+        for target in touched:
+            node = txn.nodes.get(target)
+            if node is not None:
+                graph._put_node(txn, target, node.entity_type, "", {"mentions": mention_totals.get(target, 0)}, None)
     return {
         "lessons": len(names),
         "entities": len(counts),
@@ -746,7 +756,12 @@ def entities(root: str, *, type_: str | None = None, limit: int = 100) -> list[d
 
     out = []
     for node in graph.load_nodes(root).values():
-        if node.entity_type == "lesson" or (type_ and node.entity_type != type_) or node.is_forgotten:
+        if (
+            node.entity_type == "lesson"
+            or (type_ and node.entity_type != type_)
+            or node.is_forgotten
+            or node.properties.get("merged_into")
+        ):
             continue
         out.append(
             {
@@ -786,6 +801,7 @@ def merge(
             src = keep_id if edge.source == dup_id else edge.source
             dst = keep_id if edge.target == dup_id else edge.target
             graph._close(edge, graph._now(), graph._now(), f"merged into {keep_id}")
+            txn.edges_dirty = True
             if src != dst:
                 graph.add_edge(
                     root,
@@ -814,6 +830,10 @@ def duplicates(root: str, *, limit: int = 50) -> list[dict]:
     an alias, acronym or plural of the other."""
     from unimem import graph
 
+    if type(limit) is not int or limit < 0:
+        raise ValueError("duplicate entity limit must be a nonnegative integer")
+    if limit == 0:
+        return []
     nodes = [
         n
         for n in graph.load_nodes(root).values()
@@ -835,4 +855,6 @@ def duplicates(root: str, *, limit: int = 50) -> list[dict]:
                 if (a, b) not in seen:
                     seen.add((a, b))
                     pairs.append({"a": a, "b": b, "because": form})
-    return pairs[:limit]
+                    if len(pairs) >= limit:
+                        return pairs
+    return pairs

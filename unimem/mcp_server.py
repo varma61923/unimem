@@ -134,6 +134,13 @@ from unimem.commands._traces import load_trace_candidates
 from unimem.commands._validators import REFUSE_CHARS, check_text_size
 from unimem.configuration import getenv as _configuration_getenv
 
+
+def _canonical_lesson_reader(path: str):
+    return read_or_warn(frontmatter.read, path)
+
+
+setattr(_canonical_lesson_reader, "_unimem_canonical_frontmatter", True)
+
 logger = logging.getLogger(__name__)
 
 LOCAL_TOOLS = mcp_tools.LOCAL_TOOLS
@@ -831,7 +838,7 @@ def build_server(root: str, *, allow_approval: bool = True):
                 active, term_cache = lesson_cache.load_active_with_terms(
                     root,
                     agent_type or None,
-                    reader=lambda p: read_or_warn(frontmatter.read, p),
+                    reader=_canonical_lesson_reader,
                 )
             active = lesson_cache.filter_eligible(
                 active,

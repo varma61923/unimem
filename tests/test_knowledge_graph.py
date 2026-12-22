@@ -193,7 +193,8 @@ def test_list_version_chains(store):
     graph.create_memory_version(store, "chain_a", new_name="Concept A v2")
     graph.add_node(store, "chain_b", "concept", "Concept B")
 
-    chains = graph.list_version_chains(store)
+    with pytest.warns(DeprecationWarning):
+        chains = graph.list_version_chains(store)
     assert "chain_a" in chains
     assert len(chains["chain_a"]) == 2
     assert chains["chain_a"][0].version == 1

@@ -421,8 +421,13 @@ def _dense_facts(root: str, question: str, as_of: str | None, k: int, scope: str
     def eligible_facts() -> Iterator[hierarchical.AtomicFact]:
         nonlocal facts
         # Delay the full validity/forgetting/TTL scan until the optional scorer
-        # has resolved a usable model and successfully encoded the query.
-        facts = hierarchical.list_facts(root, scope=scope, as_of=as_of)
+        # has resolved a usable model and successfully encoded the query. Apply
+        # the same authority/interference read gate here as in the indexed path:
+        # dense recall is itself a read surface, not merely a ranking hint.
+        from unimem import memory_authority
+
+        admitted = memory_authority.fact_read_checker(root)
+        facts = [fact for fact in hierarchical.list_facts(root, scope=scope, as_of=as_of) if admitted(fact)]
         yield from facts
 
     try:

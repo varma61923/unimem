@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +13,20 @@ from hub.models import AuditLogEntry
 ACTOR_OPERATOR_CLI = "operator-cli"
 
 _MAX_SUMMARY = 500
+
+
+def strip_unprintable(text: str) -> str:
+    """Drop control and format characters from text destined for audit storage.
+
+    Audit summaries are single-line strings rendered into operator terminals
+    (`manage audit-log`), the console and SIEM exports. Unicode control (Cc)
+    and format (Cf) characters never belong in one: a newline lets the writer
+    of a summary forge surrounding entries in a terminal view, an ANSI escape
+    manipulates that terminal outright, and bidi/zero-width format characters
+    make one entry display as another (Trojan Source). The write boundary and
+    the terminal renderer both apply this so legacy rows are safe too.
+    """
+    return "".join(ch for ch in text if unicodedata.category(ch) not in ("Cc", "Cf"))
 
 
 def safe_summary(action: str, summary: str) -> str:
@@ -25,7 +40,7 @@ def safe_summary(action: str, summary: str) -> str:
     clean, _ = memory_guard.redact_secrets(summary)
     if memory_guard.privacy_redaction_enabled():
         clean, _ = memory_guard.redact_pii(clean)
-    return clean
+    return strip_unprintable(clean)
 
 
 def actor_for_api_key(key_prefix: str) -> str:

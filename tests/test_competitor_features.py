@@ -337,6 +337,19 @@ class TestBlockCLI:
 
 
 class TestRetry:
+    @pytest.fixture(autouse=True)
+    def public_provider_dns(self, monkeypatch):
+        import socket
+
+        real_getaddrinfo = socket.getaddrinfo
+
+        def resolve(host, port, *args, **kwargs):
+            if str(host).lower().rstrip(".") == "api.example.com":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+            return real_getaddrinfo(host, port, *args, **kwargs)
+
+        monkeypatch.setattr(socket, "getaddrinfo", resolve)
+
     def test_success_no_sleep(self):
         from unimem.retry import call_with_retries
 

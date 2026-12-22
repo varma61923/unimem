@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import itertools
+import html
 import json
 import os
 import re
@@ -211,6 +211,14 @@ class AliasCanonicalizer(Transform):
         ]
     )
     warnings: list[str] = field(default_factory=list, init=False, repr=False)
+    _compiled: list[tuple[str, str, re.Pattern]] = field(default_factory=list, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._compiled = [
+            (canonical, variant, re.compile(rf"(?<![\w-]){re.escape(variant)}(?![\w-])", re.IGNORECASE))
+            for canonical, variants in self.aliases.items()
+            for variant in variants
+        ]
 
     def apply(self, chunks: Iterable[Chunk]) -> Iterable[Chunk]:
         for chunk in chunks:
@@ -220,18 +228,16 @@ class AliasCanonicalizer(Transform):
         content = chunk.content
         changes = []
 
-        for canonical, variants in self.aliases.items():
-            for variant in variants:
-                pattern = re.compile(rf"(?<![\w-]){re.escape(variant)}(?![\w-])", re.IGNORECASE)
-                if not pattern.search(content):
-                    continue
-                if any(re.search(rf"\b{re.escape(rw)}\b", canonical.lower()) for rw in self.risky_words):
-                    self.warnings.append(
-                        f"Skipping risky alias expansion: '{variant}' -> '{canonical}' in chunk {chunk.chunk_id}"
-                    )
-                    continue
-                content = pattern.sub(canonical, content)
-                changes.append(f"{variant}->{canonical}")
+        for canonical, variant, pattern in self._compiled:
+            if not pattern.search(content):
+                continue
+            if any(re.search(rf"\b{re.escape(rw)}\b", canonical.lower()) for rw in self.risky_words):
+                self.warnings.append(
+                    f"Skipping risky alias expansion: '{variant}' -> '{canonical}' in chunk {chunk.chunk_id}"
+                )
+                continue
+            content = pattern.sub(lambda _match: canonical, content)
+            changes.append(f"{variant}->{canonical}")
 
         if changes:
             chunk_id = f"{chunk.chunk_id}_canon"
@@ -941,6 +947,8 @@ Here is a chunk from that document:
 Write one short sentence that situates this chunk within the document, to improve
 search retrieval of the chunk. Answer with the sentence only."""
 
+CONTEXT_CACHE_MAX_ROWS = 4096
+
 
 @dataclass
 class ContextHeader(Transform):
@@ -1009,7 +1017,9 @@ class ContextHeader(Transform):
         if cached:
             return cached
         try:
-            text, _usage = self.complete(CONTEXT_PROMPT.format(document=document, chunk=chunk.content[:4000]))
+            safe_document = html.escape(document, quote=False)
+            safe_chunk = html.escape(chunk.content[:4000], quote=False)
+            text, _usage = self.complete(CONTEXT_PROMPT.format(document=safe_document, chunk=safe_chunk))
         except Exception:  # noqa: BLE001 - a model that fails leaves the heuristic header
             return heuristic
         self.stats["model_calls"] += 1
@@ -1026,22 +1036,48 @@ class ContextHeader(Transform):
 
         return os.path.join(paths.memory_dir(self.root), "ingest_context_cache.jsonl")
 
-    def _cache(self) -> dict[str, str]:
+    def _cache(self) -> OrderedDict[str, str]:
         if not hasattr(self, "_cache_rows"):
             from unimem import _jsonl
 
             path = self._cache_path()
-            rows = _jsonl.read_rows(path) if path else []
-            self._cache_rows = {r["key"]: r["header"] for r in rows if isinstance(r, dict) and r.get("key")}
+            rows: OrderedDict[str, str] = OrderedDict()
+            disk_rows = 0
+            if path:
+                for row in _jsonl.iter_rows(path):
+                    disk_rows += 1
+                    key, header = row.get("key"), row.get("header")
+                    if isinstance(key, str) and isinstance(header, str):
+                        rows[key] = header
+                        rows.move_to_end(key)
+                        while len(rows) > CONTEXT_CACHE_MAX_ROWS:
+                            rows.popitem(last=False)
+            self._cache_rows = rows
+            self._cache_disk_rows = disk_rows
         return self._cache_rows
 
     def _remember(self, key: str, header: str) -> None:
-        self._cache()[key] = header
+        cache = self._cache()
         path = self._cache_path()
         if path:
             from unimem import _jsonl
 
-            _jsonl.append_row(path, {"key": key, "header": header})
+            with _jsonl.locked(path):
+                cache[key] = header
+                cache.move_to_end(key)
+                while len(cache) > CONTEXT_CACHE_MAX_ROWS:
+                    cache.popitem(last=False)
+                if self._cache_disk_rows >= CONTEXT_CACHE_MAX_ROWS * 2:
+                    _jsonl.write_rows(path, [{"key": k, "header": v} for k, v in cache.items()])
+                    self._cache_disk_rows = len(cache)
+                else:
+                    _jsonl.append_row(path, {"key": key, "header": header})
+                    self._cache_disk_rows += 1
+        else:
+            cache[key] = header
+            cache.move_to_end(key)
+            while len(cache) > CONTEXT_CACHE_MAX_ROWS:
+                cache.popitem(last=False)
 
 
 # --- submitters ---------------------------------------------------------------------
@@ -1066,46 +1102,28 @@ class SourceFactSubmitter(Submitter):
         self.acknowledged = False
         self.failed_sources.clear()
         run_id = new_run_id()
-        seen_sources: list[str] = []
-        seen_set: set[str] = set()
-        batch_size = 256
-        for source, group in itertools.groupby(chunks, key=lambda chunk: chunk.source_path):
-            if source not in seen_set:
-                seen_set.add(source)
-                seen_sources.append(source)
-            batch: list[Chunk] = []
+        grouped: dict[str, list[Chunk]] = {}
+        for chunk in chunks:
+            grouped.setdefault(chunk.source_path, []).append(chunk)
+            result.chunks_extracted += 1
+        for source, batch in grouped.items():
             errors_before = len(result.errors)
-            for chunk in group:
-                batch.append(chunk)
-                result.chunks_extracted += 1
-                if len(batch) >= batch_size:
-                    record_chunks(
-                        self.root,
-                        batch,
-                        source_id=f"file:{source}",
-                        scope=self.scope,
-                        run_id=run_id,
-                        connector=self.connector,
-                        result=result,
-                    )
-                    batch.clear()
-            if batch:
-                record_chunks(
-                    self.root,
-                    batch,
-                    source_id=f"file:{source}",
-                    scope=self.scope,
-                    run_id=run_id,
-                    connector=self.connector,
-                    result=result,
-                )
+            record_chunks(
+                self.root,
+                batch,
+                source_id=f"file:{source}",
+                scope=self.scope,
+                run_id=run_id,
+                connector=self.connector,
+                result=result,
+            )
             if len(result.errors) != errors_before:
                 self.failed_sources.add(source)
             if self.ledger is not None:
                 if source in self.failed_sources:
                     self.ledger.note(source, "error", detail={"stage": "submission"})
                 self.ledger.commit([source])
-        result.source_path = ",".join(sorted(seen_sources))[:500]
+        result.source_path = ",".join(sorted(grouped))[:500]
         self.acknowledged = True
         return result
 
@@ -1129,8 +1147,11 @@ class ConversationSubmitter(Submitter):
         self.acknowledged = False
         self.failed_sources.clear()
         batch_size = 256
+        grouped: dict[str, list[Chunk]] = {}
+        for chunk in chunks:
+            grouped.setdefault(chunk.source_path, []).append(chunk)
         with Store(self.root, self.space) as store:
-            for source, group in itertools.groupby(chunks, key=lambda chunk: chunk.source_path):
+            for source, group in grouped.items():
                 base = os.path.basename(source)
                 part_index = 0
                 batch: list[Chunk] = []

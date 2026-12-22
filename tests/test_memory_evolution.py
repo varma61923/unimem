@@ -112,9 +112,11 @@ def test_graph_recipes_and_feedback_are_replay_safe(tmp_path):
     graph.add_edge(root, "project:meridian", first.id, "mentions")
     rows = search(root, "meridian", recipe="nearby", center="project:meridian")
     assert rows[0]["id"] == first.id
-    weighted = graph.feedback_edge(root, "project:meridian", first.id, "mentions", event_id="a", helpful=False)
+    with pytest.warns(DeprecationWarning):
+        weighted = graph.feedback_edge(root, "project:meridian", first.id, "mentions", event_id="a", helpful=False)
     assert weighted.weight == pytest.approx(1 / 3, abs=0.001)
-    replay = graph.feedback_edge(root, "project:meridian", first.id, "mentions", event_id="a", helpful=False)
+    with pytest.warns(DeprecationWarning):
+        replay = graph.feedback_edge(root, "project:meridian", first.id, "mentions", event_id="a", helpful=False)
     assert replay.weight == weighted.weight
     assert len(search(root, "meridian", recipe="diverse")) == 2
     assert REGISTRY.retrieve("nl-query", root, "meridian category:general", limit=1)[0]["id"] in {first.id, second.id}

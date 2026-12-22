@@ -1,6 +1,16 @@
+import socket
+
 import pytest
 
 from unimem import hub_client
+
+
+def _mock_public_dns(monkeypatch):
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda _host, port, *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
+    )
 
 
 class TestRetryPolicy:
@@ -381,6 +391,7 @@ def test_one_shot_call_tool_disables_redirects_and_forwards_retry_transport(monk
     pytest.importorskip("mcp.client.streamable_http")
 
     seen_retry_flags: list[bool] = []
+    _mock_public_dns(monkeypatch)
 
     async def open_and_close():
         _, _, http_client, _ = await hub_client._open_session("https://hub.example/mcp", "key", 5.0)

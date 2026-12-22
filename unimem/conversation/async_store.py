@@ -32,6 +32,7 @@ Operation = Literal[
 ]
 VECTOR_HEARTBEAT_SECONDS = 20
 VECTOR_BUILD_TIMEOUT_SECONDS = 900
+_VECTOR_DRAIN: contextvars.ContextVar[bool] = contextvars.ContextVar("unimem_vector_recall_draining", default=False)
 
 
 @dataclass
@@ -73,6 +74,10 @@ class AsyncStore:
         self._vector_index = vector_index
         self._vector_lock = asyncio.Lock()
         self._vector_calls = asyncio.Semaphore(max_pending)
+        self._vector_active = 0
+        self._vector_allowed_marker: str | None = None
+        self._vector_idle = asyncio.Event()
+        self._vector_idle.set()
         self._indexed_generation: str | None = None
         self._close_task: asyncio.Task[None] | None = None
         self._worker = self._loop.create_task(self._run(), name="unimem-conversation-store")
@@ -156,17 +161,17 @@ class AsyncStore:
             vector_index=vector_index,
         )
 
-    def _check_open(self) -> None:
+    def _check_open(self, *, allow_vector_drain: bool = False) -> None:
         if asyncio.get_running_loop() is not self._loop:
             raise RuntimeError("AsyncStore must be used on the event loop that opened it")
-        if self._closing:
+        if self._closing and not (allow_vector_drain and _VECTOR_DRAIN.get()):
             raise RuntimeError("AsyncStore is closing or closed")
 
     async def _admit(self) -> None:
-        self._check_open()
+        self._check_open(allow_vector_drain=True)
         await self._admission.acquire()
         try:
-            self._check_open()
+            self._check_open(allow_vector_drain=True)
         except BaseException:
             self._admission.release()
             raise
@@ -227,7 +232,18 @@ class AsyncStore:
             self._check_open()
             async with self._vector_calls:
                 self._check_open()
-                return await self._vector_recall(question, copy.deepcopy(options) if options is not None else Options())
+                token = _VECTOR_DRAIN.set(True)
+                self._vector_active += 1
+                self._vector_idle.clear()
+                try:
+                    return await self._vector_recall(
+                        question, copy.deepcopy(options) if options is not None else Options()
+                    )
+                finally:
+                    self._vector_active -= 1
+                    if not self._vector_active:
+                        self._vector_idle.set()
+                    _VECTOR_DRAIN.reset(token)
         await self._admit()
         try:
             kwargs = {"options": copy.deepcopy(options)}
@@ -276,16 +292,24 @@ class AsyncStore:
             }
 
     def _vector_ids(self, plan: dict[str, Any], after: int) -> list[str]:
-        """Keyset pages bound the filter payload even for very large sessions."""
+        """Keyset pages over one parsed temp-table filter, not reparsed JSON per page."""
+        if self._vector_allowed_marker != plan["allowed"]:
+            self._store.db.execute("DROP TABLE IF EXISTS temp.vector_allowed")
+            self._store.db.execute("CREATE TEMP TABLE vector_allowed(turn NOT NULL PRIMARY KEY)")
+            self._store.db.execute(
+                "INSERT INTO temp.vector_allowed SELECT value FROM json_each(?)",
+                (plan["allowed"],),
+            )
+            self._vector_allowed_marker = plan["allowed"]
         with self._store.read_snapshot():
             if self._store.unit_stamp() != plan["stamp"]:
                 raise ConversationError("conversation changed while querying the vector index; retry recall")
             return [
                 str(row[0])
                 for row in self._store.db.execute(
-                    "SELECT id FROM units WHERE id>? AND turn IN (SELECT value FROM json_each(?)) "
+                    "SELECT id FROM units WHERE id>? AND turn IN (SELECT turn FROM temp.vector_allowed) "
                     "ORDER BY id LIMIT 10000",
-                    (after, plan["allowed"]),
+                    (after,),
                 )
             ]
 
@@ -562,6 +586,7 @@ class AsyncStore:
                 self._executor.shutdown(wait=False)
 
     async def _drain(self) -> None:
+        await self._vector_idle.wait()
         await self._queue.put(None)
         await self._worker
 

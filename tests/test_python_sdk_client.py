@@ -151,6 +151,7 @@ def test_outcome_validates_the_graded_result_before_sending():
 
 
 def test_constructor_resource_bounds_are_finite_and_positive():
+    _load_sdk()  # installs sys.modules["unimem_client"] for the direct imports below
     from unimem_client import RemoteMemoryClient
     from unimem_client.client import LearningClient
 

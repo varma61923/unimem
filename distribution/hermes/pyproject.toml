@@ -11,9 +11,6 @@ license = "Apache-2.0"
 requires-python = ">=3.10"
 dependencies = []
 
-[project.entry-points."hermes_agent.memory_providers"]
-unimem = "unimem_hermes:register"
-
 [tool.setuptools]
 packages = ["unimem_hermes"]
 

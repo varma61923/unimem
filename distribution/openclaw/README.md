@@ -44,7 +44,7 @@ Every call is scoped to `agent:<agentId>`, so agents sharing one gateway keep se
 
 | Key | Default | Purpose |
 |---|---|---|
-| `url` | `http://127.0.0.1:8787` | Gateway URL. Must be HTTPS unless it is a loopback address. |
+| `url` | `http://127.0.0.1:8787` | Gateway URL. Must be HTTPS unless it targets a loopback or private-network host (single-label service names, `.internal` names such as `host.docker.internal`, or private IP literals — plaintext HTTP is the intended transport inside container networks). |
 | `token` | none | Gateway bearer token. |
 | `autoRecall` / `autoCapture` | `true` | Turn the hooks off. The tools stay available. |
 | `budget` | `600` | Token budget for recalled context. |

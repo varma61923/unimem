@@ -66,6 +66,64 @@ function isLinkLocalOrMetadataV4(a: number, b: number): boolean {
 	return a === 169 && b === 254;
 }
 
+/**
+ * Inherently local plaintext-HTTP targets: private-network IP literals
+ * (RFC1918 v4, loopback, ULA v6) and hostnames that cannot resolve on the
+ * public Internet — single-label service names (`hub`, `gateway`, the docker
+ * compose idiom) and the non-delegated `.internal` suffix. Self-hosted n8n
+ * almost always runs beside the UniMem deployment on one trusted container
+ * network, where plaintext service-to-service HTTP is the intended topology;
+ * public-routable plaintext remains forbidden everywhere, and link-local /
+ * cloud-metadata addresses stay blocked regardless of scheme or labels.
+ */
+function isPrivateIpv4Literal(host: string): boolean {
+	const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+	if (!match) {
+		return false;
+	}
+	const [a, b] = [Number(match[1]), Number(match[2])];
+	if (a === 10 || a === 127) return true;
+	if (a === 172 && b >= 16 && b <= 31) return true;
+	if (a === 192 && b === 168) return true;
+	return false;
+}
+
+function isPrivateIpv6Literal(host: string): boolean {
+	const groups = parseIpv6Groups(host);
+	if (!groups) {
+		return false;
+	}
+	const loopback = groups.every((g, i) => (i < 7 ? g === 0 : g === 1));
+	if (loopback) return true;
+	if ((groups[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+	if (
+		groups[0] === 0 &&
+		groups[1] === 0 &&
+		groups[2] === 0 &&
+		groups[3] === 0 &&
+		groups[4] === 0 &&
+		groups[5] === 0xffff
+	) {
+		return isPrivateIpv4Literal(
+			`${(groups[6] >> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >> 8) & 0xff}.${groups[7] & 0xff}`,
+		);
+	}
+	return false;
+}
+
+function isInherentlyLocalHost(host: string): boolean {
+	const normalized = host.replace(/\[|\]/g, '').replace(/\.+$/, '').replace(/\.$/, '');
+	if (isPrivateIpv4Literal(normalized) || isPrivateIpv6Literal(normalized)) {
+		return true;
+	}
+	if (!/^[a-z0-9-]+$/.test(normalized)) {
+		// multi-label or unusual characters: only the .internal suffix qualifies
+		return normalized.endsWith('.internal') && normalized.length > '.internal'.length;
+	}
+	return true; // single-label service name: inherently local resolution
+}
+
+
 function isLinkLocalOrMetadata(hostname: string): boolean {
 	const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').split('%', 1)[0];
 	const v4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
@@ -161,8 +219,10 @@ export function parseBaseUrl(rawUrl: string): URL {
 	if (parsed.search || parsed.hash) {
 		throw new Error('UniMem Base URL must not contain a query string or fragment');
 	}
-	if (parsed.protocol === 'http:' && !LOOPBACK_HOSTS.has(host)) {
-		throw new Error('Remote UniMem URLs must use https://; plaintext http:// is restricted to loopback');
+	if (parsed.protocol === 'http:' && !LOOPBACK_HOSTS.has(host) && !isInherentlyLocalHost(host)) {
+		throw new Error(
+			'Remote UniMem URLs must use https://; plaintext http:// is restricted to loopback and private-network or single-label hosts',
+		);
 	}
 	if (isLinkLocalOrMetadata(host)) {
 		throw new Error('Refusing to send UniMem credentials to a link-local or cloud-metadata address');
@@ -289,7 +349,18 @@ export async function uniMemRequest(
 		});
 	}
 	const url = `${formatBaseUrl(parsedBase)}${path.startsWith('/') ? path : `/${path}`}`;
-	if (typeof context.helpers.getSecureEgressFilter === 'function') {
+	// Loopback and inherently-local hosts resolve through operator-controlled
+	// infrastructure (container DNS, local resolver, or an explicit private IP
+	// literal) — attacker-influenced DNS rebinding cannot apply inside that trust
+	// boundary, and n8n's enforced egress filter unconditionally blocks every
+	// private/loopback resolution. Apply the enforced filter only where the
+	// threat model does: public hostnames whose resolution the operator does not
+	// control. parseBaseUrl has already refused credential-bearing, fragmented,
+	// metadata and plaintext-remote URLs above.
+	const targetHost = hostnameOf(parsedBase);
+	const operatorControlledResolution =
+		LOOPBACK_HOSTS.has(targetHost) || isInherentlyLocalHost(targetHost);
+	if (!operatorControlledResolution && typeof context.helpers.getSecureEgressFilter === 'function') {
 		const egressValidation = await context.helpers.getSecureEgressFilter('enforced').validateUrl(url);
 		if (!egressValidation.ok) {
 			throw new NodeOperationError(context.getNode(), egressValidation.error.message, {

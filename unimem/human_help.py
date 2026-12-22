@@ -645,7 +645,9 @@ def _prior_evidence(root: str, unit: str, report: dict[str, Any], scopes: Sequen
 def _fleet_budget(root: str) -> int:
     import json
 
-    with open(fp.filename(root, "human-asking-fleet.json"), "rb") as stream:
+    from unimem.ingest.core import _open_regular
+
+    with _open_regular(fp.filename(root, "human-asking-fleet.json"), fp.MAX_BYTES + 1) as stream:
         raw = stream.read(fp.MAX_BYTES + 1)
     if len(raw) > fp.MAX_BYTES:
         raise PermissionError("UniMem asking budget state exceeds its bound")
