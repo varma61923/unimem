@@ -64,7 +64,7 @@ compile = []  # Pluggable open-weight trainers; core ships CPU governance refere
 tier = ["boto3>=1.44.13,<2.0", "google-cloud-storage>=3.18.2,<4.0"]
 kafka = ["confluent-kafka>=2.16.2,<3.0"]
 robotics = []  # rclpy is installed from the ROS 2 distribution, never eagerly imported.
-mcap = ["mcap>=1.6.0,<2.0"]
+mcap = ["mcap>=1.7.0,<2.0"]
 lerobot = []  # Metadata/JSONL ingest needs no torch or media decoder.
 payments = ["stripe>=17.1.0,<18"]
 memory-mem0 = ["httpx>=0.29.0,<1.0"]
