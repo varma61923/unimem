@@ -2,8 +2,7 @@ FROM cgr.dev/chainguard/python:latest-dev@sha256:d810424026be55b9c07a3fa366a0910
 
 USER root
 
-ENV PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_DEFAULT_TIMEOUT=30 \
     PIP_RETRIES=3
 
@@ -13,8 +12,11 @@ RUN apk add --no-cache build-base binutils \
 WORKDIR /build
 ARG UNIMEM_VENDOR_LICENSE_PUBLIC_KEY=""
 ARG UNIMEM_REQUIRE_LICENSE_AUTHORITY=0
+ARG UNIMEM_CYTHON_OPT=1
+ENV UNIMEM_CYTHON_OPT="${UNIMEM_CYTHON_OPT}"
 COPY hub/requirements.txt hub/requirements-lock.txt ./hub/
-RUN pip --python /venv/bin/python install -r hub/requirements.txt -c hub/requirements-lock.txt \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip --python /venv/bin/python install -r hub/requirements.txt -c hub/requirements-lock.txt \
     && pip --python /venv/bin/python install --target=/compiler-tools "Cython>=3.1,<4.0" "setuptools>=84.2.1" "wheel>=0.46,<1.0"
 
 COPY hub/ /build/app/hub/

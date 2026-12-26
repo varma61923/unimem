@@ -188,6 +188,9 @@ def build_cython_extensions(
     """Compile Python modules in-place to stripped Cython `.so` extensions."""
     if not modules:
         return []
+    opt = os.environ.get("UNIMEM_CYTHON_OPT", "1").strip()
+    if opt not in {"0", "1", "2", "3", "s"}:
+        raise ValueError(f"UNIMEM_CYTHON_OPT must be one of 0,1,2,3,s; got {opt!r}")
     from Cython.Build import cythonize
     from Cython.Compiler import Options as cython_options
     from setuptools import Distribution, Extension
@@ -198,7 +201,7 @@ def build_cython_extensions(
         Extension(
             name=dotted,
             sources=[os.path.relpath(src, parent_dir)],
-            extra_compile_args=["-O2", "-fvisibility=hidden"],
+            extra_compile_args=[f"-O{opt}", "-g0", "-fvisibility=hidden"],
         )
         for dotted, src in modules
     ]

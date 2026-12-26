@@ -1323,6 +1323,8 @@ class Gateway:
                 ),
                 "Referrer-Policy": "no-referrer",
                 "X-Frame-Options": "DENY",
+                "X-Content-Type-Options": "nosniff",
+                "Permissions-Policy": "camera=(), microphone=(), geolocation=(), usb=(), payment=()",
             },
         )
 
@@ -1359,20 +1361,17 @@ class Gateway:
             if name.endswith(".txt")
             else "text/html; charset=utf-8"
         )
-        return Response(
-            200,
-            data,
-            content_type,
-            {
-                "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "no-store" if name.endswith(".json") else "public, max-age=60",
-            }
-            if name.endswith(".txt")
-            else {
-                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'",
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store" if name.endswith(".json") else "public, max-age=60",
+        }
+        if not name.endswith(".txt"):
+            headers["Content-Security-Policy"] = (
+                "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+            )
+        return Response(200, data, content_type, headers)
 
     def _events_path(self) -> str:
         return os.path.join(paths.memory_dir(self.root), EVENTS_NAME)
@@ -3244,6 +3243,8 @@ class Gateway:
                 ),
                 "Cache-Control": "no-store",
                 "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
             },
         )
 

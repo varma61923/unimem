@@ -8,8 +8,7 @@ FROM cgr.dev/chainguard/python:latest-dev@sha256:d810424026be55b9c07a3fa366a0910
 
 USER root
 
-ENV PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_DEFAULT_TIMEOUT=30 \
     PIP_RETRIES=3
 
@@ -21,13 +20,16 @@ RUN apk add --no-cache build-base binutils \
 WORKDIR /build
 ARG UNIMEM_VENDOR_LICENSE_PUBLIC_KEY=""
 ARG UNIMEM_REQUIRE_LICENSE_AUTHORITY=0
+ARG UNIMEM_CYTHON_OPT=1
+ENV UNIMEM_CYTHON_OPT="${UNIMEM_CYTHON_OPT}"
 COPY pyproject.toml README.md LICENSE ./
 COPY hub/requirements-lock.txt ./hub/requirements-lock.txt
 COPY unimem/ ./unimem/
 COPY protocol/ ./protocol/
 COPY scripts/compile_extensions.py ./scripts/compile_extensions.py
 COPY scripts/license_admin.py ./scripts/license_admin.py
-RUN if [ -n "$UNIMEM_VENDOR_LICENSE_PUBLIC_KEY" ]; then \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    if [ -n "$UNIMEM_VENDOR_LICENSE_PUBLIC_KEY" ]; then \
         python ./scripts/license_admin.py embed-key --public-key "$UNIMEM_VENDOR_LICENSE_PUBLIC_KEY" --file ./unimem/_vendor_key.py; \
     fi \
     && if [ "$UNIMEM_REQUIRE_LICENSE_AUTHORITY" = "1" ]; then \

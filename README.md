@@ -177,7 +177,7 @@ python scripts/export_openapi.py --check
 python scripts/export_hub_openapi.py --check
 ```
 
-For production rollout, backups, and security gates, see [docs/production-readiness.md](docs/production-readiness.md) and [docs/go-to-market.md](docs/go-to-market.md). For dated public adoption snapshots (zero runtime telemetry), maintainers run `python scripts/adoption_snapshot.py`.
+For production rollout, backups, and security gates, see [docs/production-readiness.md](docs/production-readiness.md), [docs/go-to-market.md](docs/go-to-market.md), and [docs/consistency-audit.md](docs/consistency-audit.md). Telemetry is strictly opt-in and off by default ([docs/usage-telemetry.md](docs/usage-telemetry.md)); for dated public adoption snapshots, maintainers run `python scripts/adoption_snapshot.py`.
 
 ---
 
