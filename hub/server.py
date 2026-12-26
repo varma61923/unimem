@@ -611,6 +611,9 @@ def build_mcp_server(config: HubConfig, session_factory: async_sessionmaker, rat
         webhook_secret=config.stripe_webhook_secret,
         price_team=config.stripe_price_team,
         price_scale=config.stripe_price_scale,
+        price_growth=config.stripe_price_growth,
+        price_enterprise=config.stripe_price_enterprise,
+        price_pilot_12w=config.stripe_price_pilot_12w,
     )
 
     mcp = MCPServer(
@@ -1838,6 +1841,9 @@ def build_app(config: HubConfig, session_factory: async_sessionmaker) -> Starlet
         webhook_secret=config.stripe_webhook_secret,
         price_team=config.stripe_price_team,
         price_scale=config.stripe_price_scale,
+        price_growth=config.stripe_price_growth,
+        price_enterprise=config.stripe_price_enterprise,
+        price_pilot_12w=config.stripe_price_pilot_12w,
     )
     if config.console_secret:
         add_console_routes(

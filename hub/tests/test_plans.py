@@ -83,8 +83,23 @@ class TestPlanResolution:
         assert plans.get("").name == "free"
 
     def test_unknown_names_resolve_to_the_smallest_plan(self):
-        for junk in ("enterprise", "tema", "SCALE-PLUS", "unlimited", "  "):
+        for junk in ("sovereign-plus", "tema", "SCALE-PLUS", "unlimited", "  "):
             assert plans.get(junk).name == "free", junk
+
+    def test_metered_api_tiers_and_recall_summary(self):
+        dev = plans.get("developer")
+        assert dev.monthly_price_usd == 0 and dev.monthly_recalls_included == 50_000
+        assert not dev.writes_billed and not dev.outcomes_billed
+        growth = plans.get("growth")
+        assert growth.monthly_price_usd == 29 and growth.monthly_recalls_included == 100_000
+        over = plans.recall_usage_summary(growth, 125_000)
+        assert over["overage_recalls"] == 25_000
+        assert over["estimated_overage_usd"] == pytest.approx(15.0)
+        ent = plans.get("enterprise")
+        assert ent.annual_price_usd == 30_000 and ent.annual_recalls_included == 60_000_000
+        assert ent.recall_overage_per_1k_usd == pytest.approx(0.50)
+        pilot = plans.get("pilot_12w")
+        assert pilot.term_price_usd == 7_500 and pilot.term_weeks == 12
 
     def test_no_customer_plan_grants_unlimited_commons_queries(self):
         for name, plan in plans.PLANS.items():

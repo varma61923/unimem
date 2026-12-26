@@ -174,6 +174,9 @@ class HubConfig:
     stripe_webhook_secret: str = ""
     stripe_price_team: str = ""
     stripe_price_scale: str = ""
+    stripe_price_growth: str = ""
+    stripe_price_enterprise: str = ""
+    stripe_price_pilot_12w: str = ""
 
     ledger_signing_key: str = ""
     transparency_algorithm: str = "hmac-sha256"
@@ -392,6 +395,9 @@ class HubConfig:
             stripe_webhook_secret=env_secret("HUB_STRIPE_WEBHOOK_SECRET"),
             stripe_price_team=_configuration_getenv("HUB_STRIPE_PRICE_TEAM", ""),
             stripe_price_scale=_configuration_getenv("HUB_STRIPE_PRICE_SCALE", ""),
+            stripe_price_growth=_configuration_getenv("HUB_STRIPE_PRICE_GROWTH", ""),
+            stripe_price_enterprise=_configuration_getenv("HUB_STRIPE_PRICE_ENTERPRISE", ""),
+            stripe_price_pilot_12w=_configuration_getenv("HUB_STRIPE_PRICE_PILOT_12W", ""),
             ledger_signing_key=env_secret("HUB_LEDGER_SIGNING_KEY"),
             transparency_algorithm=_configuration_getenv("HUB_TRANSPARENCY_ALGORITHM", "hmac-sha256"),
             oidc_issuer=_configuration_getenv("HUB_OIDC_ISSUER", ""),

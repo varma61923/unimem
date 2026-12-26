@@ -42,6 +42,34 @@ EDITION_NAMES = {
     "enterprise": "Enterprise",
     "sovereign": "Sovereign",
 }
+# Public 3-tier metered API packaging mapped onto the license-key plan ladder.
+COMMERCIAL_TIER_MAP: dict[str, str] = {
+    "developer": "free",
+    "growth": "team",
+    "enterprise": "enterprise",
+    "pilot_12w": "enterprise",
+}
+COMMERCIAL_TIERS: dict[str, str] = {
+    "free": "developer",
+    "team": "growth",
+    "scale": "growth",
+    "enterprise": "enterprise",
+    "sovereign": "enterprise",
+}
+
+
+def normalize_plan(plan: str | None) -> str:
+    """Resolve commercial API tier aliases (developer/growth/pilot_12w) to canonical license plans."""
+    key = (plan or "").strip().lower()
+    return COMMERCIAL_TIER_MAP.get(key, key or "free")
+
+
+def commercial_tier(plan: str | None) -> str:
+    """Return the customer-facing metered API tier name for a canonical or aliased plan."""
+    canonical = normalize_plan(plan)
+    return COMMERCIAL_TIERS.get(canonical, "developer")
+
+
 PRICING_URL = "https://unimem.dev/pricing"
 
 
@@ -366,6 +394,7 @@ def describe(current: Status | None = None) -> dict[str, Any]:
     return {
         "edition": current.edition,
         "plan": current.plan,
+        "commercial_tier": commercial_tier(current.plan),
         "enforced": current.enforced,
         "build": "compiled" if current.compiled else "source",
         "license_id": claims.get("license_id"),

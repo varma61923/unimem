@@ -154,6 +154,21 @@ def score(response: str) -> float:
     return 1.0 if parse_response(response)["correct"] else 0.0
 
 
+_DATE_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
+
+
+def _canonical_model_id(name: str | None) -> str:
+    clean = str(name or "").strip().lower()
+    if "/" in clean:
+        clean = clean.rsplit("/", 1)[-1]
+    return _DATE_SUFFIX.sub("", clean)
+
+
+def _models_match(answer_model: str | None, judge_model: str | None) -> bool:
+    a, j = _canonical_model_id(answer_model), _canonical_model_id(judge_model)
+    return bool(a and j and a == j)
+
+
 class LoCoMoJudge:
     """Legacy downstream LoCoMo binary judge; scores and names stay compatible."""
 
@@ -192,9 +207,15 @@ class LoCoMoJudge:
         category: int | str | None = None,
         complete_fn: Callable[[str], tuple[str, dict]] | None = None,
         model: str | None = None,
+        answer_model: str | None = None,
+        strict_independent_judge: bool = False,
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Grade a candidate answer against LoCoMo reference data."""
+        import sys
+
+        from benchmarks.judges.exact import normalize, token_f1
+
         if isinstance(question, dict):
             q_text = question.get("question", "")
             gold_text = str(question.get("answer", ""))
@@ -204,15 +225,34 @@ class LoCoMoJudge:
             gold_text = str(kwargs.get("gold", kwargs.get("golden_answer", "")))
             cat = category if category is not None else kwargs.get("category")
 
+        judge_model = model or self.model
+        self_graded = _models_match(answer_model, judge_model)
+        if self_graded:
+            if strict_independent_judge:
+                raise ValueError(
+                    f"self-grading rejected: judge_model ({judge_model!r}) matches answer_model ({answer_model!r}). "
+                    "Specify a different --judge-model from an independent provider."
+                )
+            print(
+                f"[benchmark] warning: self_graded=true (judge_model {judge_model!r} == answer_model {answer_model!r})",
+                file=sys.stderr,
+            )
+
+        det_f1 = round(token_f1(answer, gold_text), 4)
+        det_em = normalize(answer) == normalize(gold_text)
+
         # Exclude category 5 if specified
         if cat is not None and not is_scorable_category(cat):
             return {
                 "answer": answer.strip(),
                 "correct": None,
                 "score": None,
+                "token_f1": det_f1,
+                "exact_match": det_em,
+                "self_graded": self_graded,
                 "excluded": True,
                 "category": cat,
-                "model": model or self.model,
+                "model": judge_model,
             }
 
         prompt = self.format_prompt(
@@ -227,7 +267,7 @@ class LoCoMoJudge:
             cfg = (
                 llm.Config(
                     provider="openai-compatible",
-                    model=model or self.model,
+                    model=judge_model,
                     api_key=llm.load_config().api_key if hasattr(llm, "load_config") else "",
                 )
                 if model
@@ -244,11 +284,14 @@ class LoCoMoJudge:
             "answer": answer.strip(),
             "correct": parsed["correct"],
             "score": numeric_score,
+            "token_f1": det_f1,
+            "exact_match": det_em,
+            "self_graded": self_graded,
             "label": parsed["label"],
             "explanation": parsed.get("explanation", ""),
             "raw_response": raw_response.strip(),
             "category": cat,
             "excluded": False,
-            "model": model or self.model,
+            "model": judge_model,
             "usage": usage,
         }

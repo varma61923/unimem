@@ -3689,6 +3689,10 @@
                   },
                   "plan_name": {
                     "enum": [
+                      "developer",
+                      "growth",
+                      "enterprise",
+                      "pilot_12w",
                       "free",
                       "team",
                       "scale",
@@ -8748,6 +8752,9 @@
                 "properties": {
                   "plan": {
                     "enum": [
+                      "growth",
+                      "enterprise",
+                      "pilot_12w",
                       "team",
                       "scale"
                     ],

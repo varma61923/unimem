@@ -176,10 +176,9 @@ def render_markdown(r: PilotReport) -> str:
         "---",
         "",
         "*Every correlational number above (resolution-rate delta, errors "
-        "avoided, reliability lift) is subject to the confound explained in "
-        "The product strategy: a lesson is retrieved because the situation matched "
-        "it. `unimem experiment` removes that confound by randomized "
-        "holdout, and outranks every other number here whenever both exist.*",
+        "avoided, reliability lift) can be skewed by which tasks trigger a lesson. "
+        "`unimem experiment` removes that bias using a randomized holdout and "
+        "outranks correlational metrics whenever both exist.*",
     ]
     return "\n".join(out)
 

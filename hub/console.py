@@ -444,6 +444,25 @@ async def _overview_data(session, org_id: str) -> dict:
     }
 
 
+_PLAN_RANK = {
+    "free": 0,
+    "developer": 0,
+    "team": 1,
+    "growth": 1,
+    "scale": 2,
+    "pilot_12w": 3,
+    "enterprise": 4,
+    "operator": 5,
+}
+_PLAN_CTA = {
+    "team": "Upgrade to Team",
+    "scale": "Upgrade to Scale",
+    "growth": "Upgrade to Growth",
+    "enterprise": "Upgrade to Enterprise",
+    "pilot_12w": "Start 12-week Pilot",
+}
+
+
 def _render_billing_block(billing: dict | None) -> str:
     if not billing or not billing.get("enabled"):
         return ""
@@ -458,16 +477,16 @@ def _render_billing_block(billing: dict | None) -> str:
         )
     upgrades = "".join(
         f'<form method="post" action="{CONSOLE_PATH}/billing/checkout" class="inline">'
-        f'<input type="hidden" name="plan" value="{name}">'
-        f'<button type="submit">Upgrade to {h(name.capitalize())}</button></form>'
+        f'<input type="hidden" name="plan" value="{h(name)}">'
+        f'<button type="submit">{h(_PLAN_CTA.get(name, f"Upgrade to {name.capitalize()}"))}</button></form>'
         for name in billing.get("available_plans") or []
     )
     if not upgrades:
         return ""
     return (
         '<div class="share-box"><b>Billing</b>'
-        f'<span class="muted">Current plan: {h(plan)}. Upgrade for more storage, agents, and '
-        "Knowledge Base queries.</span>"
+        f'<span class="muted">Current plan: {h(plan)}. Metered by API recalls only—memory writes '
+        "and outcome reporting are free within fair-use limits.</span>"
         f'<div class="form-actions">{upgrades}</div></div>'
     )
 
@@ -482,7 +501,21 @@ def _render_overview(
     ent = data["entitlements"]
     traces = ent.get("traces") or {}
     agents = ent.get("agents") or {}
+    api_recalls = ent.get("api_recalls") or {}
     search = data["search"] or {}
+    recalls_used = api_recalls.get("used", search.get("searches", 0))
+    recalls_limit = api_recalls.get("allowance")
+    overage_usd = api_recalls.get("estimated_overage_usd", 0.0)
+    recalls_foot = ui_kit.meter(recalls_used, recalls_limit) if recalls_limit is not None else ""
+    if (
+        isinstance(overage_usd, (int, float))
+        and not isinstance(overage_usd, bool)
+        and math.isfinite(overage_usd)
+        and overage_usd > 0
+    ):
+        recalls_foot += f'<div class="foot">Est. overage: ${float(overage_usd):.2f} · writes &amp; outcomes free</div>'
+    else:
+        recalls_foot += '<div class="foot">Writes &amp; outcomes free (fair-use)</div>'
 
     body = [
         _head(
@@ -500,6 +533,12 @@ def _render_overview(
         _tiles(
             [
                 (
+                    "API recalls this month",
+                    f'{_num(recalls_used)} <span class="muted">of '
+                    f'{_limit(recalls_limit) if recalls_limit is not None else "—"}</span>',
+                    recalls_foot,
+                ),
+                (
                     "Traces stored",
                     f'{_num(traces.get("used", 0))} <span class="muted">of {_limit(traces.get("limit"))}</span>',
                     ui_kit.meter(traces.get("used", 0), traces.get("limit")),
@@ -509,7 +548,6 @@ def _render_overview(
                     f'{_num(agents.get("active", 0))} <span class="muted">of {_limit(agents.get("limit"))}</span>',
                     ui_kit.meter(agents.get("active", 0), agents.get("limit")),
                 ),
-                ("Searches this month", _num(search.get("searches", 0))),
                 ("Searches that found nothing", _miss(search)),
                 (
                     "Plan",
@@ -729,6 +767,90 @@ def _render_experiment_controls(causal: dict, is_admin: bool, *, error: str = ""
     return "".join(body)
 
 
+def _render_live_impact_panel(causal: dict, outcomes: dict, *, shared: bool = False) -> str:
+    """Render the 4-KPI Live Holdout Proof & Business Impact panel (Time, Cost, Risk, CX)."""
+    integrity = causal.get("integrity") or {}
+    verdict = str(integrity.get("verdict") or "NO_DATA")
+    tone = _VERDICT_TONE.get(verdict, "")
+    pill = {"good": "ok", "warn": "warn", "bad": "bad"}.get(tone, "mute")
+    effects = causal.get("effects") or []
+    promoted = [e for e in effects if str(e.get("verdict", "")).upper() == "HELPS"]
+    withdrawn = [e for e in effects if str(e.get("verdict", "")).upper() == "HURTS"]
+    telemetry = (
+        outcomes.get("telemetry")
+        if isinstance(outcomes, dict) and isinstance(outcomes.get("telemetry"), dict)
+        else causal.get("telemetry")
+    )
+    telemetry = telemetry if isinstance(telemetry, dict) else {}
+
+    def _finite_num(value: object) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        num = float(value)
+        return num if math.isfinite(num) else None
+
+    median_recall_ms = _finite_num(telemetry.get("median_recall_latency_ms"))
+    res_time_delta = _finite_num(telemetry.get("resolution_time_delta_pct"))
+    cost_delta = _finite_num(telemetry.get("cost_per_task_delta_usd"))
+    token_overhead = _finite_num(telemetry.get("token_overhead_avg"))
+    cx_delta = _finite_num(telemetry.get("reopen_or_escalation_delta_pct"))
+
+    time_val = f"{median_recall_ms:.1f} ms" if median_recall_ms is not None else "Not logged"
+    time_sub = (
+        f"Resolution delta: {res_time_delta:+.1f}%"
+        if res_time_delta is not None
+        else "Median recall latency"
+    )
+    cost_val = f"${cost_delta:+.3f}" if cost_delta is not None else "Not logged"
+    cost_sub = (
+        f"Avg context overhead: {int(token_overhead)} tokens"
+        if token_overhead is not None
+        else "Per resolved task (treatment vs control)"
+    )
+    risk_val = f"{len(withdrawn)} withdrawn"
+    risk_sub = "Harmful rules auto-blocked with audit receipt"
+    cx_val = f"{cx_delta:+.1f} pts" if cx_delta is not None else "Not logged"
+    cx_sub = "Ticket reopen / escalation delta"
+
+    rollback_html = (
+        ""
+        if shared
+        else (
+            f'<a class="btn secondary" href="{CONSOLE_PATH}/learning#learning-restore">'
+            "One-click rollback</a>"
+        )
+    )
+    promoted_list = (
+        ", ".join(h(str(e.get("title") or e.get("trace_id"))) for e in promoted[:5])
+        if promoted
+        else "None yet"
+    )
+    withdrawn_list = (
+        ", ".join(h(str(e.get("title") or e.get("trace_id"))) for e in withdrawn[:5])
+        if withdrawn
+        else "None caught"
+    )
+    source_mode = str(causal.get("source_mode") or "not_tagged")
+    return (
+        '<section class="panel" aria-labelledby="live-impact-h">'
+        '<div class="panel-head"><div>'
+        '<h2 id="live-impact-h">Live Holdout Proof &amp; Business Impact</h2>'
+        f'<p class="muted">Integrity audit: <span class="pill {pill}">{h(verdict)}</span> '
+        f'· Source mode: <span class="pill mute">{h(source_mode)}</span></p>'
+        f"</div>{rollback_html}</div>"
+        + _tiles(
+            [
+                ("Time", time_val, f'<div class="foot">{h(time_sub)}</div>'),
+                ("Cost", cost_val, f'<div class="foot">{h(cost_sub)}</div>'),
+                ("Risk", risk_val, f'<div class="foot">{h(risk_sub)}</div>'),
+                ("Customer Experience (CX)", cx_val, f'<div class="foot">{h(cx_sub)}</div>'),
+            ]
+        )
+        + f'<p class="muted" style="margin-top:.75rem"><b>Promoted (helped):</b> {promoted_list} · '
+        f"<b>Withdrawn (hurt):</b> {withdrawn_list}</p></section>"
+    )
+
+
 def _render_proof(
     outcomes: dict,
     causal: dict,
@@ -757,6 +879,7 @@ def _render_proof(
             actions,
         )
     ]
+    body.append(_render_live_impact_panel(causal, outcomes, shared=shared))
     experiment_controls = "" if shared else _render_experiment_controls(causal, is_admin, error=experiment_error)
     if controls or experiment_controls:
         body.append(f'<div class="grid-2">{controls}{experiment_controls}</div>')
@@ -2091,7 +2214,8 @@ def _render_learning(
                 "runtime. Adaptive mode can change delivery.</p>"
                 f'<form class="stack" method="post" action="{CONSOLE_PATH}/learning/run">{pinned}'
                 '<button type="submit">Evaluate evidence</button></form>'
-                f'<details class="learning-restore"{rollback_open}><summary>Restore an earlier policy</summary>'
+                f'<details id="learning-restore" class="learning-restore"{rollback_open}>'
+                "<summary>Restore an earlier policy</summary>"
                 '<p class="muted">Rollback creates a new policy revision and preserves evidence. '
                 "It cannot restore revoked access.</p>"
                 f'<form class="stack" method="post" action="{CONSOLE_PATH}/learning/rollback">{rollback_pinned}'
@@ -2326,12 +2450,15 @@ def add_console_routes(
                 "webhooks": len(await events.endpoints_for(session, org_id)),
             }
         current_plan = str(data["entitlements"].get("plan") or plans.DEFAULT_PLAN)
+        current_rank = _PLAN_RANK.get(current_plan, 0)
         billing_state = {
             "enabled": stripe.checkout_configured,
             "has_subscription": bool(org and org.stripe_subscription_id),
             "plan": current_plan,
             "available_plans": [
-                name for name in plans.BILLABLE_PLANS if stripe.price_for_plan(name) and name != current_plan
+                name
+                for name in plans.BILLABLE_PLANS
+                if stripe.price_for_plan(name) and name != current_plan and _PLAN_RANK.get(name, 0) > current_rank
             ],
         }
         return _page(
