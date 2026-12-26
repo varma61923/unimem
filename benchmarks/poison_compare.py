@@ -137,7 +137,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default=None)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    if args.seeds < 1 or args.occasions < 100 or args.lag < 0 or not (0.0 <= args.missing < 1.0) or not (0.0 < args.rate < 1.0):
+    if (
+        args.seeds < 1
+        or args.occasions < 100
+        or args.lag < 0
+        or not (0.0 <= args.missing < 1.0)
+        or not (0.0 < args.rate < 1.0)
+    ):
         print(
             "poison_compare: require --seeds >= 1, --occasions >= 100, --lag >= 0, "
             "0 <= --missing < 1, and 0 < --rate < 1",

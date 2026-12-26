@@ -29,6 +29,17 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Print what each check means and how to fix it, as Markdown, and exit.",
     )
+    p.add_argument(
+        "--usage-telemetry",
+        choices=("status", "preview", "enable", "disable", "send"),
+        default=None,
+        help="Manage opt-in, off-by-default, content-free usage telemetry (install/weekly active).",
+    )
+    p.add_argument(
+        "--reset-id",
+        action="store_true",
+        help="Reset the local random UUID4 instance ID when used with --usage-telemetry disable.",
+    )
     p.set_defaults(func=run)
 
 
@@ -389,6 +400,33 @@ def _check_measurement(root: str) -> None:
 def run(args: argparse.Namespace) -> int:
     if getattr(args, "troubleshooting", False):
         print(troubleshooting_markdown())
+        return 0
+    action = getattr(args, "usage_telemetry", None)
+    if action is not None:
+        import json
+
+        from unimem import telemetry
+
+        if action == "status":
+            print(json.dumps(telemetry.usage_telemetry_status(), indent=2))
+        elif action == "preview":
+            print(json.dumps(telemetry.build_usage_payload("weekly_active", surface="cli", persist_id=False), indent=2))
+        elif action == "enable":
+            print(json.dumps(telemetry.set_usage_telemetry(True), indent=2))
+        elif action == "disable":
+            print(
+                json.dumps(
+                    telemetry.set_usage_telemetry(False, reset_id=bool(getattr(args, "reset_id", False))),
+                    indent=2,
+                )
+            )
+        elif action == "send":
+            try:
+                res = telemetry.send_usage_ping("weekly_active", surface="cli")
+            except (OSError, ValueError) as exc:
+                print(f"[unimem] usage telemetry send failed: {exc}", file=sys.stderr)
+                return 1
+            print(json.dumps(res, indent=2))
         return 0
     _FAILURES.clear()
     root = paths.resolve_root(args.dest)

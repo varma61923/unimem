@@ -15,7 +15,7 @@ UniMem uses straightforward **per-recall API pricing** designed to undercut hype
 | Tier | Price | Included tested API recalls | What's included |
 |---|---|---|---|
 | **Developer** (`developer`) | **\$0 / mo** | 50,000 / month | Free local SQLite core, CLI, MCP server, SDKs, randomized holdout testing, automatic harm withdrawal, writes & outcome reporting free (fair-use limits). |
-| **Growth** (`growth`) | **\$29 / mo** | 100,000 / month + \$0.60 / 1K overage | Managed cloud Hub, shared team memory, randomized holdouts, automatic harm withdrawal, change streams, and usage dashboard. |
+| **Growth** (`growth`) | **\$29 / mo** | 100,000 / month + \$0.50 / 1K overage | Managed cloud Hub, shared team memory, randomized holdouts, automatic harm withdrawal, change streams, and usage dashboard. |
 | **Enterprise VPC / Cloud** (`enterprise`) | **\$30,000 / yr** | 60,000,000 / year (**\$0.50 / 1K all-in**) | Bundles storage, writes, and holdout tests with zero surprise line items. Private VPC or air-gapped sealed Hub, SSO/OIDC/SCIM, customer-held KMS encryption, long-term signed audit exports, managed connectors (Zendesk, Intercom, GitHub, Greenhouse), and SLA. |
 | **12-Week Live Pilot** (`pilot_12w`) | **\$7,500** (one-time) | 15,000,000 over 12 weeks | 100% creditable toward Year 1 Enterprise. Connects one live queue (Zendesk, Intercom, or GitHub) and delivers a signed holdout proof report across Time, Cost, Risk, and CX. |
 

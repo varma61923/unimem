@@ -480,7 +480,7 @@ def _render_billing_block(billing: dict | None) -> str:
         f'<form method="post" action="{CONSOLE_PATH}/billing/checkout" class="inline">'
         f'<input type="hidden" name="plan" value="{h(name)}">'
         f'<button type="submit"{"" if name in ("enterprise", "pilot_12w") else " class=secondary"}>'
-        f'{h(_PLAN_CTA.get(name, f"Upgrade to {name.capitalize()}"))}</button></form>'
+        f"{h(_PLAN_CTA.get(name, f'Upgrade to {name.capitalize()}'))}</button></form>"
         for name in billing.get("available_plans") or []
     )
     if not upgrades:
@@ -538,7 +538,7 @@ def _render_overview(
                 (
                     "API recalls this month",
                     f'{_num(recalls_used)} <span class="muted">of '
-                    f'{_limit(recalls_limit) if recalls_limit is not None else "—"}</span>',
+                    f"{_limit(recalls_limit) if recalls_limit is not None else '—'}</span>",
                     recalls_foot,
                 ),
                 (
@@ -799,11 +799,7 @@ def _render_live_impact_panel(causal: dict, outcomes: dict, *, shared: bool = Fa
     cx_delta = _finite_num(telemetry.get("reopen_or_escalation_delta_pct"))
 
     time_val = f"{median_recall_ms:.1f} ms" if median_recall_ms is not None else "Not logged"
-    time_sub = (
-        f"Resolution delta: {res_time_delta:+.1f}%"
-        if res_time_delta is not None
-        else "Median recall latency"
-    )
+    time_sub = f"Resolution delta: {res_time_delta:+.1f}%" if res_time_delta is not None else "Median recall latency"
     if cost_delta is None:
         cost_val = "Not logged"
     elif cost_delta < 0:
@@ -825,20 +821,13 @@ def _render_live_impact_panel(causal: dict, outcomes: dict, *, shared: bool = Fa
     rollback_html = (
         ""
         if shared
-        else (
-            f'<a class="btn secondary" href="{CONSOLE_PATH}/learning#learning-restore">'
-            "One-click rollback</a>"
-        )
+        else (f'<a class="btn secondary" href="{CONSOLE_PATH}/learning#learning-restore">One-click rollback</a>')
     )
     promoted_list = (
-        ", ".join(h(str(e.get("title") or e.get("trace_id"))) for e in promoted[:5])
-        if promoted
-        else "None yet"
+        ", ".join(h(str(e.get("title") or e.get("trace_id"))) for e in promoted[:5]) if promoted else "None yet"
     )
     withdrawn_list = (
-        ", ".join(h(str(e.get("title") or e.get("trace_id"))) for e in withdrawn[:5])
-        if withdrawn
-        else "None caught"
+        ", ".join(h(str(e.get("title") or e.get("trace_id"))) for e in withdrawn[:5]) if withdrawn else "None caught"
     )
     source_mode = str(causal.get("source_mode") or "not_tagged")
     source_pill = "ok" if source_mode == "live" else "mute"

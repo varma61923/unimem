@@ -167,7 +167,7 @@ details.card summary { cursor: pointer; font-weight: 620; min-height: 44px; disp
 .brand small { color: var(--text-muted); font-size: .65rem; font-weight: 620; letter-spacing: .07em; text-transform: uppercase; border-left: 1px solid var(--line); padding-left: .55rem; margin-left: .1rem; }
 .brand img { border-radius: 7px; filter: drop-shadow(0 2px 6px color-mix(in srgb, var(--accent) 26%, transparent)); }
 .command-launch {
-  display: inline-flex; align-items: center; gap: .5rem; min-height: 40px; padding: 0 .78rem;
+  display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; padding: 0 .78rem;
   border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-2);
   font: inherit; font-size: .82rem; font-weight: 520; cursor: pointer; box-shadow: var(--shadow-xs);
 }

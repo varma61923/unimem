@@ -16,7 +16,7 @@ import json
 import math
 import statistics
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from unimem import experiment, holdout_io, integrity
@@ -240,9 +240,7 @@ def compute_business_kpis(
     as ``None`` (never estimated or fabricated).
     """
     latencies = [
-        v
-        for r in telemetry_rows
-        if (v := _finite_float(r.get("recall_latency_ms"), non_negative=True)) is not None
+        v for r in telemetry_rows if (v := _finite_float(r.get("recall_latency_ms"), non_negative=True)) is not None
     ]
     res_treated = [
         v
@@ -381,9 +379,12 @@ def _sign_envelope(report: dict[str, Any], signing_key_pem: bytes | None = None)
         "sha256": digest,
     }
     if signing_key_pem is not None:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
 
         key = load_pem_private_key(signing_key_pem, password=None)
+        if not isinstance(key, Ed25519PrivateKey):
+            raise ValueError("signing key must be an Ed25519 private key in PEM format")
         envelope["public_key"] = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
         envelope["signature"] = base64.b64encode(key.sign(PUBLIC_RESULTS_DOMAIN + raw)).decode("ascii")
     return envelope
@@ -405,8 +406,7 @@ def build_live_proof_report(
         raise ValueError(f"source_mode must be 'live' or 'simulated', got {source_mode!r}")
     if mode == "live" and _is_simulated_demo_store(root):
         raise ValueError(
-            "refusing to generate a source_mode='live' report from a simulated demo store; "
-            "pass --source-mode simulated"
+            "refusing to generate a source_mode='live' report from a simulated demo store; pass --source-mode simulated"
         )
 
     all_rows, _rate, _corrupt = experiment_cmd._load(root)
@@ -414,9 +414,7 @@ def build_live_proof_report(
     obs = experiment_cmd._observations(holdout_rows)
     audit_report = integrity.audit(holdout_rows) if holdout_rows else None
     effects = (
-        experiment.analyze(obs, sequential=True)
-        if (obs and audit_report is not None and audit_report.readable)
-        else []
+        experiment.analyze(obs, sequential=True) if (obs and audit_report is not None and audit_report.readable) else []
     )
 
     def _field(row: Any, key: str) -> Any:
@@ -435,15 +433,23 @@ def build_live_proof_report(
         "end": date_end or (max(timestamps)[:10] if timestamps else today),
     }
 
+    per_memory: list[dict[str, Any]] = []
     promoted: list[dict[str, Any]] = []
     withdrawn: list[dict[str, Any]] = []
     for eff in effects:
         entry = _serialize_effect(eff, source_mode=mode, date_window=window)
         verdict = entry["verdict"].upper()
-        if verdict == "HELPS":
+        if entry["n_injected"] < 1 or entry["n_withheld"] < 1 or verdict in ("UNDERPOWERED", "NO_DATA"):
+            entry["plain_verdict"] = "not enough data"
+        elif verdict == "HELPS":
+            entry["plain_verdict"] = "HELPS"
             promoted.append(entry)
         elif verdict == "HURTS":
+            entry["plain_verdict"] = "HURTS"
             withdrawn.append(entry)
+        else:
+            entry["plain_verdict"] = "NO_MEASURABLE_EFFECT"
+        per_memory.append(entry)
 
     raw_findings = getattr(audit_report, "findings", None) or []
     warnings = (
@@ -454,7 +460,7 @@ def build_live_proof_report(
             for f in raw_findings
         ]
         if audit_report is not None
-        else ["no holdout rows"]
+        else ["no holdout rows — not enough data"]
     )
     verdict_str = str(getattr(audit_report, "verdict", "NO_DATA")) if audit_report is not None else "NO_DATA"
     total_tasks = len({str(_field(r, "occasion_id")) for r in holdout_rows if _field(r, "occasion_id")})
@@ -476,6 +482,7 @@ def build_live_proof_report(
             "readable": bool(getattr(audit_report, "readable", False)) if audit_report is not None else False,
             "warnings": warnings,
         },
+        "per_memory_results": per_memory,
         "promoted_lessons": promoted,
         "withdrawn_lessons": withdrawn,
         "business_kpis": kpis,
@@ -495,6 +502,17 @@ def _fmt_p_e(p_val: float | None, e_val: float | None) -> str:
         return p_str
     e_str = f"e={e_val:.1e}" if e_val >= 10_000 else f"e={e_val:.2f}"
     return f"{p_str} / {e_str}"
+
+
+def _fmt_usd_delta(value: object) -> str:
+    num = _finite_float(value)
+    if num is None:
+        return "Not logged"
+    if num < 0:
+        return f"-${abs(num):.4f}"
+    if num > 0:
+        return f"+${num:.4f}"
+    return "$0.0000"
 
 
 def render_live_proof_markdown(envelope: dict[str, Any]) -> str:
@@ -528,13 +546,29 @@ def render_live_proof_markdown(envelope: dict[str, Any]) -> str:
         f"| **Time** | Resolution time delta (with vs. without) | "
         f"{_fmt(k['time']['resolution_time_delta_pct'], '%')} |",
         f"| **Cost** | Average context overhead | {_fmt(k['cost']['avg_token_overhead'], ' tokens')} |",
-        f"| **Cost** | Cost per resolved task delta | {_fmt(k['cost']['cost_per_task_delta_usd'], '', '$')} |",
+        f"| **Cost** | Cost per resolved task delta | {_fmt_usd_delta(k['cost']['cost_per_task_delta_usd'])} |",
         f"| **Risk** | Harmful rules caught & withdrawn | {k['risk']['harmful_rules_withdrawn']} |",
         f"| **CX** | Ticket reopen / escalation delta | {_fmt(k['cx']['reopen_or_escalation_delta_pts'], ' pts')} |",
         "",
-        "## Promoted Lessons (Measurably Helped)",
+        "## Per-Memory Holdout Results",
         "",
     ]
+    per_memory = r.get("per_memory_results") or []
+    if per_memory:
+        lines.append("| Lesson | Exposures | Control | Effect | 95% CI | Verdict | Audit Receipt |")
+        lines.append("|---|---:|---:|---:|---|---|---|")
+        for item in per_memory:
+            ci = f"[{item['ci_95_pct'][0]:+.1f}%, {item['ci_95_pct'][1]:+.1f}%]" if item["ci_95_pct"] else "N/A"
+            lift = f"{item['lift_pct']:+.1f}%" if item["lift_pct"] is not None else "N/A"
+            plain_v = item.get("plain_verdict") or item.get("verdict") or "not enough data"
+            lines.append(
+                f"| `{item['lesson_slug']}` | {item['n_injected']} | {item['n_withheld']} | {lift} | {ci} | "
+                f"{plain_v} | `{item['audit_receipt_id']}` |"
+            )
+    else:
+        lines.append("Not enough data yet — no resolved randomized holdout observations in this window.")
+
+    lines += ["", "## Promoted Lessons (Measurably Helped)", ""]
     if r["promoted_lessons"]:
         lines.append("| Lesson | Lift | 95% CI | p-value / e-value | Audit Receipt |")
         lines.append("|---|---:|---|---|---|")
@@ -544,7 +578,7 @@ def render_live_proof_markdown(envelope: dict[str, Any]) -> str:
             lift = f"{item['lift_pct']:+.1f}%" if item["lift_pct"] is not None else "N/A"
             lines.append(f"| `{item['lesson_slug']}` | {lift} | {ci} | {pe} | `{item['audit_receipt_id']}` |")
     else:
-        lines.append("No lessons reached a promoted `HELPS` verdict in this window.")
+        lines.append("Not enough data or no lessons reached a promoted `HELPS` verdict in this window.")
 
     lines += ["", "## Withdrawn Lessons (Measurably Hurt)", ""]
     if r["withdrawn_lessons"]:
@@ -563,3 +597,104 @@ def render_live_proof_markdown(envelope: dict[str, Any]) -> str:
         for warning in r["integrity_audit"]["warnings"]:
             lines.append(f"- {warning}")
     return "\n".join(lines) + "\n"
+
+
+def replay_zendesk_events(
+    root: str,
+    events: list[dict[str, Any]],
+    *,
+    window_days: float = 7.0,
+    escalation_tags: list[str] | None = None,
+    escalate_on_urgent: bool = True,
+    as_of: datetime | None = None,
+) -> dict[str, Any]:
+    """Ingest Zendesk ticket events and record windowed reopen/escalation outcomes.
+
+    Reuses `hub.connectors.zendesk` signal parsing so local pilot ingestion matches the
+    hosted Hub webhook connector exactly. Candidates mature as `succeeded=True` only
+    after `window_days` elapses with no reopen, escalation, or bad CSAT signal.
+    """
+    from hub.connectors import base as conn_base
+    from hub.connectors import zendesk
+
+    if isinstance(window_days, bool) or not isinstance(window_days, (int, float)) or not 0 <= window_days <= 365:
+        raise ValueError("window_days must be between 0 and 365")
+    now = as_of or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    cfg = zendesk.validate_config(
+        {
+            "window_days": float(window_days),
+            "escalation_tags": escalation_tags if escalation_tags is not None else ["escalated", "tier2", "tier3"],
+            "escalate_on_urgent": escalate_on_urgent,
+        }
+    )
+
+    pending: dict[str, datetime] = {}
+    final_outcomes: dict[str, tuple[bool, str, datetime]] = {}
+    events_seen = 0
+    for payload in events:
+        if not isinstance(payload, dict):
+            continue
+        events_seen += 1
+        sigs = zendesk.signals({}, payload, cfg)
+        for sig in sigs:
+            occ = sig.occasion_id
+            at = sig.at if sig.at.tzinfo else sig.at.replace(tzinfo=timezone.utc)
+            if sig.kind == conn_base.CANDIDATE:
+                if float(window_days) <= 0:
+                    if occ not in final_outcomes:
+                        final_outcomes[occ] = (True, sig.note or "solved", at)
+                elif occ not in final_outcomes and occ not in pending:
+                    pending[occ] = at
+            elif sig.kind == conn_base.FAILURE:
+                pending.pop(occ, None)
+                final_outcomes[occ] = (False, sig.note or "failure", at)
+            elif sig.kind == conn_base.REVERSAL:
+                solved_at = pending.get(occ)
+                if solved_at is not None and at <= solved_at + timedelta(days=float(window_days)):
+                    pending.pop(occ, None)
+                    final_outcomes[occ] = (False, sig.note or "reopened/escalated inside window", at)
+                elif solved_at is None and occ not in final_outcomes:
+                    final_outcomes[occ] = (False, sig.note or "escalated before solve", at)
+
+    matured_successes = 0
+    still_pending: list[str] = []
+    for occ, solved_at in sorted(pending.items()):
+        if now >= solved_at + timedelta(days=float(window_days)):
+            final_outcomes[occ] = (True, f"no reopen/escalation after {window_days:g}d", now)
+            matured_successes += 1
+        else:
+            still_pending.append(occ)
+
+    recorded = 0
+    already_recorded = 0
+    conflicts = 0
+    reopened_or_escalated = 0
+    for occ, (succeeded, _note, _at) in sorted(final_outcomes.items()):
+        if not succeeded:
+            reopened_or_escalated += 1
+        try:
+            changed = holdout_io.record_outcome(root, occ, succeeded)
+        except holdout_io.ConflictingOutcome:
+            conflicts += 1
+            continue
+        except (ValueError, KeyError):
+            continue
+        if changed:
+            recorded += 1
+        else:
+            already_recorded += 1
+
+    return {
+        "events_seen": events_seen,
+        "window_days": float(window_days),
+        "outcomes_finalized": len(final_outcomes),
+        "matured_successes": matured_successes,
+        "failures_reopened_or_escalated": reopened_or_escalated,
+        "outcomes_recorded": recorded,
+        "already_recorded": already_recorded,
+        "conflicts": conflicts,
+        "pending_in_window": len(still_pending),
+        "pending_occasions": still_pending[:50],
+    }

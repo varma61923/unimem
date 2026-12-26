@@ -66,7 +66,7 @@ class TestMeteredApiBilling:
         summary = plans.recall_usage_summary(plans.get("growth"), 110_000)
         assert summary["remaining"] == 0
         assert summary["overage_recalls"] == 10_000
-        assert summary["estimated_overage_usd"] == pytest.approx(6.0)
+        assert summary["estimated_overage_usd"] == pytest.approx(5.0)
         assert summary["writes_billed"] is False
         assert summary["outcomes_billed"] is False
         ent = plans.get("enterprise")
@@ -154,9 +154,7 @@ class TestLivePilotAndConsole:
         ).encode("utf-8")
         ic_stale_sig = "sha1=" + hmac.new(secret.encode("utf-8"), ic_stale, hashlib.sha1).hexdigest()
         with pytest.raises(ValueError, match="freshness window"):
-            pilot_live.verify_connector_event(
-                "intercom", {"x-hub-signature": ic_stale_sig}, ic_stale, secret, now=now
-            )
+            pilot_live.verify_connector_event("intercom", {"x-hub-signature": ic_stale_sig}, ic_stale, secret, now=now)
 
         # Oversized webhook payload must be rejected
         with pytest.raises(ValueError, match="byte limit"):

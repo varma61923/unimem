@@ -34,9 +34,10 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "pilot_action",
         nargs="?",
-        choices=("verify-connector", "report"),
+        choices=("verify-connector", "report", "zendesk-ingest"),
         default=None,
-        help="Optional live-pilot action: 'verify-connector' or 'report'. Omit for legacy store report.",
+        help="Optional live-pilot action: 'verify-connector', 'zendesk-ingest', or 'report'. "
+        "Omit for legacy store report.",
     )
     p.add_argument("--agent-type", default=None)
     p.add_argument("--similarity-threshold", type=_similarity_threshold, default=0.3)
@@ -48,12 +49,25 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--json", action="store_true")
     p.add_argument("--html", action="store_true", help="Write HTML to memory/benchmark_reports/")
     p.add_argument("--dest", default=None)
-    # Live-pilot options (used with verify-connector / report)
+    # Live-pilot options (used with verify-connector / zendesk-ingest / report)
     p.add_argument("--connector", choices=("zendesk", "intercom", "github"), default=None)
     p.add_argument("--payload", default=None, help="Path to raw webhook JSON payload file.")
     p.add_argument("--headers", default=None, help="Path to JSON object of webhook HTTP headers.")
     p.add_argument("--secret", default=None, help="Webhook signing secret (prefer --secret-env).")
     p.add_argument("--secret-env", default=None, help="Environment variable holding webhook signing secret.")
+    p.add_argument("--events", default=None, help="Path to JSONL file of Zendesk ticket event payloads.")
+    p.add_argument("--window-days", type=float, default=7.0, help="Observation window (days) for reopen/escalation.")
+    p.add_argument(
+        "--escalation-tags",
+        default=None,
+        help="Comma-separated Zendesk tags treated as escalations (default: escalated,tier2,tier3).",
+    )
+    p.add_argument(
+        "--escalate-on-urgent",
+        action="store_true",
+        help="Treat priority changes to URGENT inside the window as escalations.",
+    )
+    p.add_argument("--as-of", default=None, help="Optional ISO-8601 UTC cutoff timestamp for Zendesk replay.")
     p.add_argument("--workflow", default="live-workflow", help="Workflow name for the proof report.")
     p.add_argument("--source-mode", choices=("live", "simulated"), default="live")
     p.add_argument("--telemetry", default=None, help="Optional JSONL file of per-task Time/Cost/CX telemetry.")
@@ -109,6 +123,34 @@ def _run_verify_connector(args: argparse.Namespace) -> int:
         print(f"[unimem] connector verification failed: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2))
+    return 0
+
+
+def _run_zendesk_ingest(args: argparse.Namespace) -> int:
+    from unimem import pilot_live
+
+    if not args.events:
+        print("[unimem] zendesk-ingest requires --events PATH (JSONL of Zendesk event objects).", file=sys.stderr)
+        return 2
+    root = paths.resolve_root(args.dest)
+    try:
+        events = _load_telemetry_jsonl(args.events)
+        tags = [t.strip() for t in args.escalation_tags.split(",") if t.strip()] if args.escalation_tags else None
+        as_of = None
+        if args.as_of:
+            as_of = datetime.datetime.fromisoformat(args.as_of.replace("Z", "+00:00"))
+        summary = pilot_live.replay_zendesk_events(
+            root,
+            events,
+            window_days=args.window_days,
+            escalation_tags=tags,
+            escalate_on_urgent=bool(args.escalate_on_urgent),
+            as_of=as_of,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"[unimem] zendesk-ingest failed: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(summary, indent=2))
     return 0
 
 
@@ -195,6 +237,8 @@ def run(args: argparse.Namespace) -> int:
     action = getattr(args, "pilot_action", None)
     if action == "verify-connector":
         return _run_verify_connector(args)
+    if action == "zendesk-ingest":
+        return _run_zendesk_ingest(args)
     if action == "report":
         return _run_live_report(args)
     if args.json and args.html:

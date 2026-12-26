@@ -94,7 +94,7 @@ class TestPlanResolution:
         assert growth.monthly_price_usd == 29 and growth.monthly_recalls_included == 100_000
         over = plans.recall_usage_summary(growth, 125_000)
         assert over["overage_recalls"] == 25_000
-        assert over["estimated_overage_usd"] == pytest.approx(15.0)
+        assert over["estimated_overage_usd"] == pytest.approx(12.5)
         ent = plans.get("enterprise")
         assert ent.annual_price_usd == 30_000 and ent.annual_recalls_included == 60_000_000
         assert ent.recall_overage_per_1k_usd == pytest.approx(0.50)

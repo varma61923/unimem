@@ -54,10 +54,10 @@ PLANS: dict[str, Plan] = {
         max_agents=25,
         commons_access=True,
         monthly_recalls_included=100_000,
-        recall_overage_per_1k_usd=0.60,
+        recall_overage_per_1k_usd=0.50,
         monthly_price_usd=29,
-        summary="$29/month: 100,000 tested monthly API recalls included plus transparent per-1K "
-        "overage ($0.60/1K). Randomized holdouts, auto-withdrawal, and team memory included.",
+        summary="29/month: 100,000 tested monthly API recalls included plus transparent per-1K "
+        "overage (0.50/1K). Randomized holdouts, auto-withdrawal, and team memory included.",
     ),
     "enterprise": Plan(
         name="enterprise",
@@ -69,7 +69,7 @@ PLANS: dict[str, Plan] = {
         annual_recalls_included=60_000_000,
         recall_overage_per_1k_usd=0.50,
         annual_price_usd=30_000,
-        summary="$30,000/year: 60,000,000 annual VPC/cloud recalls ($0.50 per 1K all-in, bundling "
+        summary="30,000/year: 60,000,000 annual VPC/cloud recalls (0.50 per 1K all-in, bundling "
         "storage, writes, and holdout tests), SSO/OIDC/SCIM, KMS encryption, audit trails, and SLA.",
     ),
     "pilot_12w": Plan(
@@ -83,7 +83,7 @@ PLANS: dict[str, Plan] = {
         recall_overage_per_1k_usd=0.50,
         term_price_usd=7_500,
         term_weeks=12,
-        summary="$7,500 for a 12-week live VPC pilot (100% creditable toward Year 1 Enterprise). "
+        summary="7,500 for a 12-week live VPC pilot (100% creditable toward Year 1 Enterprise). "
         "Includes one live connector workflow, dated holdout proof report, and rollback handover.",
     ),
     # Legacy plan keys retained for backward compatibility with existing org rows and license tokens.
@@ -104,9 +104,9 @@ PLANS: dict[str, Plan] = {
         max_agents=25,
         commons_access=True,
         monthly_recalls_included=100_000,
-        recall_overage_per_1k_usd=0.60,
+        recall_overage_per_1k_usd=0.50,
         monthly_price_usd=29,
-        summary="Legacy alias for Growth tier: 100,000 tested monthly API recalls included.",
+        summary="Legacy alias for Growth tier: 100,000 tested monthly API recalls included, then 0.50 per 1K.",
     ),
     "scale": Plan(
         name="scale",

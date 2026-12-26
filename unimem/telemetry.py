@@ -529,4 +529,173 @@ def status() -> dict:
         "note": _TRACER_STATE["error"],
         "log_format": _configuration_getenv("UNIMEM_LOG_FORMAT", "") or "default",
         "endpoint": os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+        "usage_telemetry": usage_telemetry_status(),
     }
+
+
+# --- opt-in, off-by-default, content-free usage telemetry ---------------------------
+
+USAGE_SCHEMA = "unimem.usage.v1"
+USAGE_ALLOWED_EVENTS = ("install", "weekly_active")
+USAGE_ALLOWED_SURFACES = ("cli", "mcp", "gateway", "hub")
+_USAGE_CONFIG_FILENAME = "usage_telemetry.json"
+
+
+def _usage_state_path() -> str:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = xdg if xdg else os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "unimem", _USAGE_CONFIG_FILENAME)
+
+
+def _read_usage_state() -> dict[str, Any]:
+    path = _usage_state_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_usage_state(state: dict[str, Any]) -> None:
+    path = _usage_state_path()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
+def usage_telemetry_enabled() -> bool:
+    """Strictly opt-in and off by default. Never enabled in offline mode."""
+    from unimem import offline
+
+    if offline.enabled():
+        return False
+    env_flag = _configuration_getenv("UNIMEM_USAGE_TELEMETRY", "").strip().lower()
+    if env_flag in ("0", "false", "off", "no"):
+        return False
+    if env_flag in ("1", "true", "on", "yes"):
+        return True
+    return bool(_read_usage_state().get("enabled", False))
+
+
+def set_usage_telemetry(enabled: bool, *, reset_id: bool = False) -> dict[str, Any]:
+    """Persist explicit opt-in or opt-out choice locally."""
+    state = _read_usage_state()
+    state["enabled"] = bool(enabled)
+    if reset_id:
+        state.pop("instance_id", None)
+        state.pop("install_sent", None)
+        state.pop("last_active_week", None)
+    elif enabled and not state.get("instance_id"):
+        state["instance_id"] = str(uuid.uuid4())
+    _write_usage_state(state)
+    return usage_telemetry_status()
+
+
+def usage_telemetry_status() -> dict[str, Any]:
+    state = _read_usage_state()
+    endpoint = _configuration_getenv("UNIMEM_USAGE_TELEMETRY_ENDPOINT", "").strip()
+    return {
+        "enabled": usage_telemetry_enabled(),
+        "default": False,
+        "schema": USAGE_SCHEMA,
+        "has_instance_id": bool(state.get("instance_id")),
+        "last_active_week": state.get("last_active_week"),
+        "endpoint_configured": bool(endpoint),
+        "state_path": _usage_state_path(),
+    }
+
+
+def build_usage_payload(event: str, *, surface: str = "cli", persist_id: bool = True) -> dict[str, str]:
+    """Construct the exact allowlisted content-free payload.
+
+    Contains ONLY schema, event, random local UUID4 instance_id, ISO week,
+    unimem version, Python major.minor, OS family, and runtime surface.
+    Never includes prompts, memories, paths, hostnames, emails, or repo names.
+    """
+    import platform
+    import sys
+
+    from unimem import __version__
+
+    if event not in USAGE_ALLOWED_EVENTS:
+        raise ValueError(f"event must be one of {USAGE_ALLOWED_EVENTS}, got {event!r}")
+    if surface not in USAGE_ALLOWED_SURFACES:
+        raise ValueError(f"surface must be one of {USAGE_ALLOWED_SURFACES}, got {surface!r}")
+    state = _read_usage_state()
+    instance_id = state.get("instance_id")
+    if not isinstance(instance_id, str) or not instance_id:
+        instance_id = str(uuid.uuid4())
+        if persist_id and usage_telemetry_enabled():
+            state["instance_id"] = instance_id
+            _write_usage_state(state)
+    import datetime as _dt
+
+    system = platform.system().lower()
+    os_family = system if system in ("linux", "darwin", "windows") else "other"
+    year, week, _ = _dt.datetime.now(_dt.timezone.utc).isocalendar()
+    return {
+        "schema": USAGE_SCHEMA,
+        "event": event,
+        "instance_id": instance_id,
+        "week": f"{year:04d}-W{week:02d}",
+        "unimem_version": str(__version__),
+        "python_minor": f"{sys.version_info.major}.{sys.version_info.minor}",
+        "os_family": os_family,
+        "surface": surface,
+    }
+
+
+def send_usage_ping(
+    event: str = "weekly_active",
+    *,
+    surface: str = "cli",
+    dry_run: bool = False,
+    endpoint: str | None = None,
+) -> dict[str, Any]:
+    """Send one content-free ping only when explicitly opted in and configured."""
+    import urllib.parse
+    import urllib.request
+
+    from unimem import offline
+
+    if offline.enabled():
+        return {"sent": False, "reason": "offline_mode"}
+    if not dry_run and not usage_telemetry_enabled():
+        return {"sent": False, "reason": "disabled_by_default"}
+    payload = build_usage_payload(event, surface=surface, persist_id=not dry_run)
+    state = _read_usage_state()
+    if not dry_run:
+        if event == "install" and state.get("install_sent"):
+            return {"sent": False, "reason": "install_already_reported", "payload": payload}
+        if event == "weekly_active" and state.get("last_active_week") == payload["week"]:
+            return {"sent": False, "reason": "already_reported_this_week", "payload": payload}
+    target = (endpoint or _configuration_getenv("UNIMEM_USAGE_TELEMETRY_ENDPOINT", "")).strip()
+    if dry_run or not target:
+        return {"sent": False, "reason": "dry_run" if dry_run else "no_endpoint_configured", "payload": payload}
+    parsed = urllib.parse.urlsplit(target)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("UNIMEM_USAGE_TELEMETRY_ENDPOINT must be a clean https:// URL without credentials")
+    offline.check_url(target, "opt-in usage telemetry")
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    req = urllib.request.Request(
+        target,
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": f"unimem/{payload['unimem_version']}"},
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310 - scheme validated as https above
+        status_code = getattr(resp, "status", 200)
+    if 200 <= int(status_code) < 300:
+        if event == "install":
+            state["install_sent"] = True
+        else:
+            state["last_active_week"] = payload["week"]
+        _write_usage_state(state)
+        return {"sent": True, "status": int(status_code), "payload": payload}
+    return {"sent": False, "reason": f"http_{status_code}", "payload": payload}

@@ -159,9 +159,7 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
     lines.append("- **PyPI (last 30d):**")
     for item in snapshot["pypi"]:
         if item["status"] == "ok":
-            lines.append(
-                f"  - `{item['package']}` v{item['latest_version']}: {item['downloads_last_month']} downloads"
-            )
+            lines.append(f"  - `{item['package']}` v{item['latest_version']}: {item['downloads_last_month']} downloads")
         else:
             lines.append(f"  - `{item['package']}`: `{item['status']}`")
 

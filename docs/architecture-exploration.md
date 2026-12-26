@@ -55,7 +55,7 @@ Wait for extraction to complete before consuming its output:
 python scripts/graphify_audit.py \
   --graph ../unimem-architecture/graphify-out/graph.json \
   --output ../unimem-architecture/audit.json \
-  --source-root . --max-modules 412 --max-unreachable 318
+  --source-root . --max-modules 413 --max-unreachable 318
 
 graphify diagnose multigraph --json \
   --graph ../unimem-architecture/graphify-out/graph.json
@@ -69,12 +69,13 @@ can reflect recursive calls or imperfect name resolution; inspect them before
 calling them defects. A successful graph audit does not replace type checks,
 security analysis, or tests.
 
-The 412-module budget includes the durable local `learning` backend, the shared
-`learning_contract` evaluator, and five reviewed production boundaries:
+The 413-module budget includes the durable local `learning` backend, the shared
+`learning_contract` evaluator, five reviewed production boundaries:
 platform-correct command splitting (`_argv`), client-side HTTP framing integrity
 (`http_integrity`), the compilable ingestion implementation (`ingest/core`),
 cross-platform process liveness (`processes`), and explicit Windows credential
-ACLs (`windows_acl`). Reviewed call edges connect gateway, MCP, daemon, leased
+ACLs (`windows_acl`), and the live-pilot verification and signed proof report module
+(`pilot_live`). Reviewed call edges connect gateway, MCP, daemon, leased
 jobs and the hosted SQL adapters to the learning boundary. Retain the existing
 318-candidate reachability ceiling.
 

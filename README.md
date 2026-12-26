@@ -77,7 +77,7 @@ UniMem is **not Apache 2.0**. The core engine (`unimem/`) and multi-tenant Hub (
 | Tier | Price | Included tested API recalls | Scope |
 |---|---|---|---|
 | **Developer** (Local Core / Cloud Free) | **\$0 / mo** | 50,000 / month | Free offline SQLite store, CLI, MCP, SDKs, randomized holdouts, auto-withdrawal, forget/redact/export. Writes & outcomes free (fair-use). |
-| **Growth** (Self-Serve Cloud API) | **\$29 / mo** | 100,000 / month + \$0.60/1K overage | Managed Hub, shared team memory, change streams, randomized holdouts & auto-withdrawal. |
+| **Growth** (Self-Serve Cloud API) | **\$29 / mo** | 100,000 / month + \$0.50/1K overage | Managed Hub, shared team memory, change streams, randomized holdouts & auto-withdrawal. |
 | **Enterprise VPC / Cloud** | **\$30,000 / yr** | 60,000,000 / year (**\$0.50 / 1K all-in**) | Bundles storage, writes, and holdout tests. Private VPC or air-gapped sealed Hub, SSO/OIDC/SCIM, customer-held KMS, signed audit exports, managed connectors, and SLA. |
 | **12-Week Live Pilot** (`pilot_12w`) | **\$7,500** (one-time) | 15,000,000 / 12 weeks | 100% creditable to Year 1 Enterprise. Connects one real queue (Zendesk, Intercom, or GitHub) with signed executive proof report — [runbook](docs/enterprise-deployment-12w.md). |
 
@@ -97,7 +97,8 @@ Read the 30-second licensing and defensibility boundary in [docs/editions.md](do
   - VS Code & JetBrains extensions (`distribution/vscode`, `distribution/jetbrains`) and MCP Registry (`distribution/mcp-registry/server.json`)
 - **Python frameworks:** Native middleware for LangGraph, OpenAI Agents SDK, Pydantic AI, Google ADK, and Microsoft Agent Framework; tool factories for LangChain, CrewAI, LlamaIndex, AutoGen/AG2, and Strands; completion wrappers for OpenAI, Anthropic, and LiteLLM.
 - **SDKs:** Thin Apache-2.0 clients for Python (`sdk/python`), TypeScript (`sdk/typescript`), Go (`sdk/go`), Rust (`sdk/rust`), and JVM (`sdk/jvm`).
-- **Outcome connectors (implemented in `hub/connectors/`):** **Zendesk**, **Intercom**, **GitHub** (PRs/reverts), and **Greenhouse**. *(OneDrive, Google Drive, Confluence, and SharePoint are planned roadmap items—not shipped today.)*
+- **Outcome webhook connectors (`hub/connectors/`):** **Zendesk** (solved, reopened, escalation tags/priority, CSAT BAD; configurable `window_days` — [1-day pilot guide](docs/zendesk-pilot-1day.md)), **Intercom**, **GitHub** (PRs/reverts/CI), and **Greenhouse**.
+- **Read-only knowledge connectors (`unimem/connectors/knowledge.py`):** **OneDrive**, **SharePoint** site libraries (read-only with permission metadata preserved; see [docs/sharepoint-connector.md](docs/sharepoint-connector.md)), **Google Drive**, **Gmail**, **Confluence**, **Jira**, **Notion**, **Slack**, **Linear**, **ServiceNow**, **Salesforce**, **GitHub**, **Zendesk** Help Center, **Intercom**, and **Greenhouse**.
 
 ---
 
