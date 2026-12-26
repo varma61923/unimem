@@ -157,12 +157,6 @@ UniMem's core focus today is **software coding agents and enterprise support ope
 
 ---
 
-## Author & engineering background
-
-UniMem is built by engineers with five years of enterprise storage orchestration, data protection, and rollback engineering experience across **Dell PowerScale, PowerMax, and PowerFlex**. Treating AI agent memory like production storage—versioned, origin-bound, auditable, and safely reversible when an update causes regressions—is the core systems principle behind UniMem.
-
----
-
 ## Development & verification
 
 ```bash

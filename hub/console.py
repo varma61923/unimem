@@ -469,24 +469,27 @@ def _render_billing_block(billing: dict | None) -> str:
     plan = str(billing.get("plan") or plans.DEFAULT_PLAN)
     if billing.get("has_subscription"):
         return (
-            '<div class="share-box"><b>Billing</b>'
-            f'<span class="muted">Current plan: {h(plan)}. Manage your payment method, '
-            "invoices, or change plans in Stripe's billing portal.</span>"
+            '<div class="share-box billing-card"><div class="billing-card-info">'
+            f'<b>Billing <span class="pill info">{h(plan)}</span></b>'
+            '<span class="muted">Manage your payment method, '
+            "invoices, or plan tier in Stripe's billing portal.</span></div>"
             f'<form method="post" action="{CONSOLE_PATH}/billing/portal">'
-            '<button type="submit">Manage billing</button></form></div>'
+            '<button type="submit" class="secondary">Manage billing</button></form></div>'
         )
     upgrades = "".join(
         f'<form method="post" action="{CONSOLE_PATH}/billing/checkout" class="inline">'
         f'<input type="hidden" name="plan" value="{h(name)}">'
-        f'<button type="submit">{h(_PLAN_CTA.get(name, f"Upgrade to {name.capitalize()}"))}</button></form>'
+        f'<button type="submit"{"" if name in ("enterprise", "pilot_12w") else " class=secondary"}>'
+        f'{h(_PLAN_CTA.get(name, f"Upgrade to {name.capitalize()}"))}</button></form>'
         for name in billing.get("available_plans") or []
     )
     if not upgrades:
         return ""
     return (
-        '<div class="share-box"><b>Billing</b>'
-        f'<span class="muted">Current plan: {h(plan)}. Metered by API recalls only—memory writes '
-        "and outcome reporting are free within fair-use limits.</span>"
+        '<div class="share-box billing-card"><div class="billing-card-info">'
+        f'<b>Billing <span class="pill mute">{h(plan)}</span></b>'
+        '<span class="muted">Metered by API recalls only — memory writes '
+        "and outcome reporting are free within fair-use limits.</span></div>"
         f'<div class="form-actions">{upgrades}</div></div>'
     )
 
@@ -801,7 +804,14 @@ def _render_live_impact_panel(causal: dict, outcomes: dict, *, shared: bool = Fa
         if res_time_delta is not None
         else "Median recall latency"
     )
-    cost_val = f"${cost_delta:+.3f}" if cost_delta is not None else "Not logged"
+    if cost_delta is None:
+        cost_val = "Not logged"
+    elif cost_delta < 0:
+        cost_val = f"-${abs(cost_delta):.3f}"
+    elif cost_delta > 0:
+        cost_val = f"+${cost_delta:.3f}"
+    else:
+        cost_val = "$0.000"
     cost_sub = (
         f"Avg context overhead: {int(token_overhead)} tokens"
         if token_overhead is not None
@@ -831,12 +841,15 @@ def _render_live_impact_panel(causal: dict, outcomes: dict, *, shared: bool = Fa
         else "None caught"
     )
     source_mode = str(causal.get("source_mode") or "not_tagged")
+    source_pill = "ok" if source_mode == "live" else "mute"
+    promoted_pill = "ok" if promoted else "mute"
+    withdrawn_pill = "bad" if withdrawn else "mute"
     return (
-        '<section class="panel" aria-labelledby="live-impact-h">'
+        '<section class="panel impact-panel" aria-labelledby="live-impact-h">'
         '<div class="panel-head"><div>'
         '<h2 id="live-impact-h">Live Holdout Proof &amp; Business Impact</h2>'
         f'<p class="muted">Integrity audit: <span class="pill {pill}">{h(verdict)}</span> '
-        f'· Source mode: <span class="pill mute">{h(source_mode)}</span></p>'
+        f'· Source mode: <span class="pill {source_pill}">{h(source_mode)}</span></p>'
         f"</div>{rollback_html}</div>"
         + _tiles(
             [
@@ -846,8 +859,16 @@ def _render_live_impact_panel(causal: dict, outcomes: dict, *, shared: bool = Fa
                 ("Customer Experience (CX)", cx_val, f'<div class="foot">{h(cx_sub)}</div>'),
             ]
         )
-        + f'<p class="muted" style="margin-top:.75rem"><b>Promoted (helped):</b> {promoted_list} · '
-        f"<b>Withdrawn (hurt):</b> {withdrawn_list}</p></section>"
+        + '<div class="impact-lists">'
+        '<div class="impact-list-card">'
+        f'<div class="impact-list-head"><span>Promoted (helped)</span>'
+        f'<span class="pill {promoted_pill}">{len(promoted)}</span></div>'
+        f'<p class="impact-list-body">{promoted_list}</p></div>'
+        '<div class="impact-list-card">'
+        f'<div class="impact-list-head"><span>Withdrawn (hurt)</span>'
+        f'<span class="pill {withdrawn_pill}">{len(withdrawn)}</span></div>'
+        f'<p class="impact-list-body">{withdrawn_list}</p></div>'
+        "</div></section>"
     )
 
 
