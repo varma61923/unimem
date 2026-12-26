@@ -38,16 +38,28 @@ class StripeSettings:
     webhook_secret: str = ""
     price_team: str = ""
     price_scale: str = ""
+    price_growth: str = ""
+    price_enterprise: str = ""
+    price_pilot_12w: str = ""
+
+    def _price_map(self) -> dict[str, str]:
+        return {
+            "growth": self.price_growth,
+            "enterprise": self.price_enterprise,
+            "pilot_12w": self.price_pilot_12w,
+            "team": self.price_team,
+            "scale": self.price_scale,
+        }
 
     @property
     def checkout_configured(self) -> bool:
-        return bool(self.secret_key and self.webhook_secret and (self.price_team or self.price_scale))
+        return bool(self.secret_key and self.webhook_secret and any(self._price_map().values()))
 
     def price_for_plan(self, plan: str) -> str | None:
-        return {"team": self.price_team, "scale": self.price_scale}.get(plan) or None
+        return self._price_map().get(plan) or None
 
     def plan_for_price(self, price_id: str) -> str | None:
-        mapping = {price: name for name, price in (("team", self.price_team), ("scale", self.price_scale)) if price}
+        mapping = {price: name for name, price in self._price_map().items() if price}
         return mapping.get(price_id)
 
 
@@ -84,8 +96,9 @@ async def create_checkout_session(
     price = settings.price_for_plan(plan)
     if not price:
         raise ValueError(f"no Stripe price configured for plan {plan!r}")
+    mode = "payment" if plan == "pilot_12w" else "subscription"
     data = {
-        "mode": "subscription",
+        "mode": mode,
         "success_url": success_url,
         "cancel_url": cancel_url,
         "client_reference_id": org.id,
@@ -192,7 +205,8 @@ async def _apply_webhook_event_once(session: AsyncSession, settings: StripeSetti
             return f"ignored {event_type}: no such org {org_id}"
         org.plan = plan
         org.stripe_customer_id = customer_id
-        org.stripe_subscription_id = subscription_id
+        if subscription_id or plan != "pilot_12w":
+            org.stripe_subscription_id = subscription_id
         return f"org {org_id}: plan -> {plan} ({event_type})"
 
     if event_type == "checkout.session.async_payment_failed":
@@ -210,10 +224,16 @@ async def _apply_webhook_event_once(session: AsyncSession, settings: StripeSetti
 
         # Stripe delivers out of order, and one customer can hold more than one
         # subscription over time: the end of an old one must not downgrade an org
-        # that has already moved to a newer one.
+        # that has already moved to a newer one (or a paid one-time 12-week pilot).
         subscription_id = str(obj.get("id") or "")
+        status = str(obj.get("status") or "")
+        if org.plan == "pilot_12w" and not org.stripe_subscription_id:
+            if event_type == "customer.subscription.deleted" or status not in ("active", "trialing"):
+                return (
+                    f"ignored {event_type}: org {org.id} is on a one-time pilot_12w term "
+                    f"with no matching recurring subscription"
+                )
         if subscription_id and org.stripe_subscription_id and subscription_id != org.stripe_subscription_id:
-            status = str(obj.get("status") or "")
             if event_type == "customer.subscription.deleted" or status not in ("active", "trialing"):
                 return (
                     f"ignored {event_type}: subscription {subscription_id} is not the org's "
@@ -225,7 +245,6 @@ async def _apply_webhook_event_once(session: AsyncSession, settings: StripeSetti
             org.stripe_subscription_id = None
             return f"org {org.id}: plan -> {plans.DEFAULT_PLAN} (subscription deleted)"
 
-        status = str(obj.get("status") or "")
         items = ((obj.get("items") or {}).get("data")) or []
         first = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
         price = first.get("price") or {}

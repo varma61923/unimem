@@ -954,11 +954,15 @@ def grade_answer(
         judge_costs.append(c)
         return resp, usage
 
+    extra_grade_kwargs: dict[str, Any] = {}
+    if judge_inst.name == "locomo":
+        extra_grade_kwargs["answer_model"] = ans_model
     grade_res = judge_inst.grade(
         question,
         ans_text,
         complete_fn=judge_complete,
         model=j_model,
+        **extra_grade_kwargs,
     )
 
     ans_in_tok = ans_usage.get("input_tokens") or ans_usage.get("prompt_tokens") or 0
@@ -966,10 +970,26 @@ def grade_answer(
     j_lat_total = sum(judge_latencies)
     j_cost_total = sum(judge_costs)
 
+    from benchmarks.judges.exact import normalize as _norm_ans
+    from benchmarks.judges.exact import token_f1 as _token_f1
+    from benchmarks.judges.locomo import _models_match
+
+    raw_golds = question.get("answers")
+    if raw_golds is None:
+        raw_ans = question.get("answer")
+        raw_golds = [raw_ans] if raw_ans is not None else []
+    gold_list = [str(g) for g in raw_golds if g is not None]
+    det_f1 = round(max((_token_f1(ans_text, g) for g in gold_list), default=0.0), 4) if gold_list else None
+    det_em = any(_norm_ans(ans_text) == _norm_ans(g) for g in gold_list) if gold_list else None
+    self_graded = bool(judge_inst.name != "exact" and _models_match(ans_model, j_model))
+
     res = {
         "answer": ans_text.strip(),
         "correct": grade_res.get("correct"),
         "score": grade_res.get("score"),
+        "token_f1": grade_res.get("token_f1", det_f1),
+        "exact_match": grade_res.get("exact_match", det_em),
+        "self_graded": self_graded,
         "answer_tokens_in": ans_in_tok,
         "answer_tokens_out": ans_out_tok,
         "context_tokens": text_tokens(context, tokenizer) if tokenizer else tokens(context),
@@ -1157,6 +1177,20 @@ def run(args) -> dict:
     context_completeness_enabled = bool(getattr(args, "context_completeness", False))
     context_completeness_model = getattr(args, "completeness_model", None) or j_model
     ans_model = getattr(args, "answer_model", None) or os.environ.get("UNIMEM_LLM_MODEL") or "claude-sonnet-5"
+    from benchmarks.judges.locomo import _models_match
+
+    self_graded = bool(args.answer and j_name != "exact" and _models_match(ans_model, j_model))
+    if self_graded:
+        if getattr(args, "strict_independent_judge", False):
+            raise ValueError(
+                f"self-grading rejected (--strict-independent-judge): judge_model ({j_model!r}) "
+                f"matches answer_model ({ans_model!r}). Pass a distinct --judge-model."
+            )
+        print(
+            f"[benchmark] warning: self_graded=true (judge_model {j_model!r} == answer_model {ans_model!r}); "
+            "pass --strict-independent-judge with a separate model family for leaderboard parity.",
+            file=sys.stderr,
+        )
 
     judge_inst = None
     cache = None
@@ -1495,6 +1529,7 @@ def run(args) -> dict:
             "judge_profile": getattr(judge_inst, "profile", j_name),
             "judge_model": j_model,
             "answer_model": ans_model,
+            "self_graded": self_graded,
         }
         if args.answer
         else {}
@@ -1849,6 +1884,11 @@ def main(argv=None) -> int:
         "--judge-model",
         default=None,
         help="model used to judge answers (default: the configured judge profile's model)",
+    )
+    p.add_argument(
+        "--strict-independent-judge",
+        action="store_true",
+        help="fail fast instead of warning if --judge-model matches --answer-model",
     )
     p.add_argument(
         "--completeness-model",

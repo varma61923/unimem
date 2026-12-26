@@ -26,6 +26,10 @@ PROVIDERS = {
         "https://graph.microsoft.com",
         "/v1.0/me/drive/items/{resource}?$select=name,@microsoft.graph.downloadUrl",
     ),
+    "sharepoint": (
+        "https://graph.microsoft.com",
+        "/v1.0/sites/{resource}",
+    ),
     "intercom": ("https://api.intercom.io", "/conversations/{resource}"),
     "greenhouse": ("https://harvest.greenhouse.io", "/v1/candidates/{resource}"),
     "confluence": (
@@ -116,6 +120,68 @@ def _gmail(payload) -> str:
     return "\n".join(result) or payload.get("snippet", "")
 
 
+def _validate_ms_download_url(download: str, provider: str) -> None:
+    from unimem import offline
+
+    address = urllib.parse.urlsplit(download)
+    domain = address.hostname or ""
+    if (
+        address.scheme != "https"
+        or address.username
+        or address.password
+        or not any(
+            domain.endswith("." + suffix) or domain == suffix
+            for suffix in ("sharepoint.com", "onedrive.com", "1drv.com")
+        )
+    ):
+        raise ValueError("invalid Microsoft preauthenticated download origin")
+    offline.check_url(download, f"the {provider} download endpoint")
+
+
+def _sanitize_ms_permissions(payload: dict, *, allow_anonymous_links: bool) -> list[dict]:
+    entries = payload.get("value", [])
+    if not isinstance(entries, list):
+        return []
+    out: list[dict] = []
+    for entry in entries[:200]:
+        if not isinstance(entry, dict):
+            continue
+        raw_link = entry.get("link")
+        link: dict = raw_link if isinstance(raw_link, dict) else {}
+        link_scope = str(link.get("scope") or "").strip().lower()
+        if link_scope == "anonymous" and not allow_anonymous_links:
+            raise ValueError(
+                "SharePoint item has an anonymous sharing link; refusing unless allow_anonymous_links=True"
+            )
+        roles = [str(r) for r in (entry.get("roles") or []) if isinstance(r, str)][:10]
+        granted_ids: list[str] = []
+        raw_grants: list[dict] = []
+        raw_granted_v2 = entry.get("grantedToV2")
+        if isinstance(raw_granted_v2, dict):
+            raw_grants.append(raw_granted_v2)
+        identities_v2 = entry.get("grantedToIdentitiesV2")
+        if isinstance(identities_v2, list):
+            raw_grants.extend(g for g in identities_v2[:50] if isinstance(g, dict))
+        for granted_v2 in raw_grants:
+            for key in ("user", "group", "siteGroup", "siteUser"):
+                principal = granted_v2.get(key)
+                if isinstance(principal, dict):
+                    label = principal.get("id") or principal.get("loginName") or principal.get("displayName")
+                    if isinstance(label, str) and label.strip():
+                        entry_label = f"{key}:{label.strip()[:128]}"
+                        if entry_label not in granted_ids:
+                            granted_ids.append(entry_label)
+        out.append(
+            {
+                "id": str(entry.get("id") or "")[:128],
+                "roles": roles,
+                "link_scope": link_scope or None,
+                "granted_to": granted_ids[:25],
+            }
+        )
+    return out
+
+
 def sync(
     root: str,
     provider: str,
@@ -126,6 +192,8 @@ def sync(
     max_pages: int = 10,
     fetch=None,
     replace_snapshot: bool = False,
+    include_permissions: bool = True,
+    allow_anonymous_links: bool = False,
 ) -> dict:
     if provider not in PROVIDERS or not isinstance(resource, str) or not 1 <= len(resource) <= 512 or not token:
         raise ValueError("known provider, bounded resource and operator OAuth token required")
@@ -140,19 +208,32 @@ def sync(
         raise ValueError("max_pages must be in 1-100")
     import re
 
-    encoded = urllib.parse.quote(resource, safe="/" if provider == "github" else "")
+    encoded = urllib.parse.quote(resource, safe="/" if provider in ("github", "sharepoint") else "")
     host, route = PROVIDERS[provider]
+    sp_item_path = ""
     if provider == "github":
         parts = resource.split("/")
         if len(parts) != 2 or not all(
             re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", part) and part not in (".", "..") for part in parts
         ):
             raise ValueError("GitHub provider resource must be owner/repo")
+    elif provider == "sharepoint":
+        parts = resource.split("/")
+        if len(parts) != 3 or not all(
+            re.fullmatch(r"[A-Za-z0-9_.,-]{1,200}", part) and part not in (".", "..") for part in parts
+        ):
+            raise ValueError("SharePoint provider resource must be site_id/drive_id/item_id")
+        site_q, drive_q, item_q = (urllib.parse.quote(part, safe=",.-_") for part in parts)
+        sp_item_path = f"/v1.0/sites/{site_q}/drives/{drive_q}/items/{item_q}"
     elif provider in ("zendesk", "servicenow", "salesforce"):
         if not re.fullmatch(r"[a-zA-Z0-9-]{1,63}", resource):
             raise ValueError("provider resource must be a tenant subdomain")
     base = host.format(resource=encoded)
-    url = base + route.format(resource=encoded)
+    url = base + (
+        f"{sp_item_path}?$select=name,@microsoft.graph.downloadUrl"
+        if provider == "sharepoint"
+        else route.format(resource=encoded)
+    )
     from unimem import offline
 
     offline.check_url(url, "the " + provider + " knowledge connector")
@@ -161,6 +242,16 @@ def sync(
     paths.enforce_boundary(root, statefile)
     opener = urllib.request.build_opener(NoRedirect)
     transport_cursor = [None]
+
+    def _get_json(address: str) -> str:
+        offline.check_url(address, "the " + provider + " knowledge connector")
+        headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
+        req = urllib.request.Request(address, headers=headers)
+        with opener.open(req, timeout=30) as response:
+            data = read_within(response, 8 * 1024 * 1024, 30)
+            if len(data) > 8 * 1024 * 1024:
+                raise ValueError("provider response exceeds 8 MiB")
+            return data.decode("utf-8")
 
     def request(address):
         offline.check_url(address, "the " + provider + " knowledge connector")
@@ -220,22 +311,10 @@ def sync(
                 if len(data) > 8 * 1024 * 1024:
                     raise ValueError("provider content exceeds 8 MiB")
                 text = data.decode("utf-8")
-        if provider == "onedrive":
+        if provider in ("onedrive", "sharepoint"):
             item = json.loads(text)
             download = item.get("@microsoft.graph.downloadUrl", "")
-            address = urllib.parse.urlsplit(download)
-            domain = address.hostname or ""
-            if (
-                address.scheme != "https"
-                or address.username
-                or address.password
-                or not any(
-                    domain.endswith("." + suffix) or domain == suffix
-                    for suffix in ("sharepoint.com", "onedrive.com", "1drv.com")
-                )
-            ):
-                raise ValueError("invalid Microsoft preauthenticated download origin")
-            offline.check_url(download, "the onedrive download endpoint")
+            _validate_ms_download_url(download, provider)
             # The signed download URL needs no OAuth header; never forward the provider token.
             with opener.open(urllib.request.Request(download), timeout=30) as response:
                 data = read_within(response, 8 * 1024 * 1024, 30)
@@ -244,7 +323,19 @@ def sync(
                 text = data.decode("utf-8")
         return text
 
-    fetch = fetch or request
+    fetch_fn = fetch or request
+    permission_metadata: list[dict] | None = None
+    if provider == "sharepoint" and include_permissions:
+        perms_url = base + sp_item_path + "/permissions"
+        raw_perms = fetch_fn(perms_url) if fetch is not None else _get_json(perms_url)
+        perms_payload = json.loads(raw_perms) if isinstance(raw_perms, str) else raw_perms
+        if isinstance(perms_payload, dict) and ("error" in perms_payload or perms_payload.get("ok") is False):
+            raise ValueError("SharePoint rejected permissions read request")
+        permission_metadata = _sanitize_ms_permissions(
+            perms_payload if isinstance(perms_payload, dict) else {},
+            allow_anonymous_links=allow_anonymous_links,
+        )
+
     written, pages = 0, 0
     with _jsonl.locked(statefile):
         try:
@@ -270,12 +361,14 @@ def sync(
                 cur_parts.path == f"/repos/{encoded}" or cur_parts.path.startswith(f"/repos/{encoded}/")
             ):
                 raise ValueError("GitHub provider cursor left the pinned repository")
+            if provider == "sharepoint" and cur_parts.path != sp_item_path:
+                raise ValueError("SharePoint provider cursor left the pinned item")
             transport_cursor[0] = None
-            raw = fetch(current)
+            raw = fetch_fn(current)
             # Downloaded documents are content, even when their text is valid JSON.
             payload = (
                 raw
-                if provider in ("drive", "onedrive")
+                if provider in ("drive", "onedrive", "sharepoint")
                 else json.loads(raw)
                 if raw.lstrip().startswith(("{", "["))
                 else raw
@@ -287,7 +380,13 @@ def sync(
             text = _gmail(payload) if provider == "gmail" else _text(payload)
             generation = state.get("generation", "") if replace_snapshot else ""
             if replace_snapshot and hashlib.sha256(text.encode()).hexdigest() == state.get("snapshot_digest"):
-                return {"provider": provider, "facts_written": 0, "pages": 1, "pending": False}
+                out_noop = {"provider": provider, "facts_written": 0, "pages": 1, "pending": False}
+                if provider == "sharepoint":
+                    out_noop.update(
+                        permission_mode="read_only_acl_metadata" if include_permissions else "owner_scope_only",
+                        acl_enforced_at_query_time=False,
+                    )
+                return out_noop
 
             def source_identity(chunk):
                 return (
@@ -300,6 +399,14 @@ def sync(
                 snapshot_sources.add(source_identity(text[offset : offset + 20000]))
             digest = hashlib.sha256(text.encode()).hexdigest()
             if (replace_snapshot or digest not in digests) and text.strip():
+                extra_meta: dict = {"scopes": context}
+                if provider == "sharepoint":
+                    extra_meta["permission_mode"] = (
+                        "read_only_acl_metadata" if include_permissions else "owner_scope_only"
+                    )
+                    extra_meta["acl_enforced_at_query_time"] = False
+                    if permission_metadata is not None:
+                        extra_meta["source_permissions"] = permission_metadata
                 # Preserve source snapshots; facts inherit their authenticated external origin.
                 for offset in range(0, len(text), 20000):
                     chunk = text[offset : offset + 20000]
@@ -312,7 +419,7 @@ def sync(
                             solution="Read-only provider evidence; no task outcome asserted",
                             tags=["knowledge-source"],
                             trace_id=source_id,
-                            extra={"scopes": context},
+                            extra=extra_meta,
                         )
                         for start in range(0, len(chunk), hierarchical.MAX_STATEMENT_CHARS):
                             paragraph = chunk[start : start + hierarchical.MAX_STATEMENT_CHARS]
@@ -344,7 +451,7 @@ def sync(
             current, pages = next_url, pages + 1
         # No watermark is advanced when a page or extraction failed.
         if replace_snapshot:
-            if current or provider not in ("drive", "onedrive"):
+            if current or provider not in ("drive", "onedrive", "sharepoint"):
                 raise ValueError("snapshot replacement requires a complete single-document read")
             for source_id in set(state.get("sources", [])) - snapshot_sources:
                 hierarchical.retire_source(root, source_id, keep=set())
@@ -361,4 +468,10 @@ def sync(
                 "sources": sorted(snapshot_sources),
             },
         )
-    return {"provider": provider, "facts_written": written, "pages": pages, "pending": bool(current)}
+    out = {"provider": provider, "facts_written": written, "pages": pages, "pending": bool(current)}
+    if provider == "sharepoint":
+        out["permission_mode"] = "read_only_acl_metadata" if include_permissions else "owner_scope_only"
+        out["acl_enforced_at_query_time"] = False
+        if permission_metadata is not None:
+            out["permissions_count"] = len(permission_metadata)
+    return out

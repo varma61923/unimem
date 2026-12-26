@@ -1,9 +1,8 @@
-FROM cgr.dev/chainguard/python:latest-dev@sha256:db6cb493d69285a0f262ada9c15f64374b82ccd9506752384dd5a74c8b704abe AS builder
+FROM cgr.dev/chainguard/python:latest-dev@sha256:d810424026be55b9c07a3fa366a0910c3c2d27a90e8c81b4cd1f64c80b8d037d AS builder
 
 USER root
 
-ENV PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_DEFAULT_TIMEOUT=30 \
     PIP_RETRIES=3
 
@@ -13,8 +12,11 @@ RUN apk add --no-cache build-base binutils \
 WORKDIR /build
 ARG UNIMEM_VENDOR_LICENSE_PUBLIC_KEY=""
 ARG UNIMEM_REQUIRE_LICENSE_AUTHORITY=0
+ARG UNIMEM_CYTHON_OPT=1
+ENV UNIMEM_CYTHON_OPT="${UNIMEM_CYTHON_OPT}"
 COPY hub/requirements.txt hub/requirements-lock.txt ./hub/
-RUN pip --python /venv/bin/python install -r hub/requirements.txt -c hub/requirements-lock.txt \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip --python /venv/bin/python install -r hub/requirements.txt -c hub/requirements-lock.txt \
     && pip --python /venv/bin/python install --target=/compiler-tools "Cython>=3.1,<4.0" "setuptools>=84.2.1" "wheel>=0.46,<1.0"
 
 COPY hub/ /build/app/hub/
@@ -53,7 +55,7 @@ RUN if [ -n "$UNIMEM_VENDOR_LICENSE_PUBLIC_KEY" ]; then \
         --allow-shim __main__.py \
     && chmod -R u=rwX,go=rX /build/app /venv
 
-FROM cgr.dev/chainguard/python:latest@sha256:7eb1dd3d8c89dddc1d6076cd6e200ee8b25dcbc2e4090ba02845f70f0bb39c5a AS runtime
+FROM cgr.dev/chainguard/python:latest@sha256:e4f5806c31dcca9ad007ed4a938c2631db164e0e8947a20e086607ca772c668f AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

@@ -28,9 +28,16 @@ from unimem.frontmatter import FrontmatterError
 def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "pilot",
-        help="Run the 30-day pilot report end to end: map the issues into a taxonomy, "
-        "check reinforcement progress, measure what changed, and give a yes/no on "
-        "whether UniMem is fixing the issues worth fixing.",
+        help="Run the pilot report, verify live webhook connectors (Zendesk/Intercom/GitHub), "
+        "or generate a dated, signed live-outcome proof report covering Time, Cost, Risk, and CX.",
+    )
+    p.add_argument(
+        "pilot_action",
+        nargs="?",
+        choices=("verify-connector", "report", "zendesk-ingest"),
+        default=None,
+        help="Optional live-pilot action: 'verify-connector', 'zendesk-ingest', or 'report'. "
+        "Omit for legacy store report.",
     )
     p.add_argument("--agent-type", default=None)
     p.add_argument("--similarity-threshold", type=_similarity_threshold, default=0.3)
@@ -42,7 +49,150 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--json", action="store_true")
     p.add_argument("--html", action="store_true", help="Write HTML to memory/benchmark_reports/")
     p.add_argument("--dest", default=None)
+    # Live-pilot options (used with verify-connector / zendesk-ingest / report)
+    p.add_argument("--connector", choices=("zendesk", "intercom", "github"), default=None)
+    p.add_argument("--payload", default=None, help="Path to raw webhook JSON payload file.")
+    p.add_argument("--headers", default=None, help="Path to JSON object of webhook HTTP headers.")
+    p.add_argument("--secret", default=None, help="Webhook signing secret (prefer --secret-env).")
+    p.add_argument("--secret-env", default=None, help="Environment variable holding webhook signing secret.")
+    p.add_argument("--events", default=None, help="Path to JSONL file of Zendesk ticket event payloads.")
+    p.add_argument("--window-days", type=float, default=7.0, help="Observation window (days) for reopen/escalation.")
+    p.add_argument(
+        "--escalation-tags",
+        default=None,
+        help="Comma-separated Zendesk tags treated as escalations (default: escalated,tier2,tier3).",
+    )
+    p.add_argument(
+        "--escalate-on-urgent",
+        action="store_true",
+        help="Treat priority changes to URGENT inside the window as escalations.",
+    )
+    p.add_argument("--as-of", default=None, help="Optional ISO-8601 UTC cutoff timestamp for Zendesk replay.")
+    p.add_argument("--workflow", default="live-workflow", help="Workflow name for the proof report.")
+    p.add_argument("--source-mode", choices=("live", "simulated"), default="live")
+    p.add_argument("--telemetry", default=None, help="Optional JSONL file of per-task Time/Cost/CX telemetry.")
+    p.add_argument("--date-start", default=None)
+    p.add_argument("--date-end", default=None)
+    p.add_argument("--out-json", default=None, help="Write signed proof envelope JSON to path.")
+    p.add_argument("--out-md", default=None, help="Write plain-English proof report Markdown to path.")
+    p.add_argument("--signing-key", default=None, help="Optional Ed25519 private PEM file to sign the report.")
     p.set_defaults(func=run)
+
+
+def _load_telemetry_jsonl(path: str | None) -> list[dict]:
+    if not path:
+        return []
+    rows: list[dict] = []
+    with open(path, encoding="utf-8") as fh:
+        for line_no, line in enumerate(fh, start=1):
+            text = line.strip()
+            if not text:
+                continue
+            try:
+                item = json.loads(text)
+            except ValueError as exc:
+                raise ValueError(f"malformed telemetry JSONL at line {line_no}: {exc}") from None
+            if not isinstance(item, dict):
+                raise ValueError(f"telemetry JSONL line {line_no} must be a JSON object")
+            rows.append(item)
+    return rows
+
+
+def _run_verify_connector(args: argparse.Namespace) -> int:
+    from unimem import pilot_live
+
+    if not args.connector or not args.payload or not args.headers:
+        print("[unimem] verify-connector requires --connector, --payload, and --headers.", file=sys.stderr)
+        return 2
+    secret = args.secret or (os.environ.get(args.secret_env, "") if args.secret_env else "")
+    if not secret:
+        print("[unimem] provide webhook signing secret via --secret-env (preferred) or --secret.", file=sys.stderr)
+        return 2
+    if args.secret:
+        print(
+            "[unimem] warning: passing --secret on CLI exposes it to process listings; prefer --secret-env.",
+            file=sys.stderr,
+        )
+    try:
+        with open(args.payload, "rb") as fh:
+            body = fh.read(pilot_live.MAX_WEBHOOK_BYTES + 1)
+        with open(args.headers, encoding="utf-8") as fh:
+            headers = json.load(fh)
+        result = pilot_live.verify_connector_event(args.connector, headers, body, secret)
+    except (OSError, ValueError) as exc:
+        print(f"[unimem] connector verification failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def _run_zendesk_ingest(args: argparse.Namespace) -> int:
+    from unimem import pilot_live
+
+    if not args.events:
+        print("[unimem] zendesk-ingest requires --events PATH (JSONL of Zendesk event objects).", file=sys.stderr)
+        return 2
+    root = paths.resolve_root(args.dest)
+    try:
+        events = _load_telemetry_jsonl(args.events)
+        tags = [t.strip() for t in args.escalation_tags.split(",") if t.strip()] if args.escalation_tags else None
+        as_of = None
+        if args.as_of:
+            as_of = datetime.datetime.fromisoformat(args.as_of.replace("Z", "+00:00"))
+        summary = pilot_live.replay_zendesk_events(
+            root,
+            events,
+            window_days=args.window_days,
+            escalation_tags=tags,
+            escalate_on_urgent=bool(args.escalate_on_urgent),
+            as_of=as_of,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"[unimem] zendesk-ingest failed: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def _run_live_report(args: argparse.Namespace) -> int:
+    from unimem import pilot_live
+
+    root = paths.resolve_root(args.dest)
+    try:
+        telemetry_rows = _load_telemetry_jsonl(args.telemetry)
+        key_bytes = None
+        if args.signing_key:
+            with open(args.signing_key, "rb") as fh:
+                key_bytes = fh.read()
+        envelope = pilot_live.build_live_proof_report(
+            root,
+            workflow=args.workflow,
+            source_mode=args.source_mode,
+            telemetry_rows=telemetry_rows,
+            date_start=args.date_start,
+            date_end=args.date_end,
+            signing_key_pem=key_bytes,
+        )
+    except ValueError as exc:
+        print(f"[unimem] pilot report refused: {exc}", file=sys.stderr)
+        return 2
+    markdown = pilot_live.render_live_proof_markdown(envelope)
+    if args.out_json:
+        parent = os.path.dirname(os.path.abspath(args.out_json))
+        os.makedirs(parent, exist_ok=True)
+        with open(args.out_json, "w", encoding="utf-8") as fh:
+            json.dump(envelope, fh, indent=2)
+            fh.write("\n")
+    if args.out_md:
+        parent = os.path.dirname(os.path.abspath(args.out_md))
+        os.makedirs(parent, exist_ok=True)
+        with open(args.out_md, "w", encoding="utf-8") as fh:
+            fh.write(markdown)
+    if args.json:
+        print(json.dumps(envelope, indent=2))
+    else:
+        print(markdown)
+    return 0
 
 
 def _load_pilot_metrics(root: str, agent_type: str | None) -> dict | None:
@@ -84,6 +234,13 @@ def _load_traces(root: str) -> list[tuple[str, dict]]:
 
 
 def run(args: argparse.Namespace) -> int:
+    action = getattr(args, "pilot_action", None)
+    if action == "verify-connector":
+        return _run_verify_connector(args)
+    if action == "zendesk-ingest":
+        return _run_zendesk_ingest(args)
+    if action == "report":
+        return _run_live_report(args)
     if args.json and args.html:
         print("[unimem] --json and --html are mutually exclusive.", file=sys.stderr)
         return 2

@@ -119,7 +119,15 @@ def parse_response(raw: str) -> dict[str, Any]:
 
     if parsed_json is not None:
         raw_label = str(parsed_json.get("label", "")).strip().upper()
-        explanation = str(parsed_json.get("explanation", parsed_json.get("reason", ""))).strip()
+        explanation = str(
+            parsed_json.get("explanation", parsed_json.get("reason", parsed_json.get("reasoning", "")))
+        ).strip()
+        if not raw_label and len(parsed_json) == 1:
+            only_key, only_val = next(iter(parsed_json.items()))
+            candidate = str(only_val).strip().upper()
+            if candidate in ("CORRECT", "WRONG"):
+                raw_label = candidate
+                explanation = explanation or str(only_key).strip()
         correct = raw_label == "CORRECT"
         return {
             "label": "CORRECT" if correct else ("WRONG" if raw_label == "WRONG" else raw_label),
@@ -135,14 +143,21 @@ def parse_response(raw: str) -> dict[str, Any]:
         correct = val == "CORRECT"
         return {"label": val, "correct": correct, "explanation": "", "raw": raw}
 
-    # Final fallback: text ending or presence
-    clean_upper = text.upper()
+    # Final fallback: fail closed on ambiguous prose (never match "not correct").
+    stripped = text.upper().rstrip(".! \n\t")
     if (
-        clean_upper.startswith("CORRECT")
-        or clean_upper.endswith("CORRECT")
-        or "LABEL: CORRECT" in clean_upper
-        or '"CORRECT"' in clean_upper
-        or "CORRECT" in clean_upper.split()
+        stripped.startswith("WRONG")
+        or stripped.endswith("WRONG")
+        or "LABEL: WRONG" in stripped
+        or '"WRONG"' in stripped
+        or "NOT CORRECT" in stripped
+    ):
+        return {"label": "WRONG", "correct": False, "explanation": "", "raw": raw}
+    if (
+        stripped.startswith("CORRECT")
+        or stripped.endswith("CORRECT")
+        or "LABEL: CORRECT" in stripped
+        or '"CORRECT"' in stripped
     ):
         return {"label": "CORRECT", "correct": True, "explanation": "", "raw": raw}
 
@@ -152,6 +167,21 @@ def parse_response(raw: str) -> dict[str, Any]:
 def score(response: str) -> float:
     """Return numeric score 1.0 (CORRECT) or 0.0 (WRONG)."""
     return 1.0 if parse_response(response)["correct"] else 0.0
+
+
+_DATE_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
+
+
+def _canonical_model_id(name: str | None) -> str:
+    clean = str(name or "").strip().lower()
+    if "/" in clean:
+        clean = clean.rsplit("/", 1)[-1]
+    return _DATE_SUFFIX.sub("", clean)
+
+
+def _models_match(answer_model: str | None, judge_model: str | None) -> bool:
+    a, j = _canonical_model_id(answer_model), _canonical_model_id(judge_model)
+    return bool(a and j and a == j)
 
 
 class LoCoMoJudge:
@@ -192,9 +222,15 @@ class LoCoMoJudge:
         category: int | str | None = None,
         complete_fn: Callable[[str], tuple[str, dict]] | None = None,
         model: str | None = None,
+        answer_model: str | None = None,
+        strict_independent_judge: bool = False,
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Grade a candidate answer against LoCoMo reference data."""
+        import sys
+
+        from benchmarks.judges.exact import normalize, token_f1
+
         if isinstance(question, dict):
             q_text = question.get("question", "")
             gold_text = str(question.get("answer", ""))
@@ -204,15 +240,34 @@ class LoCoMoJudge:
             gold_text = str(kwargs.get("gold", kwargs.get("golden_answer", "")))
             cat = category if category is not None else kwargs.get("category")
 
+        judge_model = model or self.model
+        self_graded = _models_match(answer_model, judge_model)
+        if self_graded:
+            if strict_independent_judge:
+                raise ValueError(
+                    f"self-grading rejected: judge_model ({judge_model!r}) matches answer_model ({answer_model!r}). "
+                    "Specify a different --judge-model from an independent provider."
+                )
+            print(
+                f"[benchmark] warning: self_graded=true (judge_model {judge_model!r} == answer_model {answer_model!r})",
+                file=sys.stderr,
+            )
+
+        det_f1 = round(token_f1(answer, gold_text), 4)
+        det_em = normalize(answer) == normalize(gold_text)
+
         # Exclude category 5 if specified
         if cat is not None and not is_scorable_category(cat):
             return {
                 "answer": answer.strip(),
                 "correct": None,
                 "score": None,
+                "token_f1": det_f1,
+                "exact_match": det_em,
+                "self_graded": self_graded,
                 "excluded": True,
                 "category": cat,
-                "model": model or self.model,
+                "model": judge_model,
             }
 
         prompt = self.format_prompt(
@@ -227,7 +282,7 @@ class LoCoMoJudge:
             cfg = (
                 llm.Config(
                     provider="openai-compatible",
-                    model=model or self.model,
+                    model=judge_model,
                     api_key=llm.load_config().api_key if hasattr(llm, "load_config") else "",
                 )
                 if model
@@ -244,11 +299,14 @@ class LoCoMoJudge:
             "answer": answer.strip(),
             "correct": parsed["correct"],
             "score": numeric_score,
+            "token_f1": det_f1,
+            "exact_match": det_em,
+            "self_graded": self_graded,
             "label": parsed["label"],
             "explanation": parsed.get("explanation", ""),
             "raw_response": raw_response.strip(),
             "category": cat,
             "excluded": False,
-            "model": model or self.model,
+            "model": judge_model,
             "usage": usage,
         }

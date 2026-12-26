@@ -182,7 +182,12 @@ def load_config() -> Config:
         )
     if not api_key and provider not in _CLOUD_PROVIDERS and not ollama_alias and LLM_CREDENTIALS.get(provider, True):
         raise LLMUnavailable("UNIMEM_LLM_API_KEY is not set -- no LLM-assisted draft is possible.")
-    model = _configuration_getenv("UNIMEM_LLM_MODEL", "").strip() or ("gpt-4.1-mini" if openai_alias else DEFAULT_MODEL)
+    raw_model = _configuration_getenv("UNIMEM_LLM_MODEL", "").strip()
+    if provider == "gemini" and not raw_model:
+        raise LLMUnavailable(
+            "UNIMEM_LLM_PROVIDER=gemini requires UNIMEM_LLM_MODEL (e.g. gemini-2.5-flash or gemma-4-31b-it)."
+        )
+    model = raw_model or ("gpt-4.1-mini" if openai_alias else DEFAULT_MODEL)
     cache_namespace = _configuration_getenv("UNIMEM_LLM_CACHE_NAMESPACE", "").strip() or None
     if provider in _CLOUD_PROVIDERS:
         model = _configuration_getenv("UNIMEM_LLM_MODEL", "").strip()
@@ -387,8 +392,16 @@ def _call_anthropic(config: Config, prompt: str) -> tuple[str, dict]:
     return _anthropic_result(data)
 
 
+_GEMINI_THINKING_LEVELS = frozenset({"MINIMAL", "LOW", "MEDIUM", "HIGH"})
+
+
 def gemini_request(
-    config: Config, prompt: str, *, max_tokens: int = GEMINI_MAX_TOKENS, temperature: float = 0.0
+    config: Config,
+    prompt: str,
+    *,
+    max_tokens: int = GEMINI_MAX_TOKENS,
+    temperature: float = 0.0,
+    thinking_level: str | None = None,
 ) -> tuple[str, dict, dict]:
     """(url, headers, payload) for Google AI's generateContent (Gemini and Gemma models)."""
     from urllib.parse import quote
@@ -396,12 +409,23 @@ def gemini_request(
     base = (config.base_url or _GEMINI_BASE_URL).rstrip("/")
     url = f"{base}/models/{quote(config.model, safe='-._')}:generateContent"
     headers = {"x-goog-api-key": config.api_key, "content-type": "application/json"}
+    thinking: dict[str, object] = {"includeThoughts": False}
+    raw_level = (
+        thinking_level if thinking_level is not None else _configuration_getenv("UNIMEM_GEMINI_THINKING_LEVEL", "")
+    )
+    level = str(raw_level).strip().upper()
+    if level:
+        if level not in _GEMINI_THINKING_LEVELS:
+            raise LLMUnavailable(
+                f"UNIMEM_GEMINI_THINKING_LEVEL={raw_level!r} must be one of {sorted(_GEMINI_THINKING_LEVELS)}."
+            )
+        thinking["thinkingLevel"] = level
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": temperature,
             "maxOutputTokens": max_tokens,
-            "thinkingConfig": {"includeThoughts": False},
+            "thinkingConfig": thinking,
         },
     }
     return url, headers, payload
@@ -415,10 +439,11 @@ def gemini_parse(data: dict) -> tuple[str, dict]:
     if not candidates:
         reason = _response_object(data.get("promptFeedback"), "promptFeedback").get("blockReason") or "no candidates"
         raise LLMUnavailable(f"Gemini returned no answer ({reason})")
-    content = _response_object(candidates[0].get("content"), "content")
+    first = _response_object(candidates[0], "candidate")
+    content = _response_object(first.get("content"), "content")
     parts = _response_blocks(content.get("parts"), "parts")
     text = "".join(_response_text(p.get("text", "")) for p in parts if not p.get("thought"))
-    if not text.strip() and candidates[0].get("finishReason") == "MAX_TOKENS":
+    if not text.strip() and first.get("finishReason") == "MAX_TOKENS":
         raise LLMUnavailable("Gemini spent its whole output budget thinking; raise the output cap")
     usage = _response_object(data.get("usageMetadata"), "usageMetadata")
     thoughts = _token_count(usage, "thoughtsTokenCount") or 0

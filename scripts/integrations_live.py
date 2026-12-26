@@ -77,7 +77,11 @@ def wait_ready(name, url, timeout_s=180):
 
 
 def compose(args, **kw):
-    return run(["docker", "compose", "-f", str(COMPOSE), *args], cwd=ROOT / "deploy", **kw)
+    extra: list[str] = []
+    override = os.environ.get("UNIMEM_LIVE_COMPOSE_OVERRIDE", "").strip()
+    if override:
+        extra = ["-f", override]
+    return run(["docker", "compose", "-f", str(COMPOSE), *extra, *args], cwd=ROOT / "deploy", **kw)
 
 
 def main() -> int:
@@ -111,7 +115,8 @@ def main() -> int:
     # 1. Deployment ------------------------------------------------------------
     if not args.no_up:
         print("== building and starting the integrations deployment ==", flush=True)
-        built = compose(["build"], timeout=1800)
+        build_services = os.environ.get("UNIMEM_LIVE_BUILD_SERVICES", "").split()
+        built = compose(["build", *build_services], timeout=1800)
         if built.returncode != 0:
             print(built.stdout[-3000:] if built.stdout else "", built.stderr[-3000:] if built.stderr else "")
             print("FATAL: compose build failed")

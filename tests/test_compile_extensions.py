@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from scripts import compile_extensions as ce
 
 
@@ -127,3 +129,13 @@ def test_every_engine_module_loaded_by_path_or_run_as_a_script_gets_a_trampoline
     reference = {path.name for path in (root / "reference").glob("*.py")}
     assert reference <= ce.UNIMEM_RUNNABLE_MODULES
     assert runnable <= ce.UNIMEM_RUNNABLE_MODULES, sorted(runnable - ce.UNIMEM_RUNNABLE_MODULES)
+
+
+def test_invalid_cython_opt_level_is_rejected(tmp_path, monkeypatch):
+    pkg = tmp_path / "unimem"
+    pkg.mkdir()
+    src = pkg / "mod.py"
+    src.write_text("X = 1\n", encoding="utf-8")
+    monkeypatch.setenv("UNIMEM_CYTHON_OPT", "invalid")
+    with pytest.raises(ValueError, match="UNIMEM_CYTHON_OPT"):
+        ce.build_cython_extensions(pkg, [("unimem.mod", src)])

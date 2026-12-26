@@ -99,6 +99,18 @@ def test_gemini_uses_retrieval_task_types_and_the_key_header(monkeypatch):
     assert doc["requests"][0]["outputDimensionality"] == 768
 
 
+def test_gemini_rejects_malformed_embeddings_payload(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "g-test")
+    with pytest.raises(embeddings.EmbeddingError, match="invalid embeddings payload"):
+        embeddings.provider(
+            "gemini:gemini-embedding-001", post=_Recorder(lambda url, p: {"embeddings": {"bad": True}})
+        ).embed(["doc"], query=False)
+    with pytest.raises(embeddings.EmbeddingError, match="invalid embedding entry"):
+        embeddings.provider(
+            "gemini:gemini-embedding-001", post=_Recorder(lambda url, p: {"embeddings": [{"values": "nope"}]})
+        ).embed(["doc"], query=False)
+
+
 def test_voyage_cohere_and_ollama_shapes(monkeypatch):
     monkeypatch.setenv("VOYAGE_API_KEY", "v")
     monkeypatch.setenv("COHERE_API_KEY", "c")

@@ -344,6 +344,9 @@ def _default_stripe_settings() -> StripeSettings:
         webhook_secret=config.stripe_webhook_secret,
         price_team=config.stripe_price_team,
         price_scale=config.stripe_price_scale,
+        price_growth=config.stripe_price_growth,
+        price_enterprise=config.stripe_price_enterprise,
+        price_pilot_12w=config.stripe_price_pilot_12w,
     )
 
 
