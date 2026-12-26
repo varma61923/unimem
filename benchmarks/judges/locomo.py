@@ -119,7 +119,15 @@ def parse_response(raw: str) -> dict[str, Any]:
 
     if parsed_json is not None:
         raw_label = str(parsed_json.get("label", "")).strip().upper()
-        explanation = str(parsed_json.get("explanation", parsed_json.get("reason", ""))).strip()
+        explanation = str(
+            parsed_json.get("explanation", parsed_json.get("reason", parsed_json.get("reasoning", "")))
+        ).strip()
+        if not raw_label and len(parsed_json) == 1:
+            only_key, only_val = next(iter(parsed_json.items()))
+            candidate = str(only_val).strip().upper()
+            if candidate in ("CORRECT", "WRONG"):
+                raw_label = candidate
+                explanation = explanation or str(only_key).strip()
         correct = raw_label == "CORRECT"
         return {
             "label": "CORRECT" if correct else ("WRONG" if raw_label == "WRONG" else raw_label),
@@ -135,14 +143,21 @@ def parse_response(raw: str) -> dict[str, Any]:
         correct = val == "CORRECT"
         return {"label": val, "correct": correct, "explanation": "", "raw": raw}
 
-    # Final fallback: text ending or presence
-    clean_upper = text.upper()
+    # Final fallback: fail closed on ambiguous prose (never match "not correct").
+    stripped = text.upper().rstrip(".! \n\t")
     if (
-        clean_upper.startswith("CORRECT")
-        or clean_upper.endswith("CORRECT")
-        or "LABEL: CORRECT" in clean_upper
-        or '"CORRECT"' in clean_upper
-        or "CORRECT" in clean_upper.split()
+        stripped.startswith("WRONG")
+        or stripped.endswith("WRONG")
+        or "LABEL: WRONG" in stripped
+        or '"WRONG"' in stripped
+        or "NOT CORRECT" in stripped
+    ):
+        return {"label": "WRONG", "correct": False, "explanation": "", "raw": raw}
+    if (
+        stripped.startswith("CORRECT")
+        or stripped.endswith("CORRECT")
+        or "LABEL: CORRECT" in stripped
+        or '"CORRECT"' in stripped
     ):
         return {"label": "CORRECT", "correct": True, "explanation": "", "raw": raw}
 

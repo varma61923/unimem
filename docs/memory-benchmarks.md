@@ -99,6 +99,8 @@ python benchmarks/conversation_bench.py --dataset locomo --data data/benchmarks/
 python benchmarks/conversation_bench.py --dataset locomo --data data/benchmarks/locomo10.json \
   --limit 100 --budget 6000 --adaptive-budget --max-budget 16000 --answer \
   --answer-model gemma-4-31b-it --judge-model gpt-4o --strict-independent-judge
+# Tip for Google AI Gemma 4 / free-tier runs: set UNIMEM_GEMINI_THINKING_LEVEL=MINIMAL
+# (avoids hidden thinking-token latency) and UNIMEM_BENCH_INPUT_TPM=16000.
 
 # 2. Causal stale/harmful memory poisoning comparison (offline, deterministic):
 python -m benchmarks.poison_compare --seeds 3 --occasions 2000 --vendor mem0 --vendor zep

@@ -38,10 +38,27 @@ def test_request_shape_and_key_requirement(monkeypatch):
     with pytest.raises(llm.LLMUnavailable):
         llm.load_config()
     monkeypatch.setenv("UNIMEM_LLM_API_KEY", "k")
+    monkeypatch.delenv("UNIMEM_GEMINI_THINKING_LEVEL", raising=False)
     cfg = llm.load_config()
     url, headers, payload = llm.gemini_request(cfg, "hi", max_tokens=64)
     assert url.endswith("/models/gemma-4-31b-it:generateContent") and headers["x-goog-api-key"] == "k"
     assert payload["generationConfig"]["maxOutputTokens"] == 64
+    assert "thinkingLevel" not in payload["generationConfig"]["thinkingConfig"]
+
+    monkeypatch.setenv("UNIMEM_GEMINI_THINKING_LEVEL", "minimal")
+    _, _, payload_min = llm.gemini_request(cfg, "hi", max_tokens=64)
+    assert payload_min["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "MINIMAL"
+
+    monkeypatch.setenv("UNIMEM_GEMINI_THINKING_LEVEL", "bogus")
+    with pytest.raises(llm.LLMUnavailable, match="UNIMEM_GEMINI_THINKING_LEVEL"):
+        llm.gemini_request(cfg, "hi", max_tokens=64)
+
+    with pytest.raises(llm.LLMUnavailable, match="candidate"):
+        llm.gemini_parse({"candidates": ["not-an-object"]})
+
+    monkeypatch.delenv("UNIMEM_LLM_MODEL", raising=False)
+    with pytest.raises(llm.LLMUnavailable, match="UNIMEM_LLM_MODEL"):
+        llm.load_config()
 
 
 class _Opener:
