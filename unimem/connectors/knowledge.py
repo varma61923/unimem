@@ -146,7 +146,8 @@ def _sanitize_ms_permissions(payload: dict, *, allow_anonymous_links: bool) -> l
     for entry in entries[:200]:
         if not isinstance(entry, dict):
             continue
-        link = entry.get("link") if isinstance(entry.get("link"), dict) else {}
+        raw_link = entry.get("link")
+        link: dict = raw_link if isinstance(raw_link, dict) else {}
         link_scope = str(link.get("scope") or "").strip().lower()
         if link_scope == "anonymous" and not allow_anonymous_links:
             raise ValueError(
@@ -155,8 +156,9 @@ def _sanitize_ms_permissions(payload: dict, *, allow_anonymous_links: bool) -> l
         roles = [str(r) for r in (entry.get("roles") or []) if isinstance(r, str)][:10]
         granted_ids: list[str] = []
         raw_grants: list[dict] = []
-        if isinstance(entry.get("grantedToV2"), dict):
-            raw_grants.append(entry["grantedToV2"])
+        raw_granted_v2 = entry.get("grantedToV2")
+        if isinstance(raw_granted_v2, dict):
+            raw_grants.append(raw_granted_v2)
         identities_v2 = entry.get("grantedToIdentitiesV2")
         if isinstance(identities_v2, list):
             raw_grants.extend(g for g in identities_v2[:50] if isinstance(g, dict))
