@@ -689,7 +689,13 @@ def send_usage_ping(
         method="POST",
         headers={"Content-Type": "application/json", "User-Agent": f"unimem/{payload['unimem_version']}"},
     )
-    with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310 - scheme validated as https above
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            raise ValueError(f"opt-in usage telemetry refused HTTP redirect ({code})")
+
+    opener = urllib.request.build_opener(_NoRedirect())
+    with opener.open(req, timeout=5) as resp:  # nosec B310 - https-only scheme validated above, redirects blocked
         status_code = getattr(resp, "status", 200)
     if 200 <= int(status_code) < 300:
         if event == "install":

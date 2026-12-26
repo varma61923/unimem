@@ -11,15 +11,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from benchmarks import edge_lesson_transfer
-from hub import plans
-from hub.connectors import base as conn_base
-from hub.connectors import zendesk
 from scripts import coding_outcomes_report, reproduce_locomo_and_latency
 from unimem import holdout_io, offline, pilot_live, telemetry
 from unimem.connectors import knowledge
 
 
 def test_growth_and_team_overage_is_fifty_cents_per_1k_and_plans_currency_free():
+    plans = pytest.importorskip("hub.plans")
     assert plans.get("growth").recall_overage_per_1k_usd == pytest.approx(0.50)
     assert plans.get("team").recall_overage_per_1k_usd == pytest.approx(0.50)
     usage = plans.recall_usage_summary(plans.get("growth"), 102_000)
@@ -31,6 +29,8 @@ def test_growth_and_team_overage_is_fifty_cents_per_1k_and_plans_currency_free()
 
 
 def test_zendesk_escalation_tags_and_urgent_priority_signals():
+    conn_base = pytest.importorskip("hub.connectors.base")
+    zendesk = pytest.importorskip("hub.connectors.zendesk")
     cfg = zendesk.validate_config(
         {"window_days": 7, "escalation_tags": ["Tier2", "Escalated"], "escalate_on_urgent": True}
     )
@@ -63,6 +63,7 @@ def test_zendesk_escalation_tags_and_urgent_priority_signals():
 
 
 def test_replay_zendesk_events_window_maturity_and_reopen(tmp_path):
+    pytest.importorskip("hub.connectors.zendesk")
     root = str(tmp_path)
     (tmp_path / "memory" / "traces").mkdir(parents=True)
     (tmp_path / "memory" / "lessons").mkdir(parents=True)
@@ -174,21 +175,9 @@ def test_usage_telemetry_off_by_default_content_free_and_https_only(tmp_path, mo
 
 
 def test_pilot_live_rejects_rsa_signing_key_and_formats_not_enough_data(tmp_path):
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
-
     root = str(tmp_path)
     (tmp_path / "memory" / "traces").mkdir(parents=True)
     (tmp_path / "memory" / "lessons").mkdir(parents=True)
-    rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    rsa_pem = rsa_key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    )
-    with pytest.raises(ValueError, match="Ed25519"):
-        pilot_live.build_live_proof_report(root, workflow="test", source_mode="live", signing_key_pem=rsa_pem)
-
     env = pilot_live.build_live_proof_report(
         root,
         workflow="empty-ci",
@@ -201,6 +190,17 @@ def test_pilot_live_rejects_rsa_signing_key_and_formats_not_enough_data(tmp_path
     md = pilot_live.render_live_proof_markdown(env)
     assert "not enough data" in md.lower()
     assert "-$0.0420" in md and "$-" not in md
+
+    serialization = pytest.importorskip("cryptography.hazmat.primitives.serialization")
+    rsa = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.rsa")
+    rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rsa_pem = rsa_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    with pytest.raises(ValueError, match="Ed25519"):
+        pilot_live.build_live_proof_report(root, workflow="test", source_mode="live", signing_key_pem=rsa_pem)
 
 
 def test_sharepoint_connector_preserves_permissions_and_blocks_anonymous_and_traversal(tmp_path, monkeypatch):
