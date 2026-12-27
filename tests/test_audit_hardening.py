@@ -150,6 +150,7 @@ def test_hermes_wrap_strips_case_insensitive_closing_tag():
 
 
 def test_signed_results_rejects_non_dict_envelope():
+    pytest.importorskip("cryptography")
     with pytest.raises(ValueError, match="untrusted release signer"):
         signed_results.verify(["not", "a", "dict"], trusted_key="00" * 32)  # type: ignore[arg-type]
 

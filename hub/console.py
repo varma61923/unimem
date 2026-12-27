@@ -3397,7 +3397,13 @@ def add_console_routes(
             return await _webhooks_view(org_id, True, error="events must be text fields")
         chosen_events = [event for event in event_fields if isinstance(event, str)] or None
         actor = audit.actor_for_api_key(str(claims.get("key") or ""))
-        cfg, _ = _write_deps()
+        if config is not None:
+            allowlist = config.webhook_allowlist()
+            allow_insecure = config.webhook_allow_insecure_http
+        else:
+            from hub.config import webhook_policy_from_env
+
+            allowlist, allow_insecure = webhook_policy_from_env()
         async with session_scope(session_factory, org_id=org_id) as session:
             try:
                 endpoint, secret = await events.add_endpoint(
@@ -3407,8 +3413,8 @@ def add_console_routes(
                     events=chosen_events,
                     signing_key=signing_key,
                     cipher=cipher,
-                    allowlist=cfg.webhook_allowlist(),
-                    allow_insecure_http=cfg.webhook_allow_insecure_http,
+                    allowlist=allowlist,
+                    allow_insecure_http=allow_insecure,
                 )
             except events.EventError as exc:
                 return await _webhooks_view(org_id, True, error=str(exc))

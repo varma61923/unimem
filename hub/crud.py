@@ -1897,16 +1897,18 @@ async def confirm_org_deletion(
     from hub import auth
 
     await auth.announce_auth_change(session)
-    # Record org_id=None post-delete: the deleted organization row can no longer
-    # satisfy transparency_heads' FK, and failing here would roll back after Stripe cancel.
+    # Keep org_id on the audit row while skipping transparency_heads append: the
+    # deleted organization row can no longer satisfy transparency_heads' FK, and
+    # failing here would roll back after Stripe cancel.
     await audit.record(
         session,
         actor=actor,
         action="confirm_org_deletion",
-        org_id=None,
+        org_id=org_id,
         target_type="org",
         target_id=org_id,
         summary=f"name={org_name!r} n_traces={n_traces} stripe_subscription_cancelled={had_subscription} irreversible",
+        append_transparency=False,
     )
     return True
 

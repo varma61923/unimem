@@ -1950,16 +1950,18 @@ async def purge_org(
         had_subscription = bool(org.stripe_subscription_id)
         await session.delete(org)
         await auth.announce_auth_change(session)
-        # org_id=None post-delete prevents transparency FK violation rolling back after Stripe cancel.
+        # Keep org_id on the audit row while skipping transparency_heads append
+        # so the FK cannot roll back after Stripe cancellation.
         await audit.record(
             session,
             actor=actor,
             action="purge_org",
-            org_id=None,
+            org_id=org_id,
             target_type="org",
             target_id=org_id,
             summary=f"name={org_name!r} n_traces={len(trace_ids)} "
             f"stripe_subscription_cancelled={had_subscription} irreversible",
+            append_transparency=False,
         )
     print(f"permanently deleted organization {org_id} and all its api_keys/traces/votes.")
     return True
@@ -2582,17 +2584,19 @@ async def webhook_add(
         if org is None:
             print(f"error: no such organization: {org_id}", file=sys.stderr)
             return False
-        cfg = HubConfig.from_env()
+        from hub.config import webhook_policy_from_env
+
+        allowlist, allow_insecure = webhook_policy_from_env()
         try:
             endpoint, secret = await events.add_endpoint(
                 session,
                 org_id,
                 url,
                 events=subscribed,
-                signing_key=cfg.ledger_signing_key,
-                cipher=cfg.cipher(),
-                allowlist=cfg.webhook_allowlist(),
-                allow_insecure_http=cfg.webhook_allow_insecure_http,
+                signing_key=_config_signing_key(),
+                cipher=_config_cipher(),
+                allowlist=allowlist,
+                allow_insecure_http=allow_insecure,
             )
         except events.EventError as exc:
             print(f"error: {exc}", file=sys.stderr)

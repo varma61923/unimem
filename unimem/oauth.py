@@ -218,15 +218,15 @@ class JWKSCache:
             def redirect_request(self, *args, **kwargs):
                 return None
 
-        opener = urllib.request.build_opener(
+        opener = urllib.request.OpenerDirector()
+        for handler in (
             urllib.request.HTTPHandler(),
             urllib.request.HTTPSHandler(),
+            urllib.request.HTTPDefaultErrorHandler(),
+            urllib.request.HTTPErrorProcessor(),
             NoRedirect(),
-        )
-        opener.handlers = [
-            h for h in opener.handlers if not isinstance(h, (urllib.request.FileHandler, urllib.request.FTPHandler))
-        ]
-        opener.handle_open = {k: v for k, v in opener.handle_open.items() if k in ("http", "https")}
+        ):
+            opener.add_handler(handler)
         with opener.open(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout=10) as response:  # nosec B310 - https (or loopback http) checked in OAuthConfig
             require_consistent_content_length(response)
             raw = response.read(MAX_JWKS_BYTES + 1)

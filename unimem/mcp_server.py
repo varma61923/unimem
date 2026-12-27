@@ -1512,7 +1512,7 @@ def build_server(root: str, *, allow_approval: bool = True):
         try:
             with frontmatter.locked(path):
                 fm, body = frontmatter.read(path)
-                if fm.get("status") != "review":
+                if fm.get("status") not in ("review", "draft"):
                     return _err(
                         f"{slug!r} has status {fm.get('status')!r}, not 'review' -- only a "
                         "candidate awaiting review can be drafted."

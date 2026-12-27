@@ -435,3 +435,25 @@ class HubConfig:
             audit_read_access=_env_bool("HUB_AUDIT_READ_ACCESS", default_audit_reads),
             deployment_mode=(_configuration_getenv("HUB_DEPLOYMENT_MODE", "") or "").strip() or "onprem",
         )
+
+
+def webhook_policy_from_env():
+    """Read only webhook egress allowlist settings without requiring HUB_DATABASE_URL."""
+    hosts = tuple(
+        item.strip().lower()
+        for item in _configuration_getenv("HUB_WEBHOOK_ALLOWLIST_HOSTS", "").split(",")
+        if item.strip()
+    )
+    cidrs = _env_cidr_list("HUB_WEBHOOK_ALLOWLIST_CIDRS")
+    allow_insecure = _env_bool("HUB_WEBHOOK_ALLOW_INSECURE_HTTP", False)
+    if not hosts and not cidrs:
+        return None, allow_insecure
+    from hub.events import Allowlist
+
+    return (
+        Allowlist(
+            hostnames=frozenset(hosts),
+            networks=tuple(ipaddress.ip_network(cidr, strict=False) for cidr in cidrs),
+        ),
+        allow_insecure,
+    )

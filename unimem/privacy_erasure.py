@@ -46,6 +46,8 @@ def _purge_fact(root: str, identity: str, *, reason: str) -> dict:
                     break
     if identity not in facts and pending_entry is None:
         raise ValueError("fact not found")
+    from unimem import incident
+
     if identity in facts:
         deleted = {identity}
         while True:
@@ -65,8 +67,6 @@ def _purge_fact(root: str, identity: str, *, reason: str) -> dict:
         if pending_entry is not None:
             deleted |= set(pending_entry.get("deleted", []))
         for key in deleted:
-            from unimem import incident
-
             incident.assert_unpinned(root, [key])
         digests = {hashlib.sha256(facts[key].statement.encode()).hexdigest() for key in deleted if key in facts} | set(
             pending_entry.get("digests", []) if pending_entry else []
@@ -88,7 +88,7 @@ def _purge_fact(root: str, identity: str, *, reason: str) -> dict:
     else:
         if pending_entry is None:
             raise RuntimeError("missing pending erasure entry")
-        incident.assert_unpinned(root, identity)
+        incident.assert_unpinned(root, [identity])
         deleted = set(pending_entry.get("deleted", [identity]))
         digests = set(pending_entry.get("digests", []))
     for key in deleted:
