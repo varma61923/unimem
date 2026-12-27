@@ -287,8 +287,18 @@ const request = async (z, bundle, { method = 'GET', path, params, body }) => {
 
 const attachAuthHeader = (requestConfig, z, bundle) => {
   if (bundle.authData && bundle.authData.apiKey) {
-    requestConfig.headers = requestConfig.headers || {};
-    requestConfig.headers.Authorization = `Bearer ${bundle.authData.apiKey}`;
+    let sameOrigin = true;
+    if (bundle.authData.baseUrl && requestConfig.url) {
+      try {
+        sameOrigin = new URL(requestConfig.url).origin === new URL(bundle.authData.baseUrl).origin;
+      } catch {
+        sameOrigin = false;
+      }
+    }
+    if (sameOrigin) {
+      requestConfig.headers = requestConfig.headers || {};
+      requestConfig.headers.Authorization = `Bearer ${bundle.authData.apiKey}`;
+    }
   }
   if (requestConfig.body !== undefined) {
     requestConfig.headers = requestConfig.headers || {};
@@ -319,8 +329,9 @@ const handleApiError = (response, z) => {
     throw new z.errors.RefreshAuthError(`UniMem authentication failed: ${detail}`);
   }
   if (response.status === 429) {
-    const retryAfter = Number.parseInt(response.getHeader('Retry-After') || '1', 10);
-    throw new z.errors.ThrottledError(`UniMem rate limited: ${detail}`, Number.isFinite(retryAfter) ? retryAfter : 1);
+    const parsed = Number.parseInt(response.getHeader('Retry-After') || '1', 10);
+    const retryAfter = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 300) : 1;
+    throw new z.errors.ThrottledError(`UniMem rate limited: ${detail}`, retryAfter);
   }
   const err = new z.errors.Error(String(detail), String(code), response.status);
   err.status = response.status;

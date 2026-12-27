@@ -39,6 +39,8 @@ def test_the_console_loads_without_a_token_and_carries_a_strict_csp(gw, path, ct
     assert "default-src 'none'" in csp and "script-src 'self'" in csp and "frame-ancestors 'none'" in csp
     assert "unsafe-inline" not in csp and "unsafe-eval" not in csp
     assert r.headers["X-Frame-Options"] == "DENY" and r.headers["Referrer-Policy"] == "no-referrer"
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert "camera=()" in r.headers["Permissions-Policy"]
     assert gw.handle("GET", "/v1/status", {"Host": "localhost:8787"}).status == 401
 
 

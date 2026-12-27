@@ -190,15 +190,21 @@ class LongMemEvalJudge:
         if complete_fn is None:
             from unimem import llm
 
-            cfg = (
-                llm.Config(
-                    provider="openai-compatible",
-                    model=model or self.model,
-                    api_key=llm.load_config().api_key if hasattr(llm, "load_config") else "",
+            if model:
+                import dataclasses
+
+                base_cfg = llm.load_config() if hasattr(llm, "load_config") else None
+                cfg = (
+                    dataclasses.replace(base_cfg, model=model or self.model)
+                    if dataclasses.is_dataclass(base_cfg)
+                    else llm.Config(
+                        provider="openai-compatible",
+                        model=model or self.model,
+                        api_key=getattr(base_cfg, "api_key", ""),
+                    )
                 )
-                if model
-                else None
-            )
+            else:
+                cfg = None
             raw_response, usage = llm.complete(prompt, config=cfg)
         else:
             raw_response, usage = complete_fn(prompt)

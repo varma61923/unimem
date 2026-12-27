@@ -70,10 +70,13 @@ class SubjectVault:
                         os.fsync(stream.fileno())
                     _sync_directory(self.directory)
             try:
-                with open(path, "rb") as stream:
-                    key = stream.read(33)
+                key_fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             except FileNotFoundError:
                 raise PermissionError("subject wrapping key is unavailable") from None
+            except OSError:
+                raise ValueError("subject key must not be a symlink") from None
+            with os.fdopen(key_fd, "rb") as stream:
+                key = stream.read(33)
             if len(key) != 32:
                 raise ValueError("invalid subject wrapping key")
             return key

@@ -170,8 +170,9 @@ def _normalize_scope(context: Mapping[str, Any] | Sequence[str] | None, agent_id
             if not sep or not key or not value:
                 raise ValueError(f"scope label must look like 'key:value', got {label!r}")
             labels.append(text)
-    if agent_id:
-        labels = [label for label in labels if not label.startswith("agent:")] + [f"agent:{agent_id}"]
+    clean_agent = str(agent_id).strip() if agent_id is not None else ""
+    if clean_agent:
+        labels = [label for label in labels if not label.startswith("agent:")] + [f"agent:{clean_agent}"]
     return list(dict.fromkeys(labels))
 
 
@@ -488,6 +489,9 @@ class RemoteMemoryClient:
         return f"occ-{uuid.uuid4().hex[:16]}"
 
     def add(self, text: str, *, local: bool = True, memory_type: str = "general", **extra: Any) -> dict[str, Any]:
+        reserved = {"text", "local", "context", "memory_type"} & set(extra)
+        if reserved:
+            raise ValueError(f"reserved add() keys cannot be passed via extra: {', '.join(sorted(reserved))}")
         body = {"text": text, "local": local, "context": self.context, "memory_type": memory_type, **extra}
         return self._request("add", body)
 

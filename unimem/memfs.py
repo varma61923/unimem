@@ -513,12 +513,18 @@ def verify_handoff(root: str, token: str, *, audience: str | None = None) -> dic
         claims = json.loads(_unb64(parts[1]))
     except ValueError:
         raise MemfsError("malformed token body") from None
-    if claims.get("exp", 0) < time.time():
+    import math
+
+    exp = claims.get("exp", 0)
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or not math.isfinite(exp) or exp < time.time():
         raise MemfsError("the handoff has expired")
     if audience is not None and claims.get("aud") != audience:
         raise MemfsError(f"the handoff is for {claims.get('aud')!r}, not {audience!r}")
+    commit = claims.get("commit")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40,64}", commit):
+        raise MemfsError("malformed commit identifier in handoff token")
     require_repo(root)
-    _git(root, "cat-file", "-e", f"{claims['commit']}^{{commit}}")
+    _git(root, "cat-file", "-e", f"{commit}^{{commit}}")
     if _tree_digest(root, claims["commit"], claims["scope"]) != claims["tree"]:
         raise MemfsError("the commit's files do not match what was handed off")
     head = memory_git.head_hash(root) or claims["commit"]

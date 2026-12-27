@@ -22,27 +22,54 @@ MIN_NAME_CHARS = 2
 MAX_NAME_CHARS = 200
 
 _EXTRA_CSS = """
-.signin{width:100%;max-width:28rem;margin:3rem auto;padding:2rem;background:var(--surface);
-  border:1px solid var(--rule);border-radius:var(--radius);box-shadow:var(--shadow-lg)}
-.signin input{width:100%;padding:.6rem .7rem;font:inherit;border:1px solid var(--rule);
-  border-radius:var(--radius-sm);min-height:44px;background:var(--surface);color:var(--ink);margin:.5rem 0 .8rem}
-.signin button{padding:.55rem 1.1rem;font:inherit;border-radius:var(--radius-sm);border:1px solid var(--accent);
-  min-height:44px;background:var(--accent);color:var(--accent-ink);cursor:pointer}
-.err{color:var(--bad);font-size:.9rem;margin:.4rem 0}
-.share-box{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);
-  padding:.9rem 1.1rem;margin:0 0 1.25rem}
-.share-box input{width:100%;padding:.5rem .6rem;font:inherit;font-size:.85rem;
-  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;border:1px solid var(--rule);
-  border-radius:var(--radius-sm);margin:.4rem 0;background:var(--surface)}
-.rev{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.82rem;color:var(--muted)}
+body{
+  background:radial-gradient(900px 460px at 14% -8%,
+    color-mix(in srgb,var(--accent-soft) 90%,transparent),transparent 62%),
+  radial-gradient(740px 420px at 90% 105%,
+    color-mix(in srgb,var(--info-soft) 72%,transparent),transparent 60%),var(--bg);
+  min-height:100vh}
+.brand-row{display:inline-flex;align-items:center;gap:.55rem;font-weight:720;letter-spacing:-.02em;font-size:1rem}
+.brand-mark{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:var(--accent-grad);
+  color:#fff;box-shadow:0 2px 8px color-mix(in srgb,var(--accent) 32%,transparent),inset 0 1px 0 rgba(255,255,255,.22)}
+.signin{width:100%;max-width:30.5rem;margin:3.25rem auto;padding:2.2rem 2.25rem 1.9rem;background:var(--surface);
+  border:1px solid var(--rule);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg)}
+.signin h1{margin-bottom:.45rem}
+.signin form{margin-top:1.25rem}
+.signin label{display:block;font-size:.81rem;font-weight:620;color:var(--ink-2)}
+.signin input{width:100%;padding:.65rem .78rem;font:inherit;border:1px solid var(--rule);
+  border-radius:var(--radius-sm);min-height:44px;background:var(--surface);color:var(--ink);margin:.4rem 0 1rem;
+  box-shadow:var(--shadow-xs);transition:border-color .14s var(--ease),box-shadow .14s var(--ease)}
+.signin input:focus{outline:none;border-color:var(--accent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+.signin button{width:100%;padding:.68rem 1.1rem;font:inherit;font-weight:620;border-radius:var(--radius-sm);
+  border:1px solid color-mix(in srgb,var(--accent) 85%,#000);min-height:44px;background:var(--accent-grad);
+  color:#fff;cursor:pointer;box-shadow:var(--shadow-xs),inset 0 1px 0 rgba(255,255,255,.18);
+  transition:filter .14s var(--ease)}
+.signin button:hover{filter:brightness(1.06)}
+.err{color:var(--bad);background:var(--bad-soft);border:1px solid color-mix(in srgb,var(--bad) 25%,transparent);
+  border-radius:var(--radius-sm);padding:.6rem .8rem;font-size:.87rem;margin:.65rem 0 0}
+.share-box{background:var(--surface-2);border:1px solid var(--rule);border-radius:var(--radius);
+  padding:.95rem 1.1rem;margin:1rem 0 1.25rem}
+.share-box input{width:100%;padding:.52rem .65rem;font:inherit;font-size:.84rem;
+  font-family:var(--mono);border:1px solid var(--rule);
+  border-radius:var(--radius-sm);margin:.4rem 0;background:var(--surface);color:var(--ink)}
+.rev{font-family:var(--mono);font-size:.82rem;color:var(--muted)}
 .hp{position:absolute;left:-9999px;top:-9999px}
 """
+
+_BRAND_MARK = (
+    '<span class="brand-mark" aria-hidden="true">'
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" '
+    'stroke-width="2.2" stroke-linecap="round">'
+    '<path d="M3.6 14.2c2.8-6.2 5.2-6.2 8 0s5.2 6.2 8 0"/>'
+    '<circle cx="20.4" cy="8.2" r="1.7" fill="currentColor" stroke="none"/></svg></span>'
+)
 
 _FORM = """
 <div class="signin">
 <h1>Create your UniMem account</h1>
-<p class="sub">Free plan: 1,000 traces, 5 agents, 20 Knowledge Base queries/month. No credit
-card. Your API key is shown once on the next page, so keep this tab open until you copy it.</p>
+<p class="sub">Free plan: 50,000 monthly API recalls, 1,000 traces, 5 agents, and 20 Knowledge Base queries/month.
+No credit card. Your API key is shown once on the next page, so keep this tab open until you copy it.</p>
 {error}
 <form method="post" action="{path}">
 <label>Organization or team name<input name="org_name" maxlength="200" required autofocus></label>
@@ -57,13 +84,13 @@ card. Your API key is shown once on the next page, so keep this tab open until y
 _ISSUED = """
 <div class="signin">
 <h1>Account created</h1>
-<p class="sub">Store this key now -- it is never shown again, and anyone holding it has full
+<p class="sub">Store this key now — it is never shown again, and anyone holding it has full
 access to this organization's memory.</p>
 <div class="share-box"><b id="api-key-label">Your API key</b>
 {key_field}</div>
 <p class="sub">Organization id: <span class="rev">{org_id}</span></p>
 <p><a href="{console_path}/signin">Sign in to the console →</a>, or use this key directly with
-the <code>unimem</code> CLI / an MCP client.</p>
+the <code>unimem</code> CLI or an MCP client.</p>
 </div>
 """
 
@@ -73,7 +100,7 @@ def _page(title: str, body: str) -> HTMLResponse:
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>{h(title)} · UniMem</title>{THEME_SCRIPT}<style>{_CSS}{_EXTRA_CSS}</style></head><body>"
-        '<header class="bar"><div class="in"><b>UniMem</b></div></header>'
+        f'<header class="bar"><div class="in"><span class="brand-row">{_BRAND_MARK}<b>UniMem</b></span></div></header>'
         f"<main>{body}</main>{_FORM_GUARD_SCRIPT}</body></html>",
         headers=html_headers(THEME_SCRIPT, _FORM_GUARD_SCRIPT),
     )

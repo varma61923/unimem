@@ -535,6 +535,8 @@ class TestFetchJwksHardening:
             sso.fetch_jwks("http://idp.example/jwks.json")
 
     def test_enforces_no_redirects_trust_env_false_and_size_cap(self, monkeypatch):
+        import socket
+
         import httpx
 
         captured: dict = {}
@@ -548,14 +550,36 @@ class TestFetchJwksHardening:
         def patched_client(*args, **kwargs):
             captured["follow_redirects"] = kwargs.get("follow_redirects")
             captured["trust_env"] = kwargs.get("trust_env")
+            transport = kwargs.pop("transport", None)
+            captured["pinned"] = (
+                transport is not None
+                and hasattr(transport, "_pool")
+                and type(transport._pool._network_backend).__name__ == "_PinnedSyncBackend"
+            )
             return real_client(transport=httpx.MockTransport(handler), **kwargs)
 
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
+        )
         monkeypatch.setattr(httpx, "Client", patched_client)
         doc = sso.fetch_jwks("https://idp.example/jwks.json")
         assert doc == {"keys": []}
         assert captured["follow_redirects"] is False
         assert captured["trust_env"] is False
+        assert captured["pinned"] is True
 
         monkeypatch.setattr(sso, "MAX_JWKS_BYTES", 8)
         with pytest.raises(ValueError, match="exceeds"):
+            sso.fetch_jwks("https://idp.example/jwks.json")
+
+    def test_dns_lookup_failure_fails_closed(self, monkeypatch):
+        import socket
+
+        def fail_dns(host, port, type=0):
+            raise socket.gaierror("temporary failure")
+
+        monkeypatch.setattr(socket, "getaddrinfo", fail_dns)
+        with pytest.raises(ValueError, match="lookup failed"):
             sso.fetch_jwks("https://idp.example/jwks.json")

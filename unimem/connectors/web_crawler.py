@@ -51,7 +51,9 @@ def _is_http_url(url: str) -> bool:
         return False
 
 
-_PINNED_IPS: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar("web_crawler_pinned_ips", default={})
+_PINNED_IPS: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "web_crawler_pinned_ips", default=None
+)
 
 
 def _resolve_public_addresses(url: str) -> list[str]:
@@ -98,7 +100,7 @@ def _redirect_target_is_public(url: str) -> bool:
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     def connect(self) -> None:
         host_key = (self.host or "").rstrip(".").lower()
-        target = _PINNED_IPS.get().get(host_key, self.host)
+        target = (_PINNED_IPS.get() or {}).get(host_key, self.host)
         source_addr = getattr(self, "source_address", None)
         self.sock = socket.create_connection((target, self.port), self.timeout, source_addr)
         if getattr(self, "_tunnel_host", None):
@@ -108,7 +110,7 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     def connect(self) -> None:
         host_key = (self.host or "").rstrip(".").lower()
-        target = _PINNED_IPS.get().get(host_key, self.host)
+        target = (_PINNED_IPS.get() or {}).get(host_key, self.host)
         source_addr = getattr(self, "source_address", None)
         sock = socket.create_connection((target, self.port), self.timeout, source_addr)
         server_hostname = self.host
@@ -149,8 +151,11 @@ class _HttpOnlyRedirects(urllib.request.HTTPRedirectHandler):
             target = urllib.parse.urlsplit(newurl)
             same_origin = (source.hostname, source.port) == (target.hostname, target.port)
             if not (offline.enabled() and same_origin):
-                if not _redirect_target_is_public(newurl):
-                    raise ValueError("redirect to a non-public network address refused")
+                addresses = _resolve_public_addresses(newurl)
+                target_host = (target.hostname or "").rstrip(".").lower()
+                if target_host and addresses:
+                    current_pins = _PINNED_IPS.get() or {}
+                    _PINNED_IPS.set({**current_pins, target_host: addresses[0]})
             redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
             if redirected is not None and (source.scheme, source.netloc) != (target.scheme, target.netloc):
                 # urllib copies arbitrary headers across origins. Never forward credentials.
@@ -178,15 +183,10 @@ def _get(url: str, user_agent: str, timeout: float, limit: int) -> tuple[str, by
         raise ValueError("web crawling response size limit must be positive")
     pinned: dict[str, str] = {}
     if not offline.enabled():
-        if not _redirect_target_is_public(url):
-            raise ValueError("non-public network address refused")
-        try:
-            addresses = _resolve_public_addresses(url)
-            host = (urllib.parse.urlsplit(url).hostname or "").rstrip(".").lower()
+        addresses = _resolve_public_addresses(url)
+        host = (urllib.parse.urlsplit(url).hostname or "").rstrip(".").lower()
+        if host:
             pinned[host] = addresses[0]
-        except ValueError:
-            # Tests may mock _redirect_target_is_public; resolve without failing if explicitly permitted.
-            pass
     req = urllib.request.Request(url, headers={"User-Agent": user_agent})
     token = _PINNED_IPS.set(pinned)
     try:

@@ -63,9 +63,11 @@ def distill_job(root: str, payload: dict[str, Any]) -> dict[str, Any]:
     if semantic_dedup:
         argv.append("--semantic-dedup")
     if agent_type:
-        argv.extend(["--agent-type", agent_type])
+        argv.append(f"--agent-type={agent_type}")
     try:
-        completed = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=480)
+        completed = subprocess.run(
+            argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=480
+        )
     except subprocess.TimeoutExpired:
         raise RuntimeError("distillation job exceeded its execution deadline") from None
     if completed.returncode:

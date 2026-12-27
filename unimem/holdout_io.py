@@ -185,13 +185,23 @@ def _append_lines(path: str, lines: list[str], durable: bool = True) -> tuple[in
         before = None
     needs_newline = before is not None and not _ends_with_newline(path, before)
     payload = (("\n" if needs_newline else "") + "".join(line + "\n" for line in lines)).encode("utf-8")
-    with open(path, "ab") as fh:
-        fh.write(payload)
-        fh.flush()
-        if durable:
-            os.fsync(fh.fileno())
+    before_size = before.st_size if before is not None else 0
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "ab") as fh:
+        try:
+            fh.write(payload)
+            fh.flush()
+            if durable:
+                os.fsync(fh.fileno())
+        except BaseException:
+            if before is not None:
+                try:
+                    os.ftruncate(fh.fileno(), before_size)
+                except OSError:
+                    pass
+            raise
     after = os.stat(path)
-    expected_end = (before.st_size if before is not None else 0) + len(payload)
+    expected_end = before_size + len(payload)
     if after.st_size == expected_end:
         _remember_terminated_append(path, after)
     return after.st_size, payload
@@ -556,7 +566,10 @@ def _parse_log_line(line: str) -> LogRecord | None:
         raw = json.loads(line)
         lesson = str(raw["lesson"])
         occasion_id = str(raw["occasion_id"])
-        injected = bool(raw["injected"])
+        injected_raw = raw["injected"]
+        if not isinstance(injected_raw, bool):
+            return None
+        injected = injected_raw
     except (ValueError, KeyError, TypeError):
         return None
     at = None

@@ -119,6 +119,9 @@ func copyLearning(input map[string]any) map[string]any {
 	return body
 }
 func (l *LearningClient) Assign(ctx context.Context, occasion string, ids []string, options map[string]any) (map[string]any, error) {
+	if ids == nil {
+		ids = []string{}
+	}
 	body := copyLearning(options)
 	body["occasion_id"], body["memory_ids"] = occasion, ids
 	return l.Call(ctx, "assign", body)

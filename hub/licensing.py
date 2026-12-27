@@ -30,7 +30,7 @@ class HubLicenseState:
         if self.claims is None:
             return None
         value = self.claims.get("max_agents")
-        return value if isinstance(value, int) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     def ensure_active(self, *, now: datetime | None = None) -> dict[str, Any] | None:
         """Verify license has not expired at runtime; reload updated credentials if rotated."""
@@ -74,9 +74,32 @@ def effective_max_agents(plan_limit: int) -> int:
     return min(plan_limit, cap)
 
 
+def tier_capabilities(plan: str | None) -> dict[str, bool]:
+    """Return capability boundaries for developer, growth, and enterprise Hub tiers."""
+    tier = entitlements.commercial_tier(plan)
+    is_growth_plus = tier in ("growth", "enterprise")
+    is_enterprise = tier == "enterprise"
+    return {
+        "local_core": True,
+        "holdout_testing": True,
+        "auto_withdrawal": True,
+        "managed_hub": is_growth_plus,
+        "shared_team_memory": is_growth_plus,
+        "sso_oidc_scim": is_enterprise,
+        "kms_envelope_encryption": is_enterprise,
+        "long_term_audit_export": is_enterprise,
+        "managed_connectors": is_enterprise,
+        "enterprise_sla": is_enterprise,
+    }
+
+
 def _hub_features(config: Any) -> list[str]:
     features: list[str] = ["hub"]
-    if getattr(config, "sso_enabled", False) or getattr(config, "oidc_issuer", ""):
+    if (
+        getattr(config, "sso_enabled", False)
+        or getattr(config, "scim_enabled", False)
+        or getattr(config, "oidc_issuer", "")
+    ):
         features.append("sso")
     if getattr(config, "connectors_enabled", False):
         features.append("connectors")

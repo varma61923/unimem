@@ -203,9 +203,7 @@ def read(path: str) -> tuple[dict[str, Any], str]:
 
 def parse_content(content: str, *, source: str = "document") -> tuple[dict[str, Any], str]:
     """Parse already bounded, safely opened text with the file reader's semantics."""
-    if not content.startswith("---"):
-        return {}, content
-    first = _DELIM_RE.search(content)
+    first = _DELIM_RE.match(content)
     second = _DELIM_RE.search(content, first.end()) if first else None
     if first is None or second is None:
         return {}, content
@@ -230,11 +228,9 @@ def read_body(path: str) -> str:
             content = fh.read()
     except (OSError, UnicodeDecodeError) as exc:
         raise FrontmatterError(f"cannot read {path}: {exc}") from exc
-    if not content.startswith("---"):
-        return content
-    first = _DELIM_RE.search(content)
+    first = _DELIM_RE.match(content)
     second = _DELIM_RE.search(content, first.end()) if first else None
-    if second is None:
+    if first is None or second is None:
         return content
     return content[second.end() :].lstrip("\n")
 
@@ -322,7 +318,7 @@ def _unlock(fd: int) -> None:
 def _acquire_lock_fd(lock_path: str, timeout: float = _LOCK_TIMEOUT_SECONDS) -> int:
     deadline = time.monotonic() + timeout
     while True:
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
             _lock_exclusive(fd, deadline)
             if fcntl is None:

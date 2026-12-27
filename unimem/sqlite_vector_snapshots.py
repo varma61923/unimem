@@ -408,7 +408,8 @@ class SQLiteSnapshots:
                 self._db.execute("COMMIT")
                 return result
             except BaseException:
-                self._db.execute("ROLLBACK")
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
                 raise
 
         return await self._run(execute)

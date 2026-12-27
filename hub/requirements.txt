@@ -14,7 +14,7 @@
 # That file's own header explains why it is scoped to the one Python version
 # the shipped Hub image runs rather than every interpreter the client supports.
 
-mcp>=2.3.0,<3.0            # MCP server transport (streamable-http), also pulls starlette + uvicorn
+mcp>=2.4.0,<3.0            # MCP server transport (streamable-http), also pulls starlette + uvicorn
 httpx>=0.29.0,<1.0         # direct HTTP integrations outside the MCP transport
 httpx2>=2.18.1,<3.0        # MCP 2.3's native transport client
 sqlalchemy[asyncio]>=2.1.10,<3.0

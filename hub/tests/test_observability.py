@@ -279,6 +279,8 @@ class TestSecurityResponseHeaders:
         assert r.headers["X-Frame-Options"] == "DENY"
         assert r.headers["Referrer-Policy"] == "no-referrer"
         assert "max-age" in r.headers["Strict-Transport-Security"]
+        assert "camera=()" in r.headers["Permissions-Policy"]
+        assert r.headers["Cross-Origin-Opener-Policy"] == "same-origin"
 
 
 class TestTransportSafety:

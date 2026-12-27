@@ -39,6 +39,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: CPU ONNX text embeddings
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       HF_HUB_OFFLINE: "1"
     steps:
@@ -46,6 +47,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install the text runtime and local graph test tooling
         run: python -m pip install -e '.[dev,fastembed]' 'onnx>=1.19,<2'
       - name: Exercise real tokenization, inference, batching, and offline cache misses
@@ -56,6 +59,7 @@ jobs:
     # 3.15 reports unclosed sockets, responses and SQLite handles as warnings, which -W error enforces.
     name: test (core install, py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -67,6 +71,8 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install unimem (core, no extras)
         run: python -m pip install -e .
@@ -108,6 +114,10 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            hub/requirements.txt
 
       - name: Install console test dependencies
         run: python -m pip install -e ".[dev]" -r hub/requirements.txt "playwright>=1.62.0,<2.0"
@@ -130,6 +140,7 @@ jobs:
   test-dev:
     name: test + lint + coverage (dev extra, py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -141,6 +152,8 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install unimem with the dev extra
         run: python -m pip install -e ".[dev,code,crdt]" "pytest-cov>=7.0,<8.0"
@@ -186,6 +199,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: perf gate (local-tier retrieval latency)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -193,6 +207,8 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install unimem (core, no extras)
         run: python -m pip install -e .
@@ -241,6 +257,8 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install core and measurement verification tooling
         run: python -m pip install -e . "mypy>=1.15,<2.0" "pytest>=9.2.0,<10.0"
@@ -408,17 +426,37 @@ jobs:
         run: npm test
 
   integrations-live:
-    needs: changes
+    needs: [changes, docker-local-build]
     if: needs.changes.outputs.code == 'true'
     name: live integration deployment tests
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Load prebuilt local runtime image (skips duplicate Cython rebuild)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unimem-local-ci
+          path: ${{ runner.temp }}/local-img
+
+      - name: Import prebuilt gateway image and write compose override
+        run: |
+          gunzip -c "$RUNNER_TEMP/local-img/unimem-local-ci.tar.gz" | docker load
+          cat > "$RUNNER_TEMP/integrations-ci.yml" <<'YAML'
+          services:
+            gateway:
+              image: unimem-local:ci
+              pull_policy: never
+          YAML
+          echo "UNIMEM_LIVE_COMPOSE_OVERRIDE=$RUNNER_TEMP/integrations-ci.yml" >> "$GITHUB_ENV"
+          echo "UNIMEM_LIVE_BUILD_SERVICES=migrate hub" >> "$GITHUB_ENV"
 
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -488,6 +526,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: vector engines (SQLite + pgvector, py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -514,6 +553,8 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install the optional PostgreSQL engine and test runner
         run: python -m pip install -e ".[dev,vector-postgres]" "numpy>=1.24,<3.0"
       - name: Provision pgvector as the test database administrator
@@ -533,6 +574,7 @@ jobs:
     # The Hub ships as one container image, so one interpreter tests it.
     name: hub tests (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -563,6 +605,11 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            hub/requirements.txt
+            hub/requirements-lock.txt
 
       - name: Install Hub server dependencies and the client package
         run: python -m pip install -e . -r hub/requirements.txt -c hub/requirements-lock.txt "pytest>=9.2.0,<10.0" "pytest-asyncio>=1.5.0,<2.0" "pytest-xdist>=3.9.0,<4.0"
@@ -614,6 +661,7 @@ jobs:
 
   test-optional-memory-security:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         python-version: ['3.10', '3.12']
@@ -622,6 +670,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - run: python -m pip install -e '.[dev,policy-cedar,security]'
       - run: python -m pytest tests/test_policy_proof.py tests/test_policy_cedar.py tests/test_policy_io.py tests/test_credentials.py tests/test_passport.py tests/test_person_io.py -q
       - name: Compile optional ROS 2 asking interface when the native toolchain exists
@@ -638,11 +688,21 @@ jobs:
 
   test-effect-proof-native:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-zk-${{ hashFiles('zk/Cargo.lock') }}
       - run: python -m pip install -e '.[dev,zk]'
       - name: Test actual arithmetic and RISC Zero receipt verification
         env:
@@ -670,6 +730,7 @@ jobs:
   security-scan:
     name: security scan (bandit, pip-audit, mypy)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -677,6 +738,18 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            hub/requirements.txt
+
+      - name: Cache mypy state
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mypy_cache
+          key: mypy-py312-${{ hashFiles('pyproject.toml', 'hub/requirements.txt', 'unimem/**/*.py', 'hub/**/*.py') }}
+          restore-keys: |
+            mypy-py312-
 
       - name: Install unimem with every extra, plus the Hub's own dependencies
         run: |
@@ -781,6 +854,7 @@ jobs:
   deploy-assets:
     name: helm and terraform validate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -823,17 +897,67 @@ jobs:
             terraform -chdir="$d" test
           done
 
+  docker-local-build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: docker local image (build, Trivy, readyz)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the local runtime image (CLI, gateway, MCP)
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: docker build -f Dockerfile.local -t unimem-local:ci .
+
+      - name: Scan the local image for critical vulnerabilities (Trivy)
+        run: |
+          TRIVY=aquasec/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY" \
+            image --scanners vuln --ignore-unfixed --severity CRITICAL --exit-code 1 \
+            --no-progress unimem-local:ci
+
+      - name: Local gateway starts read-only and reports ready
+        run: |
+          docker run -d --name local-ci --read-only --tmpfs /tmp --cap-drop ALL \
+            -p 127.0.0.1:8787:8787 unimem-local:ci
+          for i in $(seq 1 30); do
+            if curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:8787/v1/health/ready; then echo " ready OK"; exit 0; fi
+            sleep 1
+          done
+          echo "--- container logs ---"; docker logs local-ci; exit 1
+
+      - name: Save local image for live integration deployment tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/local-img"
+          docker save unimem-local:ci | gzip -1 > "$RUNNER_TEMP/local-img/unimem-local-ci.tar.gz"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unimem-local-ci
+          path: ${{ runner.temp }}/local-img/unimem-local-ci.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Clean up
+        if: always()
+        run: docker rm -f local-ci || true
+
   docker-build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    name: docker image builds and starts
+    name: docker hub image + compose stack (Trivy, MCP, signup)
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Pin an ephemeral license authority and issue a one-day test license
         # Compiled Hub images refuse to start without a license from the pinned authority,
@@ -846,7 +970,9 @@ jobs:
           echo "::add-mask::$license"
           echo "HUB_LICENSE_KEY=$license" >> "$GITHUB_ENV"
 
-      - name: Build the Hub image
+      - name: Build the Hub image once (reused for Trivy and full compose stack)
+        env:
+          DOCKER_BUILDKIT: "1"
         run: docker build -t unimem-hub:ci .
 
       - name: Scan the image for known vulnerabilities (Trivy)
@@ -877,55 +1003,9 @@ jobs:
           code=$(curl --connect-timeout 2 --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8420/readyz)
           test "$code" = "503" || { echo "expected 503 from /readyz, got $code"; exit 1; }
           echo "readyz correctly reports 503 with no database"
+          docker rm -f hub-ci
 
-      - name: Build the local runtime image (CLI, gateway, MCP)
-        run: docker build -f Dockerfile.local -t unimem-local:ci .
-
-      - name: Scan the local image for critical vulnerabilities (Trivy)
-        run: |
-          TRIVY=aquasec/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY" \
-            image --scanners vuln --ignore-unfixed --severity CRITICAL --exit-code 1 \
-            --no-progress unimem-local:ci
-
-      - name: Local gateway starts read-only and reports ready
-        run: |
-          docker run -d --name local-ci --read-only --tmpfs /tmp --cap-drop ALL \
-            -p 127.0.0.1:8787:8787 unimem-local:ci
-          for i in $(seq 1 30); do
-            if curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:8787/v1/health/ready; then echo " ready OK"; exit 0; fi
-            sleep 1
-          done
-          echo "--- container logs ---"; docker logs local-ci; exit 1
-
-      - name: Clean up
-        if: always()
-        run: docker rm -f hub-ci local-ci || true
-
-  compose-stack:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    name: docker compose stack serves real MCP traffic
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Pin an ephemeral license authority and issue a one-day test license
-        # Compiled Hub images refuse to start without a license from the pinned authority,
-        # exactly as shipped. CI exercises that path with a throwaway key pair.
-        run: |
-          python -m pip install --quiet "cryptography>=50.0.2,<51" "PyYAML>=6.0,<7.0"
-          python scripts/license_admin.py keygen --out "$RUNNER_TEMP/ci-license.key" > "$RUNNER_TEMP/ci-license.pub"
-          python scripts/license_admin.py embed-key --public-key "$(cat "$RUNNER_TEMP/ci-license.pub")"
-          license=$(python scripts/license_admin.py issue --key "$RUNNER_TEMP/ci-license.key" --org ci --plan enterprise --days 1 --mode onprem)
-          echo "::add-mask::$license"
-          echo "HUB_LICENSE_KEY=$license" >> "$GITHUB_ENV"
-
-      - name: Bring up the documented stack
+      - name: Bring up the documented compose stack reusing unimem-hub:ci
         env:
           HUB_AUTH_ATTEMPTS_PER_MINUTE: "600"
           HUB_AUTH_ATTEMPTS_BURST: "200"
@@ -935,7 +1015,16 @@ jobs:
           HUB_SIGNUP_ENABLED: "true"
           HUB_ALLOW_INSECURE_HTTP: "true"
         run: |
-          docker compose up -d --build
+          cat > "$RUNNER_TEMP/compose-ci.yml" <<'YAML'
+          services:
+            migrate:
+              image: unimem-hub:ci
+              pull_policy: never
+            hub:
+              image: unimem-hub:ci
+              pull_policy: never
+          YAML
+          docker compose -f docker-compose.yml -f "$RUNNER_TEMP/compose-ci.yml" up -d --no-build
           echo "--- services ---"
           docker compose ps
 
@@ -962,10 +1051,10 @@ jobs:
         id: provision
         run: |
           set -euo pipefail
-          org_a=$(docker compose run --rm -T hub python -m hub.manage create-org "CI Org A" | awk '/org_id/{print $2}')
-          org_b=$(docker compose run --rm -T hub python -m hub.manage create-org "CI Org B" | awk '/org_id/{print $2}')
-          key_a=$(docker compose run --rm -T hub python -m hub.manage issue-key "$org_a" 30 | grep -o 'unimem_live_[A-Za-z0-9_-]*')
-          key_b=$(docker compose run --rm -T hub python -m hub.manage issue-key "$org_b" 30 | grep -o 'unimem_live_[A-Za-z0-9_-]*')
+          org_a=$(docker compose -f docker-compose.yml -f "$RUNNER_TEMP/compose-ci.yml" run --rm -T hub python -m hub.manage create-org "CI Org A" | awk '/org_id/{print $2}')
+          org_b=$(docker compose -f docker-compose.yml -f "$RUNNER_TEMP/compose-ci.yml" run --rm -T hub python -m hub.manage create-org "CI Org B" | awk '/org_id/{print $2}')
+          key_a=$(docker compose -f docker-compose.yml -f "$RUNNER_TEMP/compose-ci.yml" run --rm -T hub python -m hub.manage issue-key "$org_a" 30 | grep -o 'unimem_live_[A-Za-z0-9_-]*')
+          key_b=$(docker compose -f docker-compose.yml -f "$RUNNER_TEMP/compose-ci.yml" run --rm -T hub python -m hub.manage issue-key "$org_b" 30 | grep -o 'unimem_live_[A-Za-z0-9_-]*')
           test -n "$key_a" && test -n "$key_b"
           echo "::add-mask::$key_a"
           echo "::add-mask::$key_b"
@@ -1049,11 +1138,11 @@ jobs:
         run: |
           docker compose logs hub --no-log-prefix > /tmp/hub.log
           python - <<'PY'
-          import json, sys
+          import json
           lines = [l for l in open("/tmp/hub.log") if l.strip().startswith("{")]
           assert lines, "no JSON log lines found -- structured logging is not active"
           for line in lines:
-              json.loads(line)          # every one must parse
+              json.loads(line)
           body = open("/tmp/hub.log").read()
           assert "unimem_live_" not in body, "an API key was written to the logs"
           assert "change-me-not-for-production" not in body, "the database password was logged"
@@ -1066,9 +1155,11 @@ jobs:
           docker compose ps
           docker compose logs --no-color
 
-      - name: Tear down
+      - name: Clean up
         if: always()
-        run: docker compose down -v
+        run: |
+          docker rm -f hub-ci || true
+          docker compose down -v || true
 
   sdk-go:
     needs: changes
@@ -1116,6 +1207,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - run: python -m pip install -e '.[graph,vector-lance]' "pytest>=9.2.0,<10.0"
       - run: python -m pytest tests/test_optional_memory_backends.py tests/test_vector_scale_lance.py -q
 
@@ -1141,6 +1234,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: maven
       - run: mvn -B test
         working-directory: sdk/jvm
 
@@ -1168,6 +1262,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
       # Client SDKs use MCP 1.x; keep them separate from the Hub's MCP 2.x environment.
       - run: python -m pip install -e . "pytest>=9.2.0,<10.0" "pytest-asyncio>=1.5.0,<2.0" '${{ matrix.dependency }}'
       # Deterministic models exercise actual SDK runners without provider keys.
@@ -1183,5 +1279,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - run: python -m pip install -e . "pytest>=9.2.0,<10.0" "google-adk>=2.11.0,<3.0" "strands-agents>=1.59.0,<2.0" "ag2>=1.1.2,<2.0"
       - run: python -m pytest tests/test_new_framework_sdks.py -q

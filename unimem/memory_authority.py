@@ -211,8 +211,10 @@ def signing_config(root: str) -> dict:
             config = json.load(fh)
         if not isinstance(config, dict) or config.get("algorithm") not in ("ed25519", "hmac-sha256"):
             raise ValueError("invalid store signing configuration")
-        if "public_key" in config and len(bytes.fromhex(config["public_key"])) != 32:
-            raise ValueError("invalid pinned Ed25519 public key")
+        if "public_key" in config:
+            pk = config["public_key"]
+            if not isinstance(pk, str) or len(bytes.fromhex(pk)) != 32:
+                raise ValueError("invalid pinned Ed25519 public key")
     except FileNotFoundError:
         _SIGNING_CONFIG_CACHE.pop(filename, None)
         return dict(_SIGNING_CONFIG_DEFAULT)

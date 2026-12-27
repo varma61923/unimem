@@ -141,12 +141,12 @@ class HubConfig:
 
     ip_allowlist: tuple[str, ...] = ()
 
-    admin_token: str = ""
-    metrics_token: str = ""
+    admin_token: str = field(default="", repr=False)
+    metrics_token: str = field(default="", repr=False)
 
     operator_org_id: str = ""
 
-    console_secret: str = ""
+    console_secret: str = field(default="", repr=False)
 
     data_region: str = ""
     operator_legal_name: str = ""
@@ -170,17 +170,20 @@ class HubConfig:
     capability_directory: str = ""
     attestation_config: str = ""
 
-    stripe_secret_key: str = ""
-    stripe_webhook_secret: str = ""
+    stripe_secret_key: str = field(default="", repr=False)
+    stripe_webhook_secret: str = field(default="", repr=False)
     stripe_price_team: str = ""
     stripe_price_scale: str = ""
+    stripe_price_growth: str = ""
+    stripe_price_enterprise: str = ""
+    stripe_price_pilot_12w: str = ""
 
-    ledger_signing_key: str = ""
+    ledger_signing_key: str = field(default="", repr=False)
     transparency_algorithm: str = "hmac-sha256"
 
     auth_cache_seconds: float = 0.0
-    encryption_key: str = ""
-    encryption_key_previous: str = ""
+    encryption_key: str = field(default="", repr=False)
+    encryption_key_previous: str = field(default="", repr=False)
 
     oidc_issuer: str = ""
     oidc_audience: str = ""
@@ -392,6 +395,9 @@ class HubConfig:
             stripe_webhook_secret=env_secret("HUB_STRIPE_WEBHOOK_SECRET"),
             stripe_price_team=_configuration_getenv("HUB_STRIPE_PRICE_TEAM", ""),
             stripe_price_scale=_configuration_getenv("HUB_STRIPE_PRICE_SCALE", ""),
+            stripe_price_growth=_configuration_getenv("HUB_STRIPE_PRICE_GROWTH", ""),
+            stripe_price_enterprise=_configuration_getenv("HUB_STRIPE_PRICE_ENTERPRISE", ""),
+            stripe_price_pilot_12w=_configuration_getenv("HUB_STRIPE_PRICE_PILOT_12W", ""),
             ledger_signing_key=env_secret("HUB_LEDGER_SIGNING_KEY"),
             transparency_algorithm=_configuration_getenv("HUB_TRANSPARENCY_ALGORITHM", "hmac-sha256"),
             oidc_issuer=_configuration_getenv("HUB_OIDC_ISSUER", ""),
@@ -429,3 +435,25 @@ class HubConfig:
             audit_read_access=_env_bool("HUB_AUDIT_READ_ACCESS", default_audit_reads),
             deployment_mode=(_configuration_getenv("HUB_DEPLOYMENT_MODE", "") or "").strip() or "onprem",
         )
+
+
+def webhook_policy_from_env():
+    """Read only webhook egress allowlist settings without requiring HUB_DATABASE_URL."""
+    hosts = tuple(
+        item.strip().lower()
+        for item in _configuration_getenv("HUB_WEBHOOK_ALLOWLIST_HOSTS", "").split(",")
+        if item.strip()
+    )
+    cidrs = _env_cidr_list("HUB_WEBHOOK_ALLOWLIST_CIDRS")
+    allow_insecure = _env_bool("HUB_WEBHOOK_ALLOW_INSECURE_HTTP", False)
+    if not hosts and not cidrs:
+        return None, allow_insecure
+    from hub.events import Allowlist
+
+    return (
+        Allowlist(
+            hostnames=frozenset(hosts),
+            networks=tuple(ipaddress.ip_network(cidr, strict=False) for cidr in cidrs),
+        ),
+        allow_insecure,
+    )

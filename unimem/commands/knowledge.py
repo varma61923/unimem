@@ -265,18 +265,18 @@ def procedural_add_parser(subparsers: argparse._SubParsersAction) -> None:
 
     # list
     p_list = sub.add_parser("list", help="List procedural memories in store.")
-    p_list.add_argument("--root", default=".", help="Store root directory.")
+    p_list.add_argument("--dest", default=None, help="Store root directory.")
     p_list.add_argument("--agent-id", default=None, help="Filter by agent ID.")
 
     # replay
     p_replay = sub.add_parser("replay", help="Replay procedural memory into structured prompt context.")
     p_replay.add_argument("memory_id", help="Procedural memory ID.")
-    p_replay.add_argument("--root", default=".", help="Store root directory.")
+    p_replay.add_argument("--dest", default=None, help="Store root directory.")
     p_replay.add_argument("--budget", type=int, default=1500, help="Token budget constraint.")
 
     # create
     p_create = sub.add_parser("create", help="Create procedural memory from JSON input.")
-    p_create.add_argument("--root", default=".", help="Store root directory.")
+    p_create.add_argument("--dest", default=None, help="Store root directory.")
     p_create.add_argument("--objective", required=True, help="Task objective.")
     p_create.add_argument("--status", default="in_progress", help="Progress status.")
     p_create.add_argument("--agent-id", default="", help="Agent ID.")
@@ -289,10 +289,10 @@ def procedural_run(args: argparse.Namespace) -> int:
     import json
     import sys
 
-    from unimem import procedural
+    from unimem import paths, procedural
 
     op = args.procedural_op
-    root = args.root
+    root = paths.resolve_root(args.dest)
 
     if op == "list":
         items = procedural.list_procedural_memories(root, agent_id=args.agent_id)

@@ -32,7 +32,9 @@ def verify(headers: Mapping[str, str], body: bytes, secret: str, *, now: datetim
     except (ValueError, UnicodeDecodeError):
         raise base.SignatureError("Intercom notification payload is not valid JSON") from None
     created = parsed.get("created_at") if isinstance(parsed, dict) else None
-    if isinstance(created, bool) or not isinstance(created, (int, float)):
+    import math
+
+    if isinstance(created, bool) or not isinstance(created, (int, float)) or not math.isfinite(created):
         raise base.SignatureError("Intercom notification is missing numeric created_at")
     age = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)).timestamp() - created
     if age > FRESHNESS_SECONDS or age < -SKEW_SECONDS:
@@ -47,6 +49,8 @@ def delivery_id(headers: Mapping[str, str], payload: dict) -> str:
 
 
 def signals(headers: Mapping[str, str], payload: dict, config: dict) -> list[base.Signal]:
+    import math
+
     topic = payload.get("topic")
     if topic not in ("conversation.admin.closed", "conversation.admin.opened", "conversation.user.replied"):
         return []
@@ -57,11 +61,15 @@ def signals(headers: Mapping[str, str], payload: dict, config: dict) -> list[bas
     occasion = config.get("occasion_prefix", "") + base.clean_id(item.get("id"), "conversation id")
     event_id = delivery_id(headers, payload)
     stamp = payload.get("created_at")
-    at = (
-        datetime.fromtimestamp(stamp, timezone.utc)
-        if isinstance(stamp, (int, float)) and not isinstance(stamp, bool)
-        else datetime.now(timezone.utc)
-    )
+    if (
+        isinstance(stamp, (int, float))
+        and not isinstance(stamp, bool)
+        and math.isfinite(stamp)
+        and 0 <= stamp <= 4_102_444_800
+    ):
+        at = datetime.fromtimestamp(stamp, timezone.utc)
+    else:
+        at = datetime.now(timezone.utc)
     if topic == "conversation.admin.closed":
         return [base.Signal(base.CANDIDATE, occasion, at, event_id, note="closed")]
     return [base.Signal(base.REVERSAL, occasion, at, event_id, note=topic.rsplit(".", 1)[-1])]

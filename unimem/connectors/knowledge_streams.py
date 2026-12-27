@@ -24,8 +24,14 @@ def _request(origin: str, token: str, fetch=None):
     opener = urllib.request.build_opener(knowledge.NoRedirect)
 
     def get(url):
-        if urllib.parse.urlsplit(url).netloc != urllib.parse.urlsplit(origin).netloc or not url.startswith(
-            origin + "/"
+        parts = urllib.parse.urlsplit(url)
+        orig = urllib.parse.urlsplit(origin)
+        decoded_segs = [urllib.parse.unquote(seg) for seg in parts.path.split("/")]
+        if (
+            parts.scheme != orig.scheme
+            or parts.netloc != orig.netloc
+            or not url.startswith(origin + "/")
+            or any(seg in (".", "..") for seg in decoded_segs)
         ):
             raise ValueError("stream cursor crossed its pinned origin")
         if fetch is not None:
@@ -343,7 +349,10 @@ def github_push(root: str, body: bytes, signature: str, delivery: str, event: st
     if event != "push":
         return {"ignored": True}
     payload = json.loads(body)
-    if payload.get("repository", {}).get("full_name") != config["repository"]:
+    if not isinstance(payload, dict):
+        raise ValueError("GitHub webhook payload must be a JSON object")
+    repo_obj = payload.get("repository")
+    if not isinstance(repo_obj, dict) or repo_obj.get("full_name") != config["repository"]:
         raise PermissionError("GitHub webhook repository mismatch")
     commit = payload.get("after", "")
     if not re.fullmatch(r"[0-9a-f]{40,64}", commit) or set(commit) == {"0"}:
@@ -366,7 +375,8 @@ def github_push(root: str, body: bytes, signature: str, delivery: str, event: st
             + "/git/ref/"
             + urllib.parse.quote(branch.removeprefix("refs/"), safe="/")
         )
-        if head.get("object", {}).get("sha") != commit:
+        head_obj = head.get("object")
+        if not isinstance(head_obj, dict) or head_obj.get("sha") != commit:
             return {"ignored": True, "reason": "superseded push"}
         result = sync(
             root,

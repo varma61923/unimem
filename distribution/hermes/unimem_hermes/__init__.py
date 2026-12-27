@@ -250,7 +250,9 @@ def validate_url(raw: str) -> str:
 
 
 def wrap(context: str) -> str:
-    body = (context or "").replace(CLOSE, "").strip()
+    import re
+
+    body = re.sub(r"</?\s*unimem_memory\b[^>]*>", "", context or "", flags=re.IGNORECASE).strip()
     return f"{OPEN}\n{body}\n{CLOSE}" if body else ""
 
 

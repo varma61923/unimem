@@ -147,7 +147,7 @@ def compare(args) -> dict:
                     "workload": workload,
                     "baseline_median_ms": before,
                     "candidate_median_ms": after,
-                    "speedup": before / after,
+                    "speedup": (before / after) if after > 0 else None,
                     "ranking_sha256": pages[0]["ranking_sha256"],
                 }
             )

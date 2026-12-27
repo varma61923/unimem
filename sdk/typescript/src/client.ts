@@ -45,6 +45,11 @@ export function checkHubUrl(url: string): URL {
       `refusing to use Hub URL ${JSON.stringify(url)}: scheme must be http or https, got ${JSON.stringify(scheme)}`,
     );
   }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new HubConfigurationError(
+      `refusing to use Hub URL ${JSON.stringify(url)}: credentials, query strings, and fragments are not allowed`,
+    );
+  }
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (scheme === "http" && !["localhost", "127.0.0.1", "::1"].includes(host)) {
     throw new HubConfigurationError(

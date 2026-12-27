@@ -344,6 +344,9 @@ def _default_stripe_settings() -> StripeSettings:
         webhook_secret=config.stripe_webhook_secret,
         price_team=config.stripe_price_team,
         price_scale=config.stripe_price_scale,
+        price_growth=config.stripe_price_growth,
+        price_enterprise=config.stripe_price_enterprise,
+        price_pilot_12w=config.stripe_price_pilot_12w,
     )
 
 
@@ -680,7 +683,7 @@ async def enable_user(
         user.disabled_at = None
         await audit.record(
             session,
-            actor=audit.ACTOR_OPERATOR_CLI,
+            actor=actor,
             action="enable_user",
             org_id=user.org_id,
             target_type="user",
@@ -694,7 +697,7 @@ async def enable_user(
                 {
                     "user_id": user_id,
                     "role": user.role,
-                    "actor": audit.ACTOR_OPERATOR_CLI,
+                    "actor": actor,
                 },
             )
     print(f"{user_id} re-enabled.")
@@ -1699,6 +1702,7 @@ async def amend_trace(
     session_factory=None,
     config: HubConfig | None = None,
     actor: str = audit.ACTOR_OPERATOR_CLI,
+    expected_org_id: str | None = None,
 ) -> dict | bool:
     if not crud._is_uuid(trace_id):
         print(f"error: no such trace: {trace_id}", file=sys.stderr)
@@ -1709,7 +1713,7 @@ async def amend_trace(
     tags = [t.strip() for t in tags_csv.split(",") if t.strip()] if tags_csv else None
     async with session_scope(session_factory) as session:
         trace = await session.get(Trace, trace_id)
-        if trace is None:
+        if trace is None or (expected_org_id and trace.org_id != expected_org_id):
             print(f"error: no such trace: {trace_id}", file=sys.stderr)
             return False
         org_id = trace.org_id
@@ -1854,17 +1858,52 @@ async def purge_trace(
     trace_id: str,
     session_factory=None,
     actor: str = audit.ACTOR_OPERATOR_CLI,
+    expected_org_id: str | None = None,
 ) -> bool:
+    if not crud._is_uuid(trace_id):
+        print(f"error: no such trace: {trace_id}", file=sys.stderr)
+        return False
     session_factory = session_factory or _default_session_factory()
     async with session_scope(session_factory) as session:
         trace = await session.get(Trace, trace_id)
-        if trace is None:
+        if trace is None or (expected_org_id and trace.org_id != expected_org_id):
             print(f"error: no such trace: {trace_id}", file=sys.stderr)
             return False
-        chain_ids = await crud.amendment_chain(session, trace_id)
-        await session.execute(delete(TraceRelation).where(TraceRelation.related_trace_id.in_(chain_ids)))
         org_id = trace.org_id
-        await session.execute(delete(Trace).where(Trace.id.in_(chain_ids)))
+        from hub import retention
+        from hub.models import Assignment, Comment, Notification
+
+        if await retention.active_holds(session, org_id, lock=True):
+            print(f"error: active legal hold blocks purging trace {trace_id}", file=sys.stderr)
+            return False
+        raw_chain = await crud.amendment_chain(session, trace_id)
+        chain_ids = list(
+            (await session.execute(select(Trace.id).where(Trace.id.in_(raw_chain), Trace.org_id == org_id)))
+            .scalars()
+            .all()
+        )
+        if not chain_ids:
+            print(f"error: no such trace: {trace_id}", file=sys.stderr)
+            return False
+        await session.execute(delete(TraceRelation).where(TraceRelation.related_trace_id.in_(chain_ids)))
+        await session.execute(
+            delete(Comment).where(
+                Comment.org_id == org_id, Comment.target_type == "trace", Comment.target_id.in_(chain_ids)
+            )
+        )
+        await session.execute(
+            delete(Assignment).where(
+                Assignment.org_id == org_id, Assignment.target_type == "trace", Assignment.target_id.in_(chain_ids)
+            )
+        )
+        await session.execute(
+            delete(Notification).where(
+                Notification.org_id == org_id,
+                Notification.target_type == "trace",
+                Notification.target_id.in_(chain_ids),
+            )
+        )
+        await session.execute(delete(Trace).where(Trace.id.in_(chain_ids), Trace.org_id == org_id))
         await crud._adjust_trace_count(session, org_id, -len(chain_ids))
         await audit.record(
             session,
@@ -1911,6 +1950,8 @@ async def purge_org(
         had_subscription = bool(org.stripe_subscription_id)
         await session.delete(org)
         await auth.announce_auth_change(session)
+        # Keep org_id on the audit row while skipping transparency_heads append
+        # so the FK cannot roll back after Stripe cancellation.
         await audit.record(
             session,
             actor=actor,
@@ -1920,6 +1961,7 @@ async def purge_org(
             target_id=org_id,
             summary=f"name={org_name!r} n_traces={len(trace_ids)} "
             f"stripe_subscription_cancelled={had_subscription} irreversible",
+            append_transparency=False,
         )
     print(f"permanently deleted organization {org_id} and all its api_keys/traces/votes.")
     return True
@@ -2542,6 +2584,9 @@ async def webhook_add(
         if org is None:
             print(f"error: no such organization: {org_id}", file=sys.stderr)
             return False
+        from hub.config import webhook_policy_from_env
+
+        allowlist, allow_insecure = webhook_policy_from_env()
         try:
             endpoint, secret = await events.add_endpoint(
                 session,
@@ -2550,6 +2595,8 @@ async def webhook_add(
                 events=subscribed,
                 signing_key=_config_signing_key(),
                 cipher=_config_cipher(),
+                allowlist=allowlist,
+                allow_insecure_http=allow_insecure,
             )
         except events.EventError as exc:
             print(f"error: {exc}", file=sys.stderr)

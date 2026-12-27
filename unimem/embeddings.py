@@ -552,7 +552,15 @@ class _Hosted:
                 requests.append(item)
             url = f"https://generativelanguage.googleapis.com/v1beta/{name}:batchEmbedContents"
             data = self._post(url, {"Content-Type": "application/json", "x-goog-api-key": key}, {"requests": requests})
-            return [e.get("values") for e in data.get("embeddings") or []]
+            entries = data.get("embeddings")
+            if not isinstance(entries, list):
+                raise EmbeddingError("gemini returned an invalid embeddings payload")
+            values = []
+            for entry in entries:
+                if not isinstance(entry, dict) or not isinstance(entry.get("values"), list):
+                    raise EmbeddingError("gemini returned an invalid embedding entry")
+                values.append(entry["values"])
+            return values
         if p == "voyage":
             payload: dict[str, str | int | list[str]] = {
                 "model": model,

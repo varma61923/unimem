@@ -111,8 +111,18 @@ function isPrivateIpv6Literal(host: string): boolean {
 	return false;
 }
 
+const BLOCKED_METADATA_HOSTS = new Set([
+	'metadata',
+	'metadata.google.internal',
+	'metadata.goog',
+	'100.100.100.200',
+]);
+
 function isInherentlyLocalHost(host: string): boolean {
-	const normalized = host.replace(/\[|\]/g, '').replace(/\.+$/, '').replace(/\.$/, '');
+	const normalized = host.toLowerCase().replace(/\[|\]/g, '').replace(/\.+$/, '');
+	if (BLOCKED_METADATA_HOSTS.has(normalized)) {
+		return false;
+	}
 	if (isPrivateIpv4Literal(normalized) || isPrivateIpv6Literal(normalized)) {
 		return true;
 	}
@@ -125,12 +135,15 @@ function isInherentlyLocalHost(host: string): boolean {
 
 
 function isLinkLocalOrMetadata(hostname: string): boolean {
-	const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').split('%', 1)[0];
+	const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').split('%', 1)[0].replace(/\.+$/, '');
+	if (BLOCKED_METADATA_HOSTS.has(host)) {
+		return true;
+	}
 	const v4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
 	if (v4Match) {
 		const a = Number(v4Match[1]);
 		const b = Number(v4Match[2]);
-		return isLinkLocalOrMetadataV4(a, b);
+		return isLinkLocalOrMetadataV4(a, b) || a === 0 || host === '100.100.100.200';
 	}
 	const groups = parseIpv6Groups(host);
 	if (!groups) {

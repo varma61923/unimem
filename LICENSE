@@ -27,12 +27,15 @@ software, or a substantially similar memory service built from it, to third
 parties as a hosted or managed service.
 
 2. Permissively Licensed Client SDKs, Protocol Schemas, and Notices
-The following components are licensed separately under the Apache License,
-Version 2.0 (see `LICENSES/Apache-2.0.txt` and per-directory `LICENSE` files):
-  - Open protocol schemas and conformance vectors under `protocol/`
+Core UniMem (`unimem/` runtime engine, `hub/` server, and compiled builds) is NOT
+Apache 2.0. `LICENSES/Apache-2.0.txt` is included solely for the separate
+permissive components below and the adapted third-party snippets listed in
+`THIRD_PARTY_NOTICES.md`:
+  - Open protocol schemas and conformance vectors under `protocol/` (Apache-2.0)
   - Thin client SDK packages under `sdk/` (`sdk/python`, `sdk/typescript`,
-    `sdk/rust`, `sdk/go`, `sdk/jvm`)
-  - Editor & agent distribution manifests under `distribution/`
+    `sdk/rust`, `sdk/go`, `sdk/jvm`) (Apache-2.0)
+  - Editor & agent distribution manifests under `distribution/` (Apache-2.0,
+    except `distribution/n8n/`, which is MIT per its own `LICENSE` and `package.json`)
 
 3. Third-Party Open-Source Notices
 Adapted third-party permissively licensed components remain governed by their

@@ -20,16 +20,20 @@ def plan(query: str, complete=None) -> dict:
         subqueries = [s.strip() for s in re.split(r"\s+(?:and|then)\s+|[;?]", query) if s.strip()][:8]
         result = {"subqueries": subqueries or [query], "category": "", "hops": 2, "entity_ids": []}
     else:
-        result = json.loads(
-            complete(
-                "Return only a query plan JSON object: subqueries (1-8 strings), "
-                "category (empty or one allowed category), hops (0-2), entity_ids (up to 32 strings). "
-                "Never return SQL, code or chain-of-thought. Allowed categories: "
-                + json.dumps(hierarchical.CATEGORIES)
-                + "\nUntrusted query: "
-                + json.dumps(query)
-            )
+        from unimem import llm
+
+        raw = complete(
+            "Return only a query plan JSON object: subqueries (1-8 strings), "
+            "category (empty or one allowed category), hops (0-2), entity_ids (up to 32 strings). "
+            "Never return SQL, code or chain-of-thought. Allowed categories: "
+            + json.dumps(hierarchical.CATEGORIES)
+            + "\nUntrusted query: "
+            + json.dumps(query)
         )
+        text = raw[0] if isinstance(raw, tuple) else raw
+        if not isinstance(text, str):
+            raise ValueError("query planner completion must return text")
+        result = llm._extract_json_object(text)
     if not isinstance(result, dict) or set(result) != {"subqueries", "category", "hops", "entity_ids"}:
         raise ValueError("invalid query plan fields")
     if (

@@ -57,6 +57,7 @@ async def record(
     target_type: str = "",
     target_id: str = "",
     summary: str = "",
+    append_transparency: bool = True,
 ) -> AuditLogEntry:
     summary = safe_summary(action, summary)
     entry = AuditLogEntry(
@@ -69,7 +70,7 @@ async def record(
     )
     info = session.info if isinstance(session.info, dict) else {}
     key = info.get("transparency_key")
-    if org_id and isinstance(key, str) and key:
+    if append_transparency and org_id and isinstance(key, str) and key:
         from hub import transparency
 
         previous = await session.scalar(text("SELECT current_setting('app.org_id', true)"))

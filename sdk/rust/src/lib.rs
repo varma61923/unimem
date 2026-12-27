@@ -59,8 +59,11 @@ impl MemoryClient {
         } else {
             return Err("URL requires a host".into());
         }
-        let mut context=scopes;
-        if !agent.is_empty() {context.push(format!("agent:{agent}"));}
+        let mut context = scopes;
+        if !agent.is_empty() {
+            context.retain(|label| !label.starts_with("agent:"));
+            context.push(format!("agent:{agent}"));
+        }
         let http=Http::builder().timeout(Duration::from_secs(30)).redirect(Policy::none()).dns_resolver(Arc::new(ValidatingResolver)).build()?;
         Ok(Self {base:base.trim_end_matches('/').into(),token:token.into(),context,http,capabilities_cache:Mutex::new(None)})
     }
@@ -160,6 +163,9 @@ impl LearningClient<'_> {
     }
     fn checked(&self,operation:&str,body:Value)->Result<Value>{
         let value=self.client.request("learning",operation,body)?;
+        if let Some(err)=value.get("error").filter(|v| !v.is_null()) {
+            return Err(format!("Learning operation refused: {err}").into());
+        }
         if value["schema"]!=LEARNING_SCHEMA{return Err("Peer does not support unimem.learning.v1".into());}
         Ok(value)
     }

@@ -226,11 +226,12 @@ class AzureVerifier:
             raise ValueError("UniMem expected one bounded signed MAA token")
         try:
             header = jwt.get_unverified_header(evidence["token"])
-            if header.get("alg") != "RS256" or header.get("kid") not in self.keys or header.get("crit"):
+            kid = header.get("kid")
+            if header.get("alg") != "RS256" or not isinstance(kid, str) or kid not in self.keys or header.get("crit"):
                 raise PermissionError("UniMem unsupported MAA signing key or algorithm")
             claims = jwt.decode(
                 evidence["token"],
-                self.keys[header["kid"]],
+                self.keys[kid],
                 algorithms=["RS256"],
                 issuer=self.issuer,
                 options={"require": ["exp", "iat", "nbf", "iss"], "verify_aud": False},
@@ -253,9 +254,12 @@ class AzureVerifier:
             and claims.get("attester_tcb_status") == "UpToDate"
         )
         report = "x-ms-sevsnpvm-reportdata" if self.backend == "amd-sev-snp" else "tdx_report_data"
-        vm_config = claims.get("x-ms-runtime", {}).get("vm-configuration", {})
+        runtime = claims.get("x-ms-runtime")
+        vm_config = runtime.get("vm-configuration") if isinstance(runtime, dict) else None
         secure_boot = (
-            vm_config.get("secure-boot") is True and vm_config.get("tpm-enabled") is True
+            isinstance(vm_config, dict)
+            and vm_config.get("secure-boot") is True
+            and vm_config.get("tpm-enabled") is True
             if self.backend == "amd-sev-snp"
             else True
         )
@@ -287,17 +291,20 @@ class NvidiaVerifier:
         self._check_binary()
 
     def _check_binary(self) -> None:
+        import stat
+
         path = self.program
-        if (
-            not path.is_absolute()
-            or path.is_symlink()
-            or not path.is_file()
-            or path.stat().st_mode & 0o022
-            or not os.access(path, os.X_OK)
-        ):
+        if not path.is_absolute() or path.is_symlink() or not os.access(path, os.X_OK):
             raise PermissionError("UniMem NVAT requires a pinned regular executable owned by the deployment")
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError:
+            raise PermissionError("UniMem NVAT requires a pinned regular executable owned by the deployment") from None
         hasher = hashlib.sha256()
-        with path.open("rb") as stream:
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+                raise PermissionError("UniMem NVAT requires a pinned regular executable owned by the deployment")
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 hasher.update(chunk)
         observed = hasher.hexdigest()

@@ -85,7 +85,13 @@ func New(base, token, agent string, scopes []string) (*Client, error) {
 			return nil, fmt.Errorf("gateway host %q resolved no addresses matching %s", dialHost, network)
 		},
 	}
-	labels := append([]string(nil), scopes...)
+	labels := make([]string, 0, len(scopes)+1)
+	for _, label := range scopes {
+		if agent != "" && strings.HasPrefix(label, "agent:") {
+			continue
+		}
+		labels = append(labels, label)
+	}
 	if agent != "" {
 		labels = append(labels, "agent:"+agent)
 	}
@@ -105,7 +111,9 @@ func (c *Client) request(ctx context.Context, category, operation string, data m
 	for key, value := range data {
 		body[key] = value
 	}
-	body["context"] = append([]string{}, c.scopes...)
+	ctxLabels := make([]string, len(c.scopes))
+	copy(ctxLabels, c.scopes)
+	body["context"] = ctxLabels
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil, err

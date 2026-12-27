@@ -1,6 +1,6 @@
 # Third-party notices
 
-UniMem's core runtime and Hub server are licensed under a proprietary commercial license (see `LICENSE`), while thin client SDKs and protocol schemas under `sdk/`, `protocol/`, and `distribution/` are licensed under `Apache-2.0`. Parts of UniMem incorporate permissively licensed code from the projects listed below (Apache-2.0 and MIT). Each license's conditions are met by keeping the copyright, license, and attribution notices below. Files containing adapted code also say so in their headers.
+UniMem's core runtime and Hub server are licensed under a proprietary commercial license (`LicenseRef-UniMem-Commercial`, see `LICENSE`)—NOT Apache-2.0. `LICENSES/Apache-2.0.txt` is bundled only for the thin client SDKs, protocol schemas, and permissive distribution packages under `sdk/`, `protocol/`, and `distribution/` (note: `distribution/n8n/` is `MIT`), plus the adapted third-party Apache-2.0 code listed below. Each license's conditions are met by keeping the copyright, license, and attribution notices below. Files containing adapted code also say so in their headers.
 
 Techniques that are only cited in docstrings (re-implemented from papers or public descriptions, with no code carried over) are not listed here.
 

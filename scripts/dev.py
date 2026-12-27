@@ -111,7 +111,7 @@ def main() -> int:
         ruff_bin = shutil.which("ruff") or sys.executable
         if ruff_bin != sys.executable:
             check_command = [ruff_bin, "check", ".", "--no-cache", *extra]
-            command = [ruff_bin, "format", "--check", ".", "--exclude", "hub/alembic/versions/**", *extra]
+            command = [ruff_bin, "format", "--check", ".", "--exclude", "hub/alembic/versions", *extra]
         else:
             check_command = [sys.executable, "-m", "ruff", "check", ".", "--no-cache", *extra]
             command = [
@@ -136,7 +136,6 @@ def main() -> int:
             "-m",
             "unimem",
             "gateway",
-            "serve",
             *(["--dest", args.dest] if args.dest else []),
             *extra,
         ]

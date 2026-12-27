@@ -115,10 +115,17 @@ class ContextCompletenessJudge:
             raise ValueError("context completeness inputs must be strings")
         prompt = self.format_prompt(q_text, gold, context)
         if complete_fn is None:
+            import dataclasses
+
             from unimem import llm
 
-            config = llm.Config(
-                provider="openai-compatible", model=model or self.model, api_key=llm.load_config().api_key
+            base_cfg = llm.load_config()
+            config = (
+                dataclasses.replace(base_cfg, model=model or self.model)
+                if dataclasses.is_dataclass(base_cfg)
+                else llm.Config(
+                    provider="openai-compatible", model=model or self.model, api_key=getattr(base_cfg, "api_key", "")
+                )
             )
             raw, _usage = llm.complete(prompt, config=config)
         else:

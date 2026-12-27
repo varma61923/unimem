@@ -201,13 +201,37 @@ def make_http_server(
                 return False
             return True
 
+        def _reject_duplicate_security_headers(self) -> bool:
+            seen: set[str] = set()
+            for name in self.headers.keys():
+                low = name.lower()
+                if low in (
+                    "authorization",
+                    "origin",
+                    "host",
+                    "content-type",
+                    "content-length",
+                    "transfer-encoding",
+                    "sec-fetch-site",
+                    "x-hub-signature-256",
+                    "x-unimem-capability",
+                    "x-unimem-capability-proof",
+                    "x-unimem-purpose",
+                    "x-container-tag",
+                ):
+                    if low in seen:
+                        self._fail(400, "duplicate_header", f"duplicate {low} header is not permitted")
+                        return False
+                    seen.add(low)
+            return True
+
         def do_GET(self):  # noqa: N802
-            if not self._require_host():
+            if not self._require_host() or not self._reject_duplicate_security_headers():
                 return
             self._send(gateway.handle("GET", self.path, dict(self.headers.items())))
 
         def do_POST(self):  # noqa: N802
-            if not self._require_host():
+            if not self._require_host() or not self._reject_duplicate_security_headers():
                 return
             if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
                 return self._fail(411, "length_required", "send a Content-Length, not chunked encoding")
@@ -224,7 +248,10 @@ def make_http_server(
             if origin:
                 try:
                     parsed_origin = urlsplit(origin)
-                    valid_origin = parsed_origin.scheme in ("http", "https") and parsed_origin.netloc == host_header
+                    valid_origin = (
+                        parsed_origin.scheme.lower() in ("http", "https")
+                        and parsed_origin.netloc.lower() == host_header.strip().lower()
+                    )
                 except ValueError:
                     valid_origin = False
                 if not valid_origin:
@@ -234,7 +261,7 @@ def make_http_server(
                 return self._fail(400, "incomplete_body", "body is shorter than Content-Length")
             self._send(gateway.handle("POST", self.path, dict(self.headers.items()), body))
 
-        do_PUT = do_DELETE = do_PATCH = lambda self: self._fail(  # noqa: E731
+        do_HEAD = do_OPTIONS = do_PUT = do_DELETE = do_PATCH = lambda self: self._fail(  # noqa: E731
             405, "method_not_allowed", "only GET and POST are used"
         )
 

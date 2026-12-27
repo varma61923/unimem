@@ -292,6 +292,7 @@ async def _hydrate_one(session: AsyncSession, trace: Trace) -> dict:
 
 METRIC_COMMONS_QUERIES = "commons_queries"
 
+METRIC_API_RECALLS = "api_recalls"
 METRIC_SEARCHES = "searches"
 METRIC_SEARCHES_EMPTY = "searches_empty"
 METRIC_SEARCHES_NO_TERMS = "searches_no_terms"
@@ -453,10 +454,12 @@ async def entitlements(session: AsyncSession, org_id: str) -> dict:
     effective_agent_limit = licensing.effective_max_agents(plan.max_agents)
     allowance = plans.query_allowance(plan, bonus)
     used = await _usage(session, org_id, METRIC_COMMONS_QUERIES)
+    api_recalls_used = await _usage(session, org_id, METRIC_API_RECALLS)
     traces = int(await session.scalar(select(func.count()).select_from(Trace).where(Trace.org_id == org_id)) or 0)
     return {
         "plan": plan.name,
         "period": billing_period(),
+        "api_recalls": plans.recall_usage_summary(plan, api_recalls_used),
         "commons_queries": {
             "used": used,
             "allowance": allowance,
@@ -465,6 +468,7 @@ async def entitlements(session: AsyncSession, org_id: str) -> dict:
         },
         "traces": {"used": traces, "limit": plan.max_traces},
         "agents": {**(await agents_under_management(session, org_id)), "limit": effective_agent_limit},
+        "capabilities": licensing.tier_capabilities(plan.name),
     }
 
 
@@ -707,6 +711,7 @@ async def _withdraw_from_page(
 
 async def _record_search(session: AsyncSession, org_id: str, *, terms: list[str], results: int) -> None:
     await _meter(session, org_id, METRIC_SEARCHES)
+    await _meter(session, org_id, METRIC_API_RECALLS)
     if results:
         return
     await _meter(session, org_id, METRIC_SEARCHES_EMPTY if terms else METRIC_SEARCHES_NO_TERMS)
@@ -1724,6 +1729,20 @@ async def delete_trace(session: AsyncSession, org_id: str, trace_id: str, actor:
             await session.execute(select(Trace.id).where(Trace.id.in_(chain_ids), Trace.org_id == org_id))
         ).all()
     }
+    deletable_chain_ids = {
+        row[0]
+        for row in (
+            await session.execute(
+                select(Trace.id).where(
+                    Trace.id.in_(own_chain_ids),
+                    Trace.org_id == org_id,
+                    delegation.trace_predicate(operation="forget"),
+                )
+            )
+        ).all()
+    }
+    if deletable_chain_ids != own_chain_ids:
+        raise PermissionError("amendment chain contains traces outside this delegate's forget scope")
     await session.execute(
         delete(TraceRelation).where(
             TraceRelation.related_trace_id.in_(own_chain_ids),
@@ -1834,8 +1853,9 @@ async def confirm_org_deletion(
     org_id: str,
     token: str,
     actor: str = AUDIT_ACTOR_UNKNOWN,
-    stripe: StripeSettings = StripeSettings(),
+    stripe: StripeSettings | None = None,
 ) -> bool:
+    active_stripe = stripe if stripe is not None else StripeSettings()
     org = await session.get(Organization, org_id, populate_existing=True, with_for_update=True)
     if org is None:
         raise ValueError(f"no such organization: {org_id}")
@@ -1853,12 +1873,12 @@ async def confirm_org_deletion(
 
     from hub import retention
 
-    if await retention.active_holds(session, org_id):
+    if await retention.active_holds(session, org_id, lock=True):
         raise DeletionNotReady("an active legal hold blocks account deletion; release it explicitly")
 
     if org.stripe_subscription_id:
         try:
-            await cancel_subscription(stripe, subscription_id=org.stripe_subscription_id)
+            await cancel_subscription(active_stripe, subscription_id=org.stripe_subscription_id)
         except StripeError as exc:
             raise SubscriptionCancellationFailed(
                 f"could not cancel the active Stripe subscription for org {org_id}; "
@@ -1877,6 +1897,9 @@ async def confirm_org_deletion(
     from hub import auth
 
     await auth.announce_auth_change(session)
+    # Keep org_id on the audit row while skipping transparency_heads append: the
+    # deleted organization row can no longer satisfy transparency_heads' FK, and
+    # failing here would roll back after Stripe cancel.
     await audit.record(
         session,
         actor=actor,
@@ -1885,6 +1908,7 @@ async def confirm_org_deletion(
         target_type="org",
         target_id=org_id,
         summary=f"name={org_name!r} n_traces={n_traces} stripe_subscription_cancelled={had_subscription} irreversible",
+        append_transparency=False,
     )
     return True
 
@@ -2543,10 +2567,39 @@ async def causal_effects(session: AsyncSession, org_id: str, alpha: float = 0.05
             )
         )
     ).scalar_one()
+    res_treated = [
+        (r.resolved_at - r.at).total_seconds()
+        for r in unique
+        if r.injected and r.resolved_at is not None and r.at is not None and r.resolved_at >= r.at
+    ]
+    res_control = [
+        (r.resolved_at - r.at).total_seconds()
+        for r in unique
+        if (not r.injected) and r.resolved_at is not None and r.at is not None and r.resolved_at >= r.at
+    ]
+    res_delta_pct = None
+    if res_treated and res_control:
+        mean_c = sum(res_control) / len(res_control)
+        if mean_c > 0:
+            mean_t = sum(res_treated) / len(res_treated)
+            res_delta_pct = round(((mean_t - mean_c) / mean_c) * 100.0, 2)
+    failure_delta_pts = (
+        round(((_policy.rate_control - _policy.rate_treated) * 100.0), 2)
+        if _policy.readable and _policy.rate_treated is not None and _policy.rate_control is not None
+        else None
+    )
     return {
         "legacy_unknown_assignments": unknown_metadata,
         "experiment_running": bool(org and org.holdout_rate > 0 and org.holdout_salt),
         "holdout_rate": org.holdout_rate if org else 0.0,
+        "source_mode": "live" if observations else "unverified",
+        "telemetry": {
+            "median_recall_latency_ms": None,
+            "resolution_time_delta_pct": res_delta_pct,
+            "cost_per_task_delta_usd": None,
+            "token_overhead_avg": None,
+            "reopen_or_escalation_delta_pct": failure_delta_pts,
+        },
         "n_observations": len(observations),
         "n_occasions": len({o.occasion_id for o in observations}),
         "integrity": _integrity_wire(report),
@@ -2651,6 +2704,8 @@ async def value_delivered(
     audit = _integrity_from_wire(causal.get("integrity") or {})
     card = None
     if rate_tiers:
+        if any(not isinstance(t, dict) for t in rate_tiers):
+            raise ValueError("rate_tiers entries must be objects")
         card = value.RateCard(
             tiers=tuple(
                 value.Tier(
@@ -3313,7 +3368,7 @@ async def review_kb_submission(
     awarded = (
         plans.SUBMISSION_ACCEPTANCE_CREDIT
         if credit is None
-        else _clamp_int(credit, 0, 2**63 - 1, plans.SUBMISSION_ACCEPTANCE_CREDIT)
+        else _clamp_int(credit, 0, 2**31 - 1, plans.SUBMISSION_ACCEPTANCE_CREDIT)
     )
     trace = Trace(
         org_id=operator_org_id,

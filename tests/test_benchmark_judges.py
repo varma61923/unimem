@@ -295,6 +295,21 @@ class TestLoCoMoJudge:
         assert res5["correct"] is False
         assert res5["label"] == "WRONG"
 
+        # Non-JSON negated or WRONG prose must not false-positive as CORRECT
+        res6 = locomo_mod.parse_response("The generated answer is not correct, so WRONG.")
+        assert res6["correct"] is False and res6["label"] == "WRONG"
+        res7 = locomo_mod.parse_response("The answer is not correct.")
+        assert res7["correct"] is False and res7["label"] == "WRONG"
+        res8 = locomo_mod.parse_response("It matches the gold date, CORRECT.")
+        assert res8["correct"] is True and res8["label"] == "CORRECT"
+
+        # Single-entry {"<explanation>": "CORRECT"} and "reasoning" key observed from gemini-2.5-flash
+        res9 = locomo_mod.parse_response('```json\n{"Matches exact date 23 July 2023.": "CORRECT"}\n```')
+        assert res9["correct"] is True and res9["label"] == "CORRECT"
+        assert res9["explanation"] == "Matches exact date 23 July 2023."
+        res10 = locomo_mod.parse_response('{"reasoning": "Date mismatch.", "label": "WRONG"}')
+        assert res10["correct"] is False and res10["explanation"] == "Date mismatch."
+
     def test_grade_category_exclusion(self):
         judge = LoCoMoJudge()
         res = judge.grade(

@@ -70,20 +70,30 @@ def main(argv: list[str] | None = None) -> int:
             or parsed.fragment
         ):
             raise ValueError("release CI API must be an HTTPS origin without credentials")
-        query = urllib.parse.urlencode({"head_sha": sha, "per_page": 100})
-        request = urllib.request.Request(
-            f"{api}/repos/{repository}/actions/workflows/ci.yml/runs?{query}",
-            headers={
-                "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=15) as response:
-            raw = response.read(2 * 1024 * 1024 + 1)
-        if len(raw) > 2 * 1024 * 1024:
-            raise ValueError("release CI response exceeded 2 MiB")
-        run_id = successful_run(json.loads(raw), repository, sha)
+        all_runs: list[Any] = []
+        opener = urllib.request.build_opener(_NoRedirect())
+        for page in range(1, 6):
+            query = urllib.parse.urlencode({"head_sha": sha, "per_page": 100, "page": page})
+            request = urllib.request.Request(
+                f"{api}/repos/{repository}/actions/workflows/ci.yml/runs?{query}",
+                headers={
+                    "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+            with opener.open(request, timeout=15) as response:
+                raw = response.read(2 * 1024 * 1024 + 1)
+            if len(raw) > 2 * 1024 * 1024:
+                raise ValueError("release CI response exceeded 2 MiB")
+            page_payload = json.loads(raw)
+            if not isinstance(page_payload, dict) or not isinstance(page_payload.get("workflow_runs"), list):
+                raise ValueError("release CI lookup returned an invalid run list")
+            batch = page_payload["workflow_runs"]
+            all_runs.extend(batch)
+            if len(batch) < 100:
+                break
+        run_id = successful_run({"workflow_runs": all_runs}, repository, sha)
     except (KeyError, TypeError, ValueError, OSError, RecursionError) as exc:
         if isinstance(exc, urllib.error.HTTPError):
             with contextlib.suppress(OSError):

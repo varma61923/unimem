@@ -17,6 +17,7 @@ import hashlib
 import os
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 
 _HF = "https://huggingface.co/datasets/{repo}/resolve/{revision}/{path}"
@@ -89,7 +90,25 @@ def _sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-def fetch(name: str, dest: str, *, opener=urllib.request.urlopen) -> str:
+class _StripAuthOnCrossOriginRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        old_p = urllib.parse.urlsplit(req.full_url)
+        new_p = urllib.parse.urlsplit(newurl)
+        if (old_p.scheme.lower(), (old_p.netloc or "").lower()) != (
+            new_p.scheme.lower(),
+            (new_p.netloc or "").lower(),
+        ):
+            sensitive = {"authorization", "cookie", "x-api-key", "api-key"}
+            for target in (redirected.headers, redirected.unredirected_hdrs):
+                for key in [k for k in target if k.lower() in sensitive]:
+                    target.pop(key, None)
+        return redirected
+
+
+def fetch(name: str, dest: str, *, opener=None) -> str:
     url, expected = DATASETS[name]
     target = os.path.join(dest, name)
     if os.path.isfile(target) and _sha256(target) == expected:
@@ -98,11 +117,15 @@ def fetch(name: str, dest: str, *, opener=urllib.request.urlopen) -> str:
     token = os.environ.get("HF_TOKEN", "").strip()
     if token and url.startswith("https://huggingface.co/"):
         headers["Authorization"] = f"Bearer {token}"
+    open_fn = opener or urllib.request.build_opener(_StripAuthOnCrossOriginRedirect()).open
     # Each invocation owns its private directory. Fixed partial names collide
     # across concurrent downloads and can follow pre-created local symlinks.
     with tempfile.TemporaryDirectory(prefix=f".{name}.", dir=dest) as directory:
         partial = os.path.join(directory, "download")
-        with opener(urllib.request.Request(url, headers=headers), timeout=600) as response, open(partial, "wb") as sink:  # nosec B310 - fixed https URLs above
+        with (
+            open_fn(urllib.request.Request(url, headers=headers), timeout=600) as response,
+            open(partial, "wb") as sink,
+        ):  # nosec B310 - fixed https URLs above
             for block in iter(lambda: response.read(1 << 20), b""):
                 sink.write(block)
         actual = _sha256(partial)

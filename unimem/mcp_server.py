@@ -225,6 +225,7 @@ async def _run_cli_async(command: str, argv: list[str]) -> tuple[int, str, str]:
         try:
             completed = subprocess.run(
                 [sys.executable, "-m", "unimem.cli", command, *argv],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1249,23 +1250,27 @@ def build_server(root: str, *, allow_approval: bool = True):
         helped. `baseline=true` marks work done BEFORE lessons were being
         injected, which is what a before/after comparison needs.
         """
-        argv = ["--title", title, "--context", context_text, "--solution", solution_text, "--dest", root]
+        argv = [f"--title={title}", f"--context={context_text}", f"--solution={solution_text}", f"--dest={root}"]
         try:
             coerced = _coerce_tags(tags)
         except ValueError as exc:
             return _err(str(exc))
         if coerced:
-            argv += ["--tags", ",".join(str(t) for t in coerced)]
+            argv.append(f"--tags={','.join(str(t) for t in coerced)}")
         if agent_type:
-            argv += ["--agent-type", agent_type]
+            argv.append(f"--agent-type={agent_type}")
         if agent_id:
-            argv += ["--agent-id", agent_id]
+            argv.append(f"--agent-id={agent_id}")
         if occasion_id:
-            argv += ["--occasion-id", occasion_id]
+            argv.append(f"--occasion-id={occasion_id}")
         if tokens_used is not None:
-            argv += ["--tokens-used", str(int(tokens_used))]
+            if isinstance(tokens_used, bool) or not isinstance(tokens_used, int) or tokens_used < 0:
+                return _err("invalid: tokens_used must be a non-negative integer")
+            argv.append(f"--tokens-used={tokens_used}")
         if llm_calls is not None:
-            argv += ["--llm-calls", str(int(llm_calls))]
+            if isinstance(llm_calls, bool) or not isinstance(llm_calls, int) or llm_calls < 0:
+                return _err("invalid: llm_calls must be a non-negative integer")
+            argv.append(f"--llm-calls={llm_calls}")
         if baseline:
             argv += ["--baseline"]
         for flag, value in (
@@ -1507,6 +1512,11 @@ def build_server(root: str, *, allow_approval: bool = True):
         try:
             with frontmatter.locked(path):
                 fm, body = frontmatter.read(path)
+                if fm.get("status") not in ("review", "draft"):
+                    return _err(
+                        f"{slug!r} has status {fm.get('status')!r}, not 'review' -- only a "
+                        "candidate awaiting review can be drafted."
+                    )
                 for key, value in fields.items():
                     if value and key in _AGENT_WRITABLE:
                         fm[key] = value
@@ -1515,7 +1525,9 @@ def build_server(root: str, *, allow_approval: bool = True):
                     if coerced_tags is not None:
                         fm["tags"] = coerced_tags
                 if importance is not None:
-                    fm["importance"] = int(importance)
+                    if isinstance(importance, bool) or not isinstance(importance, int) or not 1 <= importance <= 10:
+                        return _err("importance must be an integer between 1 and 10")
+                    fm["importance"] = importance
                 for name, text in sections.items():
                     if text:
                         body = _replace_section(body, name, text)
@@ -2916,8 +2928,7 @@ def build_server(root: str, *, allow_approval: bool = True):
 
             html = graph_viz.render_html(root, as_of=as_of or None)
             out_dir = paths_mod.memory_dir(root)
-            os.makedirs(out_dir, exist_ok=True)
-            out_path = os.path.join(out_dir, "graph.html")
+            out_path = paths_mod.safe_prepare_output_path(os.path.join(out_dir, "graph.html"))
             with open(out_path, "w", encoding="utf-8") as fh:
                 fh.write(html)
             return _ok(html_path=out_path, html_head=html[:2000], n_chars=len(html))
@@ -3461,7 +3472,15 @@ def build_server(root: str, *, allow_approval: bool = True):
         """
         from unimem import knowledge_pages
 
-        refusal = _unsafe_write("knowledge page", {"content": content})
+        refusal = _unsafe_write(
+            "knowledge page",
+            {
+                "content": content,
+                "title": title or "",
+                "comment": comment or "",
+                "tags": ",".join(str(t) for t in tags) if tags else "",
+            },
+        )
         if refusal is not None:
             return refusal
 
@@ -3496,19 +3515,40 @@ def build_server(root: str, *, allow_approval: bool = True):
         """Record an LLM model call with prompt tokens, completion tokens, provider,
         and dollar cost attribution for a session.
         """
+        import math
+
         from unimem import session_ledger
 
-        entry = session_ledger.record_usage(
-            root,
-            session_id,
-            model,
-            prompt_tokens,
-            completion_tokens,
-            provider=provider,
-            cost_usd=cost_usd,
-            occasion=occasion,
-        )
-        return _ok(entry=entry.to_dict())
+        if (
+            isinstance(prompt_tokens, bool)
+            or not isinstance(prompt_tokens, int)
+            or not 0 <= prompt_tokens <= 100_000_000
+        ):
+            return _err("prompt_tokens must be an integer between 0 and 100,000,000")
+        if (
+            isinstance(completion_tokens, bool)
+            or not isinstance(completion_tokens, int)
+            or not 0 <= completion_tokens <= 100_000_000
+        ):
+            return _err("completion_tokens must be an integer between 0 and 100,000,000")
+        if cost_usd is not None and (
+            isinstance(cost_usd, bool) or not math.isfinite(float(cost_usd)) or float(cost_usd) < 0
+        ):
+            return _err("cost_usd must be a finite non-negative number")
+        try:
+            entry = session_ledger.record_usage(
+                root,
+                session_id,
+                model,
+                prompt_tokens,
+                completion_tokens,
+                provider=provider,
+                cost_usd=cost_usd,
+                occasion=occasion,
+            )
+            return _ok(entry=entry.to_dict())
+        except (ValueError, OSError) as exc:
+            return _err(f"Could not record session usage: {type(exc).__name__}")
 
     @mcp.tool()
     def session_ledger_get(session_id: str) -> dict:
@@ -3548,24 +3588,28 @@ def build_server(root: str, *, allow_approval: bool = True):
             {
                 "task_objective": task_objective,
                 "progress_status": progress_status,
+                "agent_id": agent_id,
                 "steps": json.dumps(steps, ensure_ascii=False, default=str),
                 "metadata": json.dumps(metadata or {}, ensure_ascii=False, default=str),
             },
         )
         if refusal is not None:
             return refusal
-        mem_id = uuid.uuid4().hex[:16]
-        parsed_steps = [procedural.ProceduralStep.from_dict(s) for s in steps]
-        mem = procedural.ProceduralMemory(
-            id=mem_id,
-            task_objective=task_objective,
-            progress_status=progress_status,
-            steps=parsed_steps,
-            agent_id=agent_id,
-            metadata=metadata or {},
-        )
-        saved_path = procedural.save_procedural_memory(root, mem)
-        return _ok(id=mem.id, path=saved_path, steps_count=len(mem.steps), token_estimate=mem.token_count)
+        try:
+            mem_id = uuid.uuid4().hex[:16]
+            parsed_steps = [procedural.ProceduralStep.from_dict(s) for s in steps]
+            mem = procedural.ProceduralMemory(
+                id=mem_id,
+                task_objective=task_objective,
+                progress_status=progress_status,
+                steps=parsed_steps,
+                agent_id=agent_id,
+                metadata=metadata or {},
+            )
+            saved_path = procedural.save_procedural_memory(root, mem)
+            return _ok(id=mem.id, path=saved_path, steps_count=len(mem.steps), token_estimate=mem.token_count)
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            return _err(f"Could not create procedural memory: {exc}")
 
     @mcp.tool()
     def procedural_memory_replay(
@@ -3577,11 +3621,16 @@ def build_server(root: str, *, allow_approval: bool = True):
         """
         from unimem import procedural
 
-        mem = procedural.load_procedural_memory(root, memory_id)
-        if mem is None:
-            return _err(f"Procedural memory {memory_id} not found", code="not_found")
-        formatted = procedural.format_procedural_memory(mem, token_budget=token_budget)
-        return _ok(id=mem.id, prompt_context=formatted, token_estimate=mem.token_count, budget=token_budget)
+        if isinstance(token_budget, bool) or not isinstance(token_budget, int) or not 50 <= token_budget <= 100_000:
+            return _err("token_budget must be an integer between 50 and 100,000")
+        try:
+            mem = procedural.load_procedural_memory(root, memory_id)
+            if mem is None:
+                return _err(f"Procedural memory {memory_id} not found", code="not_found")
+            formatted = procedural.format_procedural_memory(mem, token_budget=token_budget)
+            return _ok(id=mem.id, prompt_context=formatted, token_estimate=mem.token_count, budget=token_budget)
+        except (ValueError, OSError) as exc:
+            return _err(f"Could not replay procedural memory: {exc}")
 
     @mcp.tool()
     async def sql_guarded_query(
@@ -3591,26 +3640,39 @@ def build_server(root: str, *, allow_approval: bool = True):
         timeout_seconds: float = 5.0,
     ) -> dict:
         """Validate, cap, and safely execute a read-only SELECT query against a SQLite database with guardrails."""
+        import math
+
         from unimem import sql_guard
 
-        try:
+        if (
+            isinstance(timeout_seconds, bool)
+            or not math.isfinite(float(timeout_seconds))
+            or not 0 < float(timeout_seconds) <= 30.0
+        ):
+            return _err("timeout_seconds must be a finite number between 0 and 30", code="invalid_argument")
+
+        def _exec_in_root() -> dict | None:
             db_path_abs = os.path.realpath(os.path.expanduser(db_path))
             root_abs = os.path.realpath(root)
-            if not (db_path_abs == root_abs or db_path_abs.startswith(root_abs + os.sep)):
+            if not (db_path_abs == root_abs or db_path_abs.startswith(root_abs.rstrip(os.sep) + os.sep)):
+                return None
+            return sql_guard.execute_guarded_sql(
+                db_path_abs,
+                sql,
+                max_rows=max_rows,
+                timeout_seconds=float(timeout_seconds),
+            )
+
+        try:
+            result = await STORE_WORKERS.run(_exec_in_root)
+            if result is None:
                 return _err(
                     "db_path must be inside the UniMem store root",
                     code="scope_error",
                 )
-            result = await STORE_WORKERS.run(
-                sql_guard.execute_guarded_sql,
-                db_path_abs,
-                sql,
-                max_rows=max_rows,
-                timeout_seconds=timeout_seconds,
-            )
             return _ok(**result)
         except Exception as exc:
-            return _err(f"Guarded SQL execution failed: {exc}", code="sql_error")
+            return _err(f"Guarded SQL execution failed: {type(exc).__name__}", code="sql_error")
 
     @mcp.tool()
     def defense_screen_content(

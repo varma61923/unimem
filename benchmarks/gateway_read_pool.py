@@ -102,7 +102,9 @@ def run(turns=2000, requests=40):
                     "fresh": fresh,
                     "pooled": pooled,
                     "equivalent": fresh["response_sha256"] == pooled["response_sha256"],
-                    "warm_p50_speedup": fresh["warm_p50_ms"] / pooled["warm_p50_ms"],
+                    "warm_p50_speedup": (
+                        fresh["warm_p50_ms"] / pooled["warm_p50_ms"] if pooled["warm_p50_ms"] > 0 else None
+                    ),
                 }
             return {
                 "transport": "HTTP/1.1 loopback, bearer auth, production gateway and recall",

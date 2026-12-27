@@ -36,10 +36,17 @@ def sign(report: dict, key) -> dict:
 
 
 def verify(envelope: dict, *, trusted_key: str) -> dict:
+    import hmac
+
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-    if envelope.get("format") != "unimem-public-results-v1" or envelope.get("public_key") != trusted_key:
+    if (
+        not isinstance(envelope, dict)
+        or envelope.get("format") != "unimem-public-results-v1"
+        or not isinstance(envelope.get("public_key"), str)
+        or not hmac.compare_digest(envelope["public_key"], trusted_key)
+    ):
         raise ValueError("untrusted release signer")
     try:
         public = Ed25519PublicKey.from_public_bytes(bytes.fromhex(trusted_key))

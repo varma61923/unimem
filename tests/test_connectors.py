@@ -349,7 +349,7 @@ def test_crawler_redirect_dns_failure_releases_the_original_response(monkeypatch
     def unavailable(_target):
         raise socket.gaierror("DNS unavailable")
 
-    monkeypatch.setattr(web_crawler, "_redirect_target_is_public", unavailable)
+    monkeypatch.setattr(web_crawler, "_resolve_public_addresses", unavailable)
     response = io.BytesIO(b"redirect response")
     with pytest.raises(socket.gaierror):
         web_crawler._HttpOnlyRedirects().redirect_request(
