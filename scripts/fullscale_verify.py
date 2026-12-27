@@ -36,6 +36,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.cookiejar import CookieJar
 
@@ -248,7 +249,8 @@ def main() -> int:
         # the lesson file first. Do exactly that before approving.
         lesson_path = os.path.join(dest, "memory", "lessons", f"{slug}.md")
         try:
-            body = open(lesson_path, encoding="utf-8").read()
+            with open(lesson_path, encoding="utf-8") as fh:
+                body = fh.read()
             body = body.replace(
                 "applies_when: 'TODO: precise activation condition'", "applies_when: verifying the fullscale deployment"
             )
@@ -276,7 +278,8 @@ def main() -> int:
             )
             for section, text in sections:
                 body = body.replace(section, text)
-            open(lesson_path, "w", encoding="utf-8", newline=chr(10)).write(body)
+            with open(lesson_path, "w", encoding="utf-8", newline=chr(10)) as fh:
+                fh.write(body)
         except OSError as exc:
             check("cli: lesson file editable", False, str(exc))
         rc, out, err = run_cli(["lesson", "approve", slug], dest=dest)

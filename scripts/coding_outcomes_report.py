@@ -20,9 +20,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from unimem import evidence_io, holdout_io, paths, pilot_live
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from unimem import evidence_io, holdout_io, paths, pilot_live  # noqa: E402
 
 
 def _fetch_recent_ci_runs(limit: int = 20) -> list[dict[str, Any]]:
@@ -103,6 +105,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-gh", action="store_true", help="Skip fetching baseline CI runs via gh.")
     args = parser.parse_args(argv)
 
+    if not (0.0 < args.rate < 1.0):
+        parser.error("--rate must be strictly between 0 and 1")
     root = Path(args.dest).resolve()
     cfg = _ensure_store(root, args.rate)
 

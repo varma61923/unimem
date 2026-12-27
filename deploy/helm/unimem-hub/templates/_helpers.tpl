@@ -21,16 +21,16 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- required "existingSecret is required: create the Secret yourself; the chart never renders secret values" .Values.existingSecret -}}
 {{- end -}}
 {{- define "hub.guards" -}}
-{{- range $key := list "HUB_DATABASE_URL" "HUB_LICENSE_KEY" "HUB_API_KEY_PEPPER" "HUB_ENCRYPTION_KEY" "HUB_ENCRYPTION_KEY_PREVIOUS" "HUB_CONSOLE_SECRET" "HUB_ADMIN_TOKEN" "HUB_METRICS_TOKEN" "HUB_LEDGER_SIGNING_KEY" "HUB_COMMONS_SIGNING_KEY" "STRIPE_SECRET_KEY" "STRIPE_WEBHOOK_SECRET" -}}
+{{- range $key := list "HUB_DATABASE_URL" "HUB_LICENSE_KEY" "HUB_API_KEY_PEPPER" "HUB_ENCRYPTION_KEY" "HUB_ENCRYPTION_KEY_PREVIOUS" "HUB_CONSOLE_SECRET" "HUB_ADMIN_TOKEN" "HUB_METRICS_TOKEN" "HUB_LEDGER_SIGNING_KEY" "HUB_COMMONS_SIGNING_KEY" "HUB_STRIPE_SECRET_KEY" "HUB_STRIPE_WEBHOOK_SECRET" -}}
 {{- if hasKey $.Values.config $key -}}
 {{- fail (printf "%s must be supplied through existingSecret, not a ConfigMap" $key) -}}
 {{- end -}}
 {{- end -}}
-{{- $grace := int (default "30" (index .Values.config "HUB_GRACEFUL_SHUTDOWN_SECONDS")) -}}
-{{- if le (int .Values.terminationGracePeriodSeconds) $grace -}}
+{{- $grace := float64 (default "30" (index .Values.config "HUB_GRACEFUL_SHUTDOWN_SECONDS")) -}}
+{{- if le (float64 .Values.terminationGracePeriodSeconds) $grace -}}
 {{- fail "terminationGracePeriodSeconds must exceed config.HUB_GRACEFUL_SHUTDOWN_SECONDS" -}}
 {{- end -}}
-{{- if ge (int (default "2" (index .Values.config "HUB_READYZ_TIMEOUT_SECONDS"))) 3 -}}
+{{- if ge (float64 (default "2" (index .Values.config "HUB_READYZ_TIMEOUT_SECONDS"))) 3.0 -}}
 {{- fail "config.HUB_READYZ_TIMEOUT_SECONDS must be below the 3s readiness probe timeout" -}}
 {{- end -}}
 {{- $replicas := int .Values.replicaCount -}}

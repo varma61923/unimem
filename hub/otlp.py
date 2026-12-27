@@ -93,7 +93,7 @@ def add_otlp_routes(
             return denied
 
         content_type = request.headers.get("content-type", "")
-        if content_type and "json" not in content_type:
+        if content_type and "json" not in content_type.lower():
             return _json_error(
                 415,
                 "unsupported_media_type",

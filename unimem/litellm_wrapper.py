@@ -123,6 +123,13 @@ class UniMemLiteLLM:
         if completion_fn is not None:
             response = completion_fn(model=model, messages=augmented_messages, **kwargs)
         else:
+            from unimem import offline
+
+            api_base = kwargs.get("api_base")
+            if offline.network_blocked() or (
+                offline.enabled() and not (isinstance(api_base, str) and offline.is_loopback(api_base))
+            ):
+                raise offline.OfflineError("offline mode: LiteLLM hosted providers are disabled")
             try:
                 import litellm
 

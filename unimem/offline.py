@@ -77,8 +77,15 @@ def apply_environment() -> None:
         enable()
 
 
+def network_blocked() -> bool:
+    return _BLOCK_NETWORK.get()
+
+
 def is_loopback(url: str) -> bool:
-    host = (urlsplit(url).hostname or "").strip("[]").lower()
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parts.hostname or "").strip("[]").rstrip(".").lower()
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:

@@ -102,16 +102,18 @@ def _operation(request, raw, config):
         payload = _strict_json(raw)
         if not isinstance(payload, dict):
             raise ValueError("UniMem delegated MCP requests must be single JSON-RPC objects")
-        params = payload.get("params", {})
-        name = params.get("name") if isinstance(params, dict) else None
-        operation = {
-            "search_traces": "read",
-            "get_trace": "read",
-            "contribute_trace": "write",
-            "amend_trace": "write",
-            "delete_trace": "forget",
-        }.get(name)
-        if payload.get("method") in {
+        rpc_method = payload.get("method")
+        if rpc_method == "tools/call":
+            params = payload.get("params", {})
+            name = params.get("name") if isinstance(params, dict) else None
+            operation = {
+                "search_traces": "read",
+                "get_trace": "read",
+                "contribute_trace": "write",
+                "amend_trace": "write",
+                "delete_trace": "forget",
+            }.get(name)
+        elif rpc_method in {
             "initialize",
             "notifications/initialized",
             "ping",
@@ -119,6 +121,8 @@ def _operation(request, raw, config):
             "notifications/cancelled",
         }:
             operation = "read"
+        else:
+            operation = None
     else:
         operation = {
             ("POST", "/api/v1/traces/search"): "read",

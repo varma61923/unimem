@@ -277,8 +277,10 @@ def _post_json(url: str, headers: dict, payload: dict, *, timeout: float | None 
     effective_timeout = float(timeout) if timeout is not None else float(_TIMEOUT_SECONDS)
     from unimem import offline
 
-    if offline.enabled() and not offline.is_loopback(url):
-        raise LLMUnavailable("offline mode: hosted model providers are disabled (UNIMEM_OFFLINE)")
+    try:
+        offline.check_url(url, "hosted model providers")
+    except offline.OfflineError as exc:
+        raise LLMUnavailable(str(exc)) from exc
     body = json.dumps(payload).encode("utf-8")
 
     from unimem.client import _gateway_opener
@@ -572,6 +574,10 @@ def _call_local(config: Config, prompt: str) -> tuple[str, dict]:
 
 
 def _call_bedrock(config: Config, prompt: str) -> tuple[str, dict]:
+    from unimem import offline
+
+    if offline.enabled():
+        raise LLMUnavailable("offline mode: Bedrock provider is disabled")
     try:
         import boto3
     except ImportError:
@@ -599,7 +605,7 @@ def _call_bedrock(config: Config, prompt: str) -> tuple[str, dict]:
             inferenceConfig={"maxTokens": _ANTHROPIC_MAX_TOKENS, "temperature": 0},
         )
     except Exception as exc:  # noqa: BLE001 - botocore's error types are many; all mean "unavailable"
-        raise LLMUnavailable(f"bedrock request failed: {type(exc).__name__}: {exc}") from exc
+        raise LLMUnavailable(f"bedrock request failed ({_safe_cloud_error_code(exc)})") from None
     data = _response_object(data, "body")
     output = _response_object(data.get("output"), "output")
     message = _response_object(output.get("message"), "message")
@@ -612,7 +618,28 @@ def _call_bedrock(config: Config, prompt: str) -> tuple[str, dict]:
     }
 
 
+def _safe_cloud_error_code(exc: Exception) -> str:
+    """Return a bounded error class/code name without echoing raw response text or credentials."""
+    import re
+
+    resp = getattr(exc, "response", None)
+    if isinstance(resp, dict):
+        err = resp.get("Error")
+        if isinstance(err, dict):
+            code = err.get("Code")
+            if isinstance(code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", code):
+                return code
+    match = re.search(r"\b([A-Za-z][A-Za-z0-9_]{0,63}(?:Exception|Error))\b", str(exc))
+    if match:
+        return match.group(1)
+    return type(exc).__name__
+
+
 def _call_vertex(config: Config, prompt: str) -> tuple[str, dict]:
+    from unimem import offline
+
+    if offline.enabled():
+        raise LLMUnavailable("offline mode: Vertex provider is disabled")
     try:
         from google import genai
         from google.genai import types
@@ -635,7 +662,7 @@ def _call_vertex(config: Config, prompt: str) -> tuple[str, dict]:
             config=types.GenerateContentConfig(temperature=0, max_output_tokens=_ANTHROPIC_MAX_TOKENS),
         )
     except Exception as exc:  # noqa: BLE001
-        raise LLMUnavailable(f"vertex request failed: {type(exc).__name__}: {exc}") from exc
+        raise LLMUnavailable(f"vertex request failed ({_safe_cloud_error_code(exc)})") from None
     usage = getattr(response, "usage_metadata", None)
     return (response.text or ""), {
         "input_tokens": getattr(usage, "prompt_token_count", None),

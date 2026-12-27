@@ -83,7 +83,7 @@ def test_redirect_checks_every_dns_answer(monkeypatch):
 
 def test_public_redirect_strips_credentials(monkeypatch):
     monkeypatch.delenv(offline.ENV, raising=False)
-    monkeypatch.setattr(web_crawler, "_redirect_target_is_public", lambda url: True)
+    monkeypatch.setattr(web_crawler, "_resolve_public_addresses", lambda url: ["93.184.216.34"])
     request = urllib.request.Request(
         "https://public.example/start",
         headers={
@@ -93,9 +93,14 @@ def test_public_redirect_strips_credentials(monkeypatch):
             "Proxy-Authorization": "Basic secret",
         },
     )
-    redirected = web_crawler._HttpOnlyRedirects().redirect_request(
-        request, None, 302, "Found", {}, "https://other.example/page"
-    )
+    token = web_crawler._PINNED_IPS.set({})
+    try:
+        redirected = web_crawler._HttpOnlyRedirects().redirect_request(
+            request, None, 302, "Found", {}, "https://other.example/page"
+        )
+        assert web_crawler._PINNED_IPS.get()["other.example"] == "93.184.216.34"
+    finally:
+        web_crawler._PINNED_IPS.reset(token)
     assert redirected.get_header("Authorization") is None
     assert redirected.get_header("Cookie") is None
     assert redirected.get_header("Proxy-authorization") is None

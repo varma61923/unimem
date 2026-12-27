@@ -272,10 +272,12 @@ def cached_key(raw_key: str) -> "AuthenticatedKey | None":
         return entry[1]
 
 
-def _remember(raw_key: str, key: "AuthenticatedKey") -> None:
+def _remember(raw_key: str, key: "AuthenticatedKey", *, expected_generation: int | None = None) -> None:
     hmac_key = _key_hmac(raw_key)
     with _AUTH_CACHE_LOCK:
         if not _cache_usable():
+            return
+        if expected_generation is not None and expected_generation != _AUTH_CACHE_GENERATION:
             return
         window = _AUTH_CACHE_TTL
         if key.expires_at is not None:
@@ -318,7 +320,8 @@ async def _region_ok(session: AsyncSession, org_id: str) -> bool:
 async def verify_api_key(session: AsyncSession, raw_key: str) -> AuthenticatedKey | None:
     if not raw_key or not raw_key.startswith(_KEY_PREFIX):
         return None
-    generation = _AUTH_CACHE_GENERATION
+    with _AUTH_CACHE_LOCK:
+        generation = _AUTH_CACHE_GENERATION
     now = datetime.now(timezone.utc)
 
     key = await _verify_by_hmac(session, raw_key, now)
@@ -327,9 +330,9 @@ async def verify_api_key(session: AsyncSession, raw_key: str) -> AuthenticatedKe
     if key is not None and not await _region_ok(session, key.org_id):
         return None
     # A revocation notification can arrive while the database/region lookup
-    # is suspended. Never refill the cleared cache from that older read.
-    if key is not None and generation == _AUTH_CACHE_GENERATION:
-        _remember(raw_key, key)
+    # is suspended. Re-check generation inside _AUTH_CACHE_LOCK before storing.
+    if key is not None:
+        _remember(raw_key, key, expected_generation=generation)
     return key
 
 

@@ -1729,6 +1729,20 @@ async def delete_trace(session: AsyncSession, org_id: str, trace_id: str, actor:
             await session.execute(select(Trace.id).where(Trace.id.in_(chain_ids), Trace.org_id == org_id))
         ).all()
     }
+    deletable_chain_ids = {
+        row[0]
+        for row in (
+            await session.execute(
+                select(Trace.id).where(
+                    Trace.id.in_(own_chain_ids),
+                    Trace.org_id == org_id,
+                    delegation.trace_predicate(operation="forget"),
+                )
+            )
+        ).all()
+    }
+    if deletable_chain_ids != own_chain_ids:
+        raise PermissionError("amendment chain contains traces outside this delegate's forget scope")
     await session.execute(
         delete(TraceRelation).where(
             TraceRelation.related_trace_id.in_(own_chain_ids),
@@ -1839,8 +1853,9 @@ async def confirm_org_deletion(
     org_id: str,
     token: str,
     actor: str = AUDIT_ACTOR_UNKNOWN,
-    stripe: StripeSettings = StripeSettings(),
+    stripe: StripeSettings | None = None,
 ) -> bool:
+    active_stripe = stripe if stripe is not None else StripeSettings()
     org = await session.get(Organization, org_id, populate_existing=True, with_for_update=True)
     if org is None:
         raise ValueError(f"no such organization: {org_id}")
@@ -1858,12 +1873,12 @@ async def confirm_org_deletion(
 
     from hub import retention
 
-    if await retention.active_holds(session, org_id):
+    if await retention.active_holds(session, org_id, lock=True):
         raise DeletionNotReady("an active legal hold blocks account deletion; release it explicitly")
 
     if org.stripe_subscription_id:
         try:
-            await cancel_subscription(stripe, subscription_id=org.stripe_subscription_id)
+            await cancel_subscription(active_stripe, subscription_id=org.stripe_subscription_id)
         except StripeError as exc:
             raise SubscriptionCancellationFailed(
                 f"could not cancel the active Stripe subscription for org {org_id}; "
@@ -1882,11 +1897,13 @@ async def confirm_org_deletion(
     from hub import auth
 
     await auth.announce_auth_change(session)
+    # Record org_id=None post-delete: the deleted organization row can no longer
+    # satisfy transparency_heads' FK, and failing here would roll back after Stripe cancel.
     await audit.record(
         session,
         actor=actor,
         action="confirm_org_deletion",
-        org_id=org_id,
+        org_id=None,
         target_type="org",
         target_id=org_id,
         summary=f"name={org_name!r} n_traces={n_traces} stripe_subscription_cancelled={had_subscription} irreversible",
@@ -2685,6 +2702,8 @@ async def value_delivered(
     audit = _integrity_from_wire(causal.get("integrity") or {})
     card = None
     if rate_tiers:
+        if any(not isinstance(t, dict) for t in rate_tiers):
+            raise ValueError("rate_tiers entries must be objects")
         card = value.RateCard(
             tiers=tuple(
                 value.Tier(
@@ -3347,7 +3366,7 @@ async def review_kb_submission(
     awarded = (
         plans.SUBMISSION_ACCEPTANCE_CREDIT
         if credit is None
-        else _clamp_int(credit, 0, 2**63 - 1, plans.SUBMISSION_ACCEPTANCE_CREDIT)
+        else _clamp_int(credit, 0, 2**31 - 1, plans.SUBMISSION_ACCEPTANCE_CREDIT)
     )
     trace = Trace(
         org_id=operator_org_id,

@@ -1044,6 +1044,7 @@ def _render_org(d: dict, admin_token: str, flash: str = "", fresh_key: str = "")
             f'<td class="n">{_num(p.max_age_days)}d</td><td>{h(p.note or "—")}</td>'
             f'<td><form method="post" action="{ADMIN_PATH}/org/{h(org.id)}/retention/clear" '
             'class="act">'
+            f'<input type="hidden" name="org_id" value="{h(org.id)}">'
             f'<input type="hidden" name="object_type" value="{h(p.object_type)}">'
             f'<input type="hidden" name="status" value="{h(p.status)}">'
             f'<input type="hidden" name="target" value="{h(p.object_type)}/{h(p.status)}">'
@@ -1700,9 +1701,12 @@ def add_admin_routes(
         _form, trace_id, denied = await _moderate(request, "trace_id", action_of="release_quarantine")
         if denied is not None:
             return denied
+        expected_org_id = request.path_params.get("org_id")
+        if not crud._is_uuid(trace_id):
+            return _back(ADMIN_PATH, "No such trace.")
         async with session_scope(session_factory) as session:
             trace = await session.get(Trace, trace_id)
-            if trace is None:
+            if trace is None or (expected_org_id and trace.org_id != expected_org_id):
                 return _back(ADMIN_PATH, "No such trace.")
             org_id = trace.org_id
             previous_reason = trace.quarantine_reason
@@ -2194,6 +2198,7 @@ def add_admin_routes(
             session_factory=session_factory,
             config=config,
             actor=_ADMIN_ACTOR,
+            expected_org_id=org_id,
         )
         if not isinstance(result, dict):
             return _back(f"{ADMIN_PATH}/org/{org_id}", "No such trace in this org.")
@@ -2207,7 +2212,12 @@ def add_admin_routes(
         confirm = str(form.get("confirm_trace_id", "")).strip()
         if not trace_id or confirm != trace_id:
             return _back(f"{ADMIN_PATH}/org/{org_id}", "Trace id confirmation did not match.")
-        ok = await manage.purge_trace(trace_id, session_factory=session_factory, actor=_ADMIN_ACTOR)
+        ok = await manage.purge_trace(
+            trace_id,
+            session_factory=session_factory,
+            actor=_ADMIN_ACTOR,
+            expected_org_id=org_id,
+        )
         if not ok:
             return _back(f"{ADMIN_PATH}/org/{org_id}", "No such trace.")
         return _back(f"{ADMIN_PATH}/org/{org_id}", "Trace permanently deleted.")

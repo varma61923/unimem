@@ -72,6 +72,12 @@ def load_model() -> Encoder:
             try:
                 _model = SentenceTransformer(MODEL_NAME, local_files_only=True)
             except Exception:  # noqa: BLE001 - not cached, or an older library: fetch it
+                from unimem import offline
+
+                if offline.enabled():
+                    raise SemanticUnavailable(
+                        f"offline mode: local semantic model {MODEL_NAME!r} is not cached"
+                    ) from None
                 _model = SentenceTransformer(MODEL_NAME)
         except Exception as exc:  # noqa: BLE001 - network, disk, corrupt cache
             raise SemanticUnavailable(

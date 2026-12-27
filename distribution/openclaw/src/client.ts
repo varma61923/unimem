@@ -54,6 +54,13 @@ function isPrivateIpv6Literal(host: string): boolean {
   return false;
 }
 
+const BLOCKED_METADATA_HOSTS = new Set([
+  "metadata",
+  "metadata.google.internal",
+  "metadata.goog",
+  "100.100.100.200",
+]);
+
 function isInherentlyLocalHost(hostname: string): boolean {
   // Hosts whose resolution is operator-controlled by construction: single-label
   // container-service names, the ICANN-reserved .internal suffix (docker's
@@ -61,7 +68,8 @@ function isInherentlyLocalHost(hostname: string): boolean {
   // can never legitimately resolve these, so plaintext HTTP inside the trust
   // boundary is the intended transport — link-local and cloud-metadata targets
   // stay forbidden everywhere.
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (BLOCKED_METADATA_HOSTS.has(host)) return false;
   if (isPrivateIpv4Literal(host) || isPrivateIpv6Literal(host)) return true;
   if (/^[a-z0-9-]+$/.test(host)) return true; // single-label service name
   return host.endsWith(".internal") && host.length > ".internal".length;
@@ -69,19 +77,20 @@ function isInherentlyLocalHost(hostname: string): boolean {
 
 export function validateGatewayUrl(raw: string): string {
   const url = new URL(raw);
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (url.username || url.password || url.search || url.hash) {
     throw new Error("UniMem gateway URL must not embed credentials, a query or a fragment");
   }
+  if (BLOCKED_METADATA_HOSTS.has(host) || isLinkLocalOrMetadata(host) || host.startsWith("0.")) {
+    throw new Error("UniMem gateway URL must not target a link-local or cloud-metadata address");
+  }
   if (
     url.protocol !== "https:" &&
-    !(url.protocol === "http:" && (LOOPBACK.has(url.hostname) || isInherentlyLocalHost(url.hostname)))
+    !(url.protocol === "http:" && (LOOPBACK.has(host) || isInherentlyLocalHost(host)))
   ) {
     throw new Error("UniMem gateway URL must use HTTPS unless it targets a loopback or private-network host");
   }
-  if (isLinkLocalOrMetadata(url.hostname)) {
-    throw new Error("UniMem gateway URL must not target a link-local or cloud-metadata address");
-  }
-  return url.href.replace(/\/$/, "");
+  return url.href.replace(/\/+$/, "");
 }
 
 export class UniMemGateway {

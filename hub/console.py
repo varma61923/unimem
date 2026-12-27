@@ -1283,12 +1283,14 @@ def _render_kb(
             shown = len(entries)
             offset = browse.get("offset", 0)
             nav = []
+            from urllib.parse import quote
+
             if offset > 0:
                 previous = max(0, offset - browse.get("limit", 25))
-                nav.append(f'<a href="{CONSOLE_PATH}/kb?tag={h(tag)}&offset={previous}">&larr; Newer</a>')
+                nav.append(f'<a href="{CONSOLE_PATH}/kb?tag={quote(tag, safe="")}&offset={previous}">&larr; Newer</a>')
             if browse.get("has_more"):
                 nxt = offset + browse.get("limit", 25)
-                nav.append(f'<a href="{CONSOLE_PATH}/kb?tag={h(tag)}&offset={nxt}">Older &rarr;</a>')
+                nav.append(f'<a href="{CONSOLE_PATH}/kb?tag={quote(tag, safe="")}&offset={nxt}">Older &rarr;</a>')
             body.append(
                 f'<div class="pager"><span>Showing {_num(shown)} of {_num(total)} entries</span>'
                 + "".join(nav)
@@ -2613,6 +2615,8 @@ def add_console_routes(
         claims = await _claims(request)
         if claims is None:
             return _redirect_to_signin()
+        if not _is_admin(claims):
+            return RedirectResponse(CONSOLE_PATH, status_code=303)
         if not stripe.checkout_configured:
             return RedirectResponse(CONSOLE_PATH, status_code=303)
         form = await request.form()
@@ -2644,6 +2648,8 @@ def add_console_routes(
         claims = await _claims(request)
         if claims is None:
             return _redirect_to_signin()
+        if not _is_admin(claims):
+            return RedirectResponse(CONSOLE_PATH, status_code=303)
         org_id = str(claims["org"])
         async with session_scope(session_factory, org_id=org_id) as session:
             org = await session.get(Organization, org_id)
@@ -2679,7 +2685,7 @@ def add_console_routes(
         async with session_scope(session_factory, org_id=org_id) as session:
             outcomes = await crud.fleet_outcomes(session, org_id)
             causal = await crud.causal_effects(session, org_id)
-            worth = await crud.value_delivered(session, org_id, value_per_occasion=rate)
+            worth = await crud.value_delivered(session, org_id, value_per_occasion=rate, signing_key=signing_key)
         share_box = _render_share_form(share_url, is_admin)
         flash = _SHARE_FLASH.get(request.query_params.get("done", ""), "")
         if flash:
@@ -2760,7 +2766,7 @@ def add_console_routes(
                 return HTMLResponse("Not found.", status_code=404)
             outcomes = await crud.fleet_outcomes(session, org_id)
             causal = await crud.causal_effects(session, org_id)
-            worth = await crud.value_delivered(session, org_id)
+            worth = await crud.value_delivered(session, org_id, signing_key=signing_key)
         return _shared_page(_render_proof(outcomes, causal, worth, shared=True), expires_at=int(claims["exp"]))
 
     async def assignments_csv(request: Request) -> Response:
@@ -3391,6 +3397,7 @@ def add_console_routes(
             return await _webhooks_view(org_id, True, error="events must be text fields")
         chosen_events = [event for event in event_fields if isinstance(event, str)] or None
         actor = audit.actor_for_api_key(str(claims.get("key") or ""))
+        cfg, _ = _write_deps()
         async with session_scope(session_factory, org_id=org_id) as session:
             try:
                 endpoint, secret = await events.add_endpoint(
@@ -3400,6 +3407,8 @@ def add_console_routes(
                     events=chosen_events,
                     signing_key=signing_key,
                     cipher=cipher,
+                    allowlist=cfg.webhook_allowlist(),
+                    allow_insecure_http=cfg.webhook_allow_insecure_http,
                 )
             except events.EventError as exc:
                 return await _webhooks_view(org_id, True, error=str(exc))

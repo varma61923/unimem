@@ -131,12 +131,6 @@ class ApiKeyAuthMiddleware:
 
             self._jwks_cache = build_jwks_cache(identity_provider)
 
-    @staticmethod
-    def _fetch_jwks(uri: str) -> dict:
-        from hub.sso import fetch_jwks
-
-        return fetch_jwks(uri)
-
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)

@@ -30,7 +30,7 @@ class HubLicenseState:
         if self.claims is None:
             return None
         value = self.claims.get("max_agents")
-        return value if isinstance(value, int) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     def ensure_active(self, *, now: datetime | None = None) -> dict[str, Any] | None:
         """Verify license has not expired at runtime; reload updated credentials if rotated."""

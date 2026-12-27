@@ -131,7 +131,9 @@ def extract(
         from unimem import memory_authority
 
         principal, authority = memory_authority.WRITER.get()
-        derived_authority = "agent" if memory_authority.TRUST[authority] >= 1 else "external"
+        derived_authority = (
+            "external" if speaker in ("tool", "assistant") or memory_authority.TRUST[authority] < 1 else "agent"
+        )
         with memory_authority.writer(principal, derived_authority):
             results = hierarchical.append_facts(root, facts)
     linked = []

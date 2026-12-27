@@ -218,8 +218,16 @@ class JWKSCache:
             def redirect_request(self, *args, **kwargs):
                 return None
 
-        opener = urllib.request.build_opener(NoRedirect)
-        with opener.open(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout=10) as response:  # nosec B310 - https (or loopback) checked in OAuthConfig
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPHandler(),
+            urllib.request.HTTPSHandler(),
+            NoRedirect(),
+        )
+        opener.handlers = [
+            h for h in opener.handlers if not isinstance(h, (urllib.request.FileHandler, urllib.request.FTPHandler))
+        ]
+        opener.handle_open = {k: v for k, v in opener.handle_open.items() if k in ("http", "https")}
+        with opener.open(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout=10) as response:  # nosec B310 - https (or loopback http) checked in OAuthConfig
             require_consistent_content_length(response)
             raw = response.read(MAX_JWKS_BYTES + 1)
         if len(raw) > MAX_JWKS_BYTES:
@@ -405,13 +413,17 @@ def _numeric_date(value: object) -> TypeGuard[int | float]:
     return finite_number(value)
 
 
+def _header_token(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', "").replace("\r", "").replace("\n", "")
+
+
 def www_authenticate(metadata_url: str | None, *, error: str | None = None) -> str:
     """The 401 challenge, pointing clients at the protected-resource metadata."""
     parts = ['Bearer realm="unimem"']
     if error:
-        parts.append(f'error="{error}"')
+        parts.append(f'error="{_header_token(error)}"')
     if metadata_url:
-        parts.append(f'resource_metadata="{metadata_url}"')
+        parts.append(f'resource_metadata="{_header_token(metadata_url)}"')
     return ", ".join(parts)
 
 
@@ -461,4 +473,6 @@ def metadata_url(config: OAuthConfig) -> str:
     from urllib.parse import urlsplit
 
     parts = urlsplit(config.audience)
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        raise ConfigurationError("OAuth audience must be an http(s) URL to build resource_metadata")
     return f"{parts.scheme}://{parts.netloc}{metadata_paths(config)[-1]}"

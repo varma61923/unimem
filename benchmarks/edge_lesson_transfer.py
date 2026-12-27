@@ -17,6 +17,8 @@ import math
 import os
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -60,8 +62,17 @@ def _default_openai_compat_call(
     timeout: int = 120,
 ) -> dict[str, Any]:
     url = base_url.rstrip("/") + "/chat/completions"
-    if not url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if parsed.scheme != "https" and not (parsed.scheme == "http" and host in ("127.0.0.1", "localhost", "::1")):
         raise ValueError("runner endpoint must be https:// or loopback http://")
+    if not parsed.netloc or parsed.username or parsed.password:
+        raise ValueError("runner endpoint must include a valid host without embedded credentials")
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            raise urllib.error.HTTPError(newurl, code, "redirects disallowed for runner endpoint", headers, fp)
+
     body = json.dumps(
         {
             "model": model,
@@ -73,7 +84,8 @@ def _default_openai_compat_call(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - validated scheme above
+    opener = urllib.request.build_opener(_NoRedirect())
+    with opener.open(req, timeout=timeout) as resp:  # noqa: S310 - validated scheme/host above
         data = json.loads(resp.read(4 * 1024 * 1024).decode("utf-8"))
     choice = (data.get("choices") or [{}])[0]
     usage = data.get("usage") or {}

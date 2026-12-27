@@ -86,7 +86,9 @@ def _purge_fact(root: str, identity: str, *, reason: str) -> dict:
             existing.append(pending_record)
             _jsonl.write_rows(pending_file, existing)
     else:
-        assert pending_entry is not None
+        if pending_entry is None:
+            raise RuntimeError("missing pending erasure entry")
+        incident.assert_unpinned(root, identity)
         deleted = set(pending_entry.get("deleted", [identity]))
         digests = set(pending_entry.get("digests", []))
     for key in deleted:
@@ -103,7 +105,7 @@ def _purge_fact(root: str, identity: str, *, reason: str) -> dict:
                 canonical.connection.execute("DELETE FROM lexicon WHERE documents=0")
                 canonical.connection.execute("INSERT INTO fact_fts(fact_fts) VALUES('rebuild')")
             fact_store.close_connections(root)
-            db = sqlite3.connect(fact_store.database_path(root), isolation_level=None)
+            db = sqlite3.connect(fact_store.database_path(root), isolation_level=None, timeout=30.0)
             try:
                 db.execute("PRAGMA secure_delete=ON")
                 db.execute("VACUUM")
@@ -116,9 +118,9 @@ def _purge_fact(root: str, identity: str, *, reason: str) -> dict:
                 for key in deleted:
                     canonical.pop(key, None)
     directory = os.path.join(paths.memory_dir(root), "facts")
-    for filename in os.listdir(directory):
+    for filename in os.listdir(directory) if os.path.isdir(directory) else ():
         if filename.startswith("embeddings-") and filename.endswith(".db"):
-            db = sqlite3.connect(os.path.join(directory, filename))
+            db = sqlite3.connect(os.path.join(directory, filename), timeout=30.0)
             try:
                 db.execute("PRAGMA secure_delete=ON")
                 for digest in digests:

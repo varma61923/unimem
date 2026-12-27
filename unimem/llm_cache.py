@@ -117,7 +117,8 @@ class LLMCache:
                         )
                     db.execute("COMMIT")
                 except BaseException:
-                    db.execute("ROLLBACK")
+                    if db.in_transaction:
+                        db.execute("ROLLBACK")
                     raise
             yield db
         finally:
@@ -178,7 +179,8 @@ class LLMCache:
                     db.execute("DELETE FROM cache WHERE key NOT IN (SELECT key FROM cache_meta)")
                     db.execute("COMMIT")
                 except BaseException:
-                    db.execute("ROLLBACK")
+                    if db.in_transaction:
+                        db.execute("ROLLBACK")
                     raise
         except (OSError, sqlite3.Error, TypeError, ValueError, RecursionError):
             logger.debug("Completion cache write unavailable")

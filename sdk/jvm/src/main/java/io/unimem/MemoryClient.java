@@ -179,8 +179,9 @@ public final class MemoryClient {
         if (url.chars().anyMatch(Character::isWhitespace)) {
             throw new IllegalArgumentException("URL must not contain whitespace");
         }
-        base = URI.create(url.replaceAll("/$", ""));
-        boolean local = Set.of("localhost", "127.0.0.1", "[::1]", "::1").contains(base.getHost() == null ? "" : base.getHost());
+        base = URI.create(url.replaceAll("/+$", ""));
+        String hostLower = base.getHost() == null ? "" : base.getHost().toLowerCase(java.util.Locale.ROOT);
+        boolean local = Set.of("localhost", "127.0.0.1", "[::1]", "::1").contains(hostLower);
         if (base.getUserInfo() != null || base.getQuery() != null || base.getFragment() != null ||
             !("https".equals(base.getScheme()) || ("http".equals(base.getScheme()) && local))) {
             throw new IllegalArgumentException("Use HTTPS or loopback without embedded credentials");
@@ -191,7 +192,10 @@ public final class MemoryClient {
         }
         this.token = token;
         scopes = new ArrayList<>(context);
-        if (!agent.isEmpty()) scopes.add("agent:" + agent);
+        if (!agent.isEmpty()) {
+            scopes.removeIf(label -> label.startsWith("agent:"));
+            scopes.add("agent:" + agent);
+        }
     }
     public JsonNode call(String operation, ObjectNode arguments) throws IOException, InterruptedException {
         if (!OPERATIONS.contains(operation)) throw new IllegalArgumentException("Unknown memory operation");

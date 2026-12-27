@@ -23,7 +23,10 @@ function outcomeBody(result: boolean | GradedOutcome): Record<string, unknown> {
     }
     return {reward: result.reward};
   }
-  const entries = Object.entries(result.metrics ?? {});
+  if (!result.metrics || typeof result.metrics !== "object" || Array.isArray(result.metrics)) {
+    throw new RangeError("metrics must be an object of 1 to 64 finite numbers");
+  }
+  const entries = Object.entries(result.metrics);
   if (entries.length === 0 || entries.length > 64 || entries.some(([, v]) => typeof v !== "number" || !Number.isFinite(v))) {
     throw new RangeError("metrics must be an object of 1 to 64 finite numbers");
   }
@@ -57,9 +60,12 @@ export class MemoryClient {
     if (isLinkLocalOrMetadataHost(url.hostname) || isLinkLocalOrMetadata(url.hostname)) {
       throw new Error("Refusing to connect to link-local or cloud-metadata address");
     }
-    this.url = url.href.replace(/\/$/, "");
+    this.url = url.href.replace(/\/+$/, "");
     this.token = options.token ?? "";
-    this.context = [...new Set([...(options.context ?? []), ...(options.agentId ? [`agent:${options.agentId}`] : [])])];
+    const baseContext = (options.agentId
+      ? (options.context ?? []).filter(label => !label.startsWith("agent:"))
+      : (options.context ?? []));
+    this.context = [...new Set([...baseContext, ...(options.agentId ? [`agent:${options.agentId}`] : [])])];
     this.transport = options.fetch ?? pinnedFetch;
     this.learning = new LearningClient((operation, body) => this.learningRequest(operation, body), 60_000);
   }

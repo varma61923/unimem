@@ -117,7 +117,10 @@ def _run_verify_connector(args: argparse.Namespace) -> int:
         with open(args.payload, "rb") as fh:
             body = fh.read(pilot_live.MAX_WEBHOOK_BYTES + 1)
         with open(args.headers, encoding="utf-8") as fh:
-            headers = json.load(fh)
+            raw_headers = fh.read(65_537)
+            if len(raw_headers) > 65_536:
+                raise ValueError("headers file exceeds 64 KiB limit")
+            headers = json.loads(raw_headers)
         result = pilot_live.verify_connector_event(args.connector, headers, body, secret)
     except (OSError, ValueError) as exc:
         print(f"[unimem] connector verification failed: {exc}", file=sys.stderr)
@@ -163,7 +166,9 @@ def _run_live_report(args: argparse.Namespace) -> int:
         key_bytes = None
         if args.signing_key:
             with open(args.signing_key, "rb") as fh:
-                key_bytes = fh.read()
+                key_bytes = fh.read(65_537)
+                if len(key_bytes) > 65_536:
+                    raise ValueError("signing key file exceeds 64 KiB limit")
         envelope = pilot_live.build_live_proof_report(
             root,
             workflow=args.workflow,
@@ -178,15 +183,13 @@ def _run_live_report(args: argparse.Namespace) -> int:
         return 2
     markdown = pilot_live.render_live_proof_markdown(envelope)
     if args.out_json:
-        parent = os.path.dirname(os.path.abspath(args.out_json))
-        os.makedirs(parent, exist_ok=True)
-        with open(args.out_json, "w", encoding="utf-8") as fh:
+        safe_json = paths.safe_prepare_output_path(args.out_json)
+        with open(safe_json, "w", encoding="utf-8") as fh:
             json.dump(envelope, fh, indent=2)
             fh.write("\n")
     if args.out_md:
-        parent = os.path.dirname(os.path.abspath(args.out_md))
-        os.makedirs(parent, exist_ok=True)
-        with open(args.out_md, "w", encoding="utf-8") as fh:
+        safe_md = paths.safe_prepare_output_path(args.out_md)
+        with open(safe_md, "w", encoding="utf-8") as fh:
             fh.write(markdown)
     if args.json:
         print(json.dumps(envelope, indent=2))

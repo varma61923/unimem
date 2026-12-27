@@ -614,8 +614,14 @@ def replay_zendesk_events(
     hosted Hub webhook connector exactly. Candidates mature as `succeeded=True` only
     after `window_days` elapses with no reopen, escalation, or bad CSAT signal.
     """
-    from hub.connectors import base as conn_base
-    from hub.connectors import zendesk
+    try:
+        from hub.connectors import base as conn_base
+        from hub.connectors import zendesk
+    except ImportError as exc:
+        raise RuntimeError(
+            "Zendesk event replay requires the hub.connectors package "
+            "(install the full UniMem repository/Hub environment)."
+        ) from exc
 
     if isinstance(window_days, bool) or not isinstance(window_days, (int, float)) or not 0 <= window_days <= 365:
         raise ValueError("window_days must be between 0 and 365")

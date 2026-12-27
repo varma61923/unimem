@@ -698,9 +698,13 @@
     }
     var live = d.lessons.filter(function (l) { return l.checks && l.checks.passes; });
     if (d.approval_enabled) {
-      var count = Object.keys(selected).filter(function (k) { return selected[k]; }).length;
+      var eligibleSlugs = {};
+      live.forEach(function (l) { eligibleSlugs[l.slug] = true; });
+      Object.keys(selected).forEach(function (k) { if (selected[k] && !eligibleSlugs[k]) delete selected[k]; });
+      var chosen = Object.keys(selected).filter(function (k) { return selected[k] && eligibleSlugs[k]; });
+      var count = chosen.length;
       var bulk = h("button", { class: "btn", type: "button", disabled: !count || !!state.reviewBusy, text: "Approve selected (" + count + ")" });
-      bulk.addEventListener("click", function () { approveMany(Object.keys(selected).filter(function (k) { return selected[k]; })); });
+      bulk.addEventListener("click", function () { approveMany(chosen); });
       root.appendChild(h("div", { class: "toolbar" }, bulk,
         h("span", { class: "muted small", text: live.length + " of " + d.lessons.length + " pass every gate and can be approved." })));
     }
@@ -1192,16 +1196,18 @@
   // Cumulative lift against cumulative injected tokens, best lift-per-token first.
   function frontierChart(points) {
     var W = 560, H = 220, P = 40;
-    var maxX = Math.max.apply(null, points.map(function (p) { return p.cumulative_tokens; }).concat([1]));
-    var maxY = Math.max.apply(null, points.map(function (p) { return p.cumulative_effect; }).concat([0.01]));
+    var maxX = points.reduce(function (m, p) { return Math.max(m, Number(p.cumulative_tokens) || 0); }, 1);
+    var minY = points.reduce(function (m, p) { return Math.min(m, Number(p.cumulative_effect) || 0); }, 0);
+    var maxY = points.reduce(function (m, p) { return Math.max(m, Number(p.cumulative_effect) || 0); }, 0.01);
+    var spanY = Math.max(maxY - minY, 0.01);
     function x(v) { return P + (W - 2 * P) * v / maxX; }
-    function y(v) { return H - P - (H - 2 * P) * v / maxY; }
+    function y(v) { return H - P - (H - 2 * P) * (v - minY) / spanY; }
     var label = "Cumulative proven lift against injected tokens: " + points.map(function (p) {
       return p.memory + " brings the total to " + pct(p.cumulative_effect) + " at " + p.cumulative_tokens + " tokens";
     }).join("; ");
     var chart = svg("svg", { viewBox: "0 0 " + W + " " + H, class: "f-svg frontier", role: "img", "aria-label": label },
-      svg("line", { class: "f-axis", x1: P, y1: H - P, x2: W - P, y2: H - P }),
-      svg("line", { class: "f-axis", x1: P, y1: P, x2: P, y2: H - P }),
+      svg("line", { class: "f-axis", x1: P, y1: y(0), x2: W - P, y2: y(0), stroke: "var(--line, #475569)" }),
+      svg("line", { class: "f-axis", x1: P, y1: P, x2: P, y2: H - P, stroke: "var(--line, #475569)" }),
       svg("text", { x: W / 2, y: H - 8, "text-anchor": "middle", class: "f-num" }, "injected tokens per occasion"),
       svg("text", { x: 12, y: P - 12, class: "f-num" }, "cumulative lift"));
     var d = "M " + x(0) + " " + y(0);
@@ -1926,8 +1932,12 @@
   (function bootstrapToken() {
     var m = /(?:^|[#&])token=([^&]+)/.exec(location.hash);
     if (m) {
-      try { token = decodeURIComponent(m[1]); } catch (e) { token = ""; }
-      try { sessionStorage.setItem("unimem-token", token); } catch (e) { /* ignore */ }
+      var decoded = null;
+      try { decoded = decodeURIComponent(m[1]); } catch (e) { decoded = null; }
+      if (decoded !== null) {
+        token = decoded;
+        try { sessionStorage.setItem("unimem-token", token); } catch (e) { /* ignore */ }
+      }
       history.replaceState(null, "", location.pathname + location.search + "#/overview");
     } else {
       try { token = sessionStorage.getItem("unimem-token") || ""; } catch (e) { token = ""; }

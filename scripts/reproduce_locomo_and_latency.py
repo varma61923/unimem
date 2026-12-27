@@ -123,7 +123,14 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     if args.fetch and not dataset.is_file():
         subprocess.run(
-            [sys.executable, str(REPO_ROOT / "scripts" / "fetch_memory_benchmarks.py"), "--dest", str(dataset.parent)],
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "fetch_memory_benchmarks.py"),
+                "--dest",
+                str(dataset.parent),
+                "--only",
+                "locomo10.json",
+            ],
             check=True,
         )
 
@@ -146,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
         "full_run": args.limit is None,
     }
     limit_args = ["--limit", str(args.limit)] if args.limit else []
+    embedder_args = ["--embedder", args.embedder] if args.embedder else []
     steps: dict[str, Any] = {}
     steps["baseline_retrieval"] = _run_step(
         [
@@ -157,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
             str(dataset),
             "--budget",
             str(args.baseline_budget),
+            *embedder_args,
             "--out",
             str(out_dir / "locomo_baseline.json"),
             *limit_args,
@@ -176,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
             "--adaptive-budget",
             "--max-budget",
             str(args.max_budget),
+            *embedder_args,
             "--out",
             str(out_dir / "locomo_improved.json"),
             *limit_args,

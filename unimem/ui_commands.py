@@ -22,7 +22,40 @@ MAX_ARGS = 256
 MAX_OUTPUT_CHARS = 200_000
 _SUBPROCESS_TIMEOUT_SECONDS = 60.0
 _PATH_ATTRS = frozenset(
-    {"file", "path", "source", "sources", "output", "out", "input", "db", "database", "export_path", "import_path"}
+    {
+        "file",
+        "path",
+        "source",
+        "sources",
+        "output",
+        "out",
+        "input",
+        "db",
+        "db_path",
+        "database",
+        "export_path",
+        "import_path",
+        "payload",
+        "headers",
+        "events",
+        "telemetry",
+        "signing_key",
+        "out_json",
+        "out_md",
+        "schedule",
+        "package",
+        "key_file",
+        "book",
+        "from_file",
+        "signatures",
+        "steps_json",
+        "schema_file",
+        "prompt_file",
+        "witness_file",
+        "request",
+        "cache_dir",
+        "vectors",
+    }
 )
 _PATH_CONFINED_COMMANDS = frozenset({"ingest", "sql_query", "import", "export"})
 
@@ -31,7 +64,9 @@ _PATH_CONFINED_COMMANDS = frozenset({"ingest", "sql_query", "import", "export"})
 # gateway thread or replace the process serving the UI. Their exact --help
 # request only parses arguments and is safe to inspect. Store setup/install are
 # safe because the runner pins their destination to the authenticated store.
-_TERMINAL_ONLY = frozenset({"daemon", "gateway", "serve", "watch", "evolve", "up", "setup", "providers", "demo"})
+_TERMINAL_ONLY = frozenset(
+    {"daemon", "gateway", "serve", "watch", "evolve", "up", "setup", "providers", "demo", "conformance"}
+)
 
 _GROUPS: dict[str, tuple[str, ...]] = {
     "Capture": ("capture", "import", "trace", "ingest", "source"),
@@ -52,7 +87,6 @@ _GROUPS: dict[str, tuple[str, ...]] = {
     "Measure": (
         "bench",
         "bill",
-        "conformance",
         "experiment",
         "gate",
         "impact",
@@ -113,13 +147,12 @@ _GROUPS: dict[str, tuple[str, ...]] = {
         "sync",
         "migrate",
         "connect",
-        "providers",
         "market",
         "tier",
         "pack",
         "license",
     ),
-    "Setup": ("init", "install", "setup", "up", "integration", "demo"),
+    "Setup": ("init", "install", "integration"),
     "Runtime": tuple(sorted(_TERMINAL_ONLY)),
 }
 
@@ -245,7 +278,7 @@ _READ_ONLY_HANDLERS = {
     "help": frozenset({"run"}),
     "doctor": frozenset({"run"}),
     "query": frozenset({"run"}),
-    "recall": frozenset({"run"}),
+    "recall": frozenset({"recall_run"}),
     "lesson": frozenset({"run_list", "run_validate", "run_history"}),
     "trace": frozenset({"run_list", "run_validate"}),
     "fact": frozenset({"run_list", "run_search", "run_explain"}),
@@ -253,7 +286,9 @@ _READ_ONLY_HANDLERS = {
     "release": frozenset({"run_list", "run_show", "run_diff", "run_env_current", "run_env_pending"}),
     "proof": frozenset({"run_status"}),
 }
-_LESSON_REVIEW_HANDLERS = frozenset({"run_approve", "run_reject", "run_revoke", "run_auto_approve"})
+_LESSON_REVIEW_HANDLERS = frozenset({"run_approve", "run_reject", "run_revoke", "run_auto_approve", "run_edit"})
+_MAX_CONCURRENT_COMMANDS = 4
+_COMMAND_SLOTS = threading.BoundedSemaphore(_MAX_CONCURRENT_COMMANDS)
 
 
 def _assert_store_paths(root: str, command: str, parsed: argparse.Namespace) -> None:
@@ -280,6 +315,15 @@ def _assert_store_paths(root: str, command: str, parsed: argparse.Namespace) -> 
                         _check_candidate(item.strip())
 
 
+def _expected_command_module(command: str) -> str:
+    from unimem import cli
+
+    group = cli._COMMAND_GROUPS.get(command)
+    if group:
+        return f"unimem.commands.{group}"
+    return f"unimem.commands.{command.replace('-', '_')}_cmd"
+
+
 def _authorize(command: str, parsed: argparse.Namespace, *, allow_approval: bool, scope: str, root: str = "") -> None:
     fn = getattr(parsed, "func", None)
     handler = getattr(fn, "__name__", "")
@@ -292,7 +336,7 @@ def _authorize(command: str, parsed: argparse.Namespace, *, allow_approval: bool
         raise UICommandError("force overrides are terminal-only", status=409, code="command_unavailable")
     if command == "lesson" and handler in _LESSON_REVIEW_HANDLERS:
         raise UICommandError(
-            "lesson review actions require the revision-checked review endpoints or a terminal",
+            "lesson review and editor actions require the revision-checked endpoints or a terminal",
             status=409,
             code="command_unavailable",
         )
@@ -317,8 +361,7 @@ def _authorize(command: str, parsed: argparse.Namespace, *, allow_approval: bool
     if scope:
         raise UICommandError("scoped requests must use the scoped API endpoints", status=403, code="forbidden")
     if not allow_approval and (
-        module != f"unimem.commands.{command.replace('-', '_')}_cmd"
-        or handler not in _READ_ONLY_HANDLERS.get(command, ())
+        module != _expected_command_module(command) or handler not in _READ_ONLY_HANDLERS.get(command, ())
     ):
         raise UICommandError(
             "this command requires a gateway started with --allow-approval", status=403, code="approval_disabled"
@@ -389,6 +432,29 @@ def _subprocess_env(abs_root: str) -> dict[str, str]:
     return env
 
 
+def _coerce_text(value: str | bytes | None) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value if isinstance(value, str) else ""
+
+
+def _read_bounded_stream(stream, limit_bytes: int, target: list[bytes], overflow: list[bool]) -> None:
+    total = 0
+    try:
+        while True:
+            chunk = stream.read(16_384)
+            if not chunk:
+                break
+            if total < limit_bytes:
+                keep = chunk[: limit_bytes - total]
+                target.append(keep)
+                total += len(keep)
+            if len(chunk) > limit_bytes - (total - len(chunk)) or total >= limit_bytes:
+                overflow[0] = True
+    finally:
+        stream.close()
+
+
 def run(
     root: str, command: object, args: object = None, *, allow_approval: bool = False, scope: str = ""
 ) -> dict[str, Any]:
@@ -407,45 +473,77 @@ def run(
     silent = io.StringIO()
     parsed = None
     parse_output = ""
+    parse_code = 0
     try:
         # Parse before execution using buffered streams without altering process globals.
         import contextlib
 
         with contextlib.redirect_stdout(silent), contextlib.redirect_stderr(silent):
             parsed = parser.parse_args([command, *argv])
-    except SystemExit:
+    except SystemExit as exc:
         parsed = None
         parse_output = silent.getvalue()
-    if parsed is not None:
-        _authorize(command, parsed, allow_approval=allow_approval, scope=scope, root=abs_root)
+        parse_code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 2)
+    if parsed is None:
+        # Never bypass _authorize() by spawning a subprocess when argparse exited early.
+        return {
+            "command": command,
+            "args": argv,
+            "exit_code": parse_code,
+            "ok": parse_code == 0,
+            "stdout": parse_output[:MAX_OUTPUT_CHARS] if parse_code == 0 else "",
+            "stderr": "" if parse_code == 0 else parse_output[:MAX_OUTPUT_CHARS],
+            "truncated": len(parse_output) > MAX_OUTPUT_CHARS,
+            "elapsed_ms": 0.0,
+        }
+    _authorize(command, parsed, allow_approval=allow_approval, scope=scope, root=abs_root)
 
+    if not _COMMAND_SLOTS.acquire(blocking=False):
+        raise UICommandError("too many concurrent console commands; try again shortly", status=429, code="rate_limited")
     started = time.perf_counter()
     env = _subprocess_env(abs_root)
     cmd = [sys.executable]
     if sys.version_info >= (3, 11):
         cmd.append("-P")
     cmd.extend(["-m", "unimem", command, *command_args])
+    limit_bytes = MAX_OUTPUT_CHARS * 4 + 1
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    out_over = [False]
+    err_over = [False]
+    timed_out = False
     try:
-        completed = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             cwd=abs_root if os.path.isdir(abs_root) else None,
             env=env,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
         )
-        exit_code = int(completed.returncode)
-        raw_out = completed.stdout or ""
-        raw_err = completed.stderr or ""
-    except subprocess.TimeoutExpired as exc:
-        exit_code = 124
-        raw_out = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
-        raw_err = ((exc.stderr or "") if isinstance(exc.stderr, str) else "") + (
-            f"\n[unimem] command {command} timed out after {_SUBPROCESS_TIMEOUT_SECONDS:.0f}s\n"
-        )
+        if proc.stdout is None or proc.stderr is None:
+            raise RuntimeError("failed to capture subprocess output pipes")
+        t_out = threading.Thread(target=_read_bounded_stream, args=(proc.stdout, limit_bytes, out_chunks, out_over))
+        t_err = threading.Thread(target=_read_bounded_stream, args=(proc.stderr, limit_bytes, err_chunks, err_over))
+        t_out.daemon = True
+        t_err.daemon = True
+        t_out.start()
+        t_err.start()
+        try:
+            exit_code = int(proc.wait(timeout=_SUBPROCESS_TIMEOUT_SECONDS))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.kill()
+            proc.wait(timeout=5.0)
+            exit_code = 124
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+    finally:
+        _COMMAND_SLOTS.release()
+    raw_out = _coerce_text(b"".join(out_chunks))
+    raw_err = _coerce_text(b"".join(err_chunks))
+    if timed_out:
+        raw_err += f"\n[unimem] command {command} timed out after {_SUBPROCESS_TIMEOUT_SECONDS:.0f}s\n"
     if not raw_out and not raw_err and parse_output:
         raw_out = parse_output
     elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -456,6 +554,6 @@ def run(
         "ok": exit_code == 0,
         "stdout": raw_out[:MAX_OUTPUT_CHARS],
         "stderr": raw_err[:MAX_OUTPUT_CHARS],
-        "truncated": len(raw_out) > MAX_OUTPUT_CHARS or len(raw_err) > MAX_OUTPUT_CHARS,
+        "truncated": out_over[0] or err_over[0] or len(raw_out) > MAX_OUTPUT_CHARS or len(raw_err) > MAX_OUTPUT_CHARS,
         "elapsed_ms": elapsed_ms,
     }

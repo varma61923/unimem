@@ -104,9 +104,8 @@ NOTE: ONLY output the json object, without any explanation before or after that
 
 def format_prompt(rubric_item: str, response: str, question: str = "") -> str:
     """Format unified_llm_judge_base_prompt by substituting <rubric_item> and <llm_response>."""
-    prompt = UNIFIED_LLM_JUDGE_BASE_PROMPT.replace("<rubric_item>", rubric_item).replace(
-        "<llm_response>", response.strip()
-    )
+    replacements = {"<rubric_item>": rubric_item, "<llm_response>": response.strip()}
+    prompt = re.sub(r"<rubric_item>|<llm_response>", lambda m: replacements[m.group(0)], UNIFIED_LLM_JUDGE_BASE_PROMPT)
     if question:
         # The responsiveness rubric refers to QUESTION, but the upstream base
         # template has no question placeholder. Supply the actual question so
@@ -154,7 +153,7 @@ def parse_verdict(raw: str) -> dict[str, Any]:
         reason = str(data.get("reason", "")).strip()
     except Exception:
         # Fallback regex extraction
-        match = re.search(r'"score"\s*:\s*([\d.]+)', raw)
+        match = re.search(r'"score"\s*:\s*(\d+(?:\.\d+)?)', raw)
         raw_score = float(match.group(1)) if match else 0.0
         reason_match = re.search(r'"reason"\s*:\s*"([^"]*)"', raw)
         reason = reason_match.group(1) if reason_match else ""
@@ -311,9 +310,13 @@ def event_ordering_score(
 
     reference_canon = list(reference_list)
 
-    tp = len(set(reference_canon) & set(system_canon))
-    fp = len([x for x in system_canon if x not in reference_canon])
-    fn = len([x for x in reference_canon if x not in system_canon])
+    from collections import Counter
+
+    ref_counts = Counter(reference_canon)
+    sys_counts = Counter(system_canon)
+    tp = sum((ref_counts & sys_counts).values())
+    fp = sum((sys_counts - ref_counts).values())
+    fn = sum((ref_counts - sys_counts).values())
 
     precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
     recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
@@ -375,15 +378,21 @@ def evaluate_rubric(
         else:
             from unimem import llm
 
-            cfg = (
-                llm.Config(
-                    provider="openai-compatible",
-                    model=model or DEFAULT_MODEL,
-                    api_key=llm.load_config().api_key if hasattr(llm, "load_config") else "",
+            if model:
+                import dataclasses
+
+                base_cfg = llm.load_config() if hasattr(llm, "load_config") else None
+                cfg = (
+                    dataclasses.replace(base_cfg, model=model or DEFAULT_MODEL)
+                    if dataclasses.is_dataclass(base_cfg)
+                    else llm.Config(
+                        provider="openai-compatible",
+                        model=model or DEFAULT_MODEL,
+                        api_key=getattr(base_cfg, "api_key", ""),
+                    )
                 )
-                if model
-                else None
-            )
+            else:
+                cfg = None
             raw, _ = llm.complete(prompt, config=cfg)
 
         verdict = parse_verdict(raw)
@@ -539,6 +548,7 @@ class BEAMJudge:
         response: str,
         question: str = "",
         complete_fn: Callable[[str], tuple[str, dict]] | None = None,
+        model: str | None = None,
     ) -> dict[str, Any]:
         return evaluate_ability(
             ability=ability,
@@ -546,7 +556,7 @@ class BEAMJudge:
             response=response,
             question=question,
             complete_fn=complete_fn,
-            model=self.model,
+            model=model or self.model,
         )
 
     def grade(
@@ -587,6 +597,7 @@ class BEAMJudge:
             response=answer,
             question=q_text,
             complete_fn=complete_fn,
+            model=model or self.model,
         )
 
         final_sc = float(res.get("score", res.get("final_score", 0.0)))

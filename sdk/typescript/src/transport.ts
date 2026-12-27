@@ -62,7 +62,7 @@ function blockedAddressError(address: string): NodeJS.ErrnoException {
 }
 
 function lookupError(callback: LookupCallback, options: LookupOptions, error: NodeJS.ErrnoException): void {
-  if (options.all) callback(error, []);
+  if (options?.all) callback(error, []);
   else callback(error, "", 0);
 }
 

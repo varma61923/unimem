@@ -37,16 +37,37 @@ def _validate_repo(repo: str) -> str:
     return clean
 
 
+class _StripAuthOnCrossOriginRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        old_p = urllib.parse.urlsplit(req.full_url)
+        new_p = urllib.parse.urlsplit(newurl)
+        if (old_p.scheme.lower(), (old_p.netloc or "").lower()) != (
+            new_p.scheme.lower(),
+            (new_p.netloc or "").lower(),
+        ):
+            sensitive = {"authorization", "cookie", "x-api-key", "api-key"}
+            for target in (redirected.headers, redirected.unredirected_hdrs):
+                for key in [k for k in target if k.lower() in sensitive]:
+                    target.pop(key, None)
+        return redirected
+
+
 def _http_get_json(url: str, headers: dict[str, str]) -> tuple[int, Any]:
     req = urllib.request.Request(url, headers={"User-Agent": "unimem-adoption-snapshot/1.0", **headers})
+    opener = urllib.request.build_opener(_StripAuthOnCrossOriginRedirect())
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310 - fixed public HTTPS endpoints
+        with opener.open(req, timeout=15) as resp:  # noqa: S310 - fixed public HTTPS endpoints
             raw = resp.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
                 return 0, {"error": "response exceeded size limit"}
             return resp.status, json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        return exc.code, {"error": str(exc.reason)[:120]}
+        code, reason = exc.code, str(exc.reason)[:120]
+        exc.close()
+        return code, {"error": reason}
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
         return 0, {"error": type(exc).__name__}
 

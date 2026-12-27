@@ -31,7 +31,7 @@ if hasattr(os, "register_at_fork"):
 @contextlib.contextmanager
 def locked(path: str) -> Iterator[None]:
     """Exclusive inter-process lock for *path*, reentrant within a thread."""
-    key = os.path.abspath(path)
+    key = os.path.realpath(path)
     held: set[str] = getattr(_held, "paths", None) or set()
     _held.paths = held
     if key in held:

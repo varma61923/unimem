@@ -1120,22 +1120,29 @@ def add_memory_routes(app, session_factory, *, authenticate, require_scope):
         if len(raw) > 100000:
             return JSONResponse({"error": "payload_too_large"}, status_code=413)
         try:
-            payload = json.loads(raw)
+            try:
+
+                def _reject_constant(token: str) -> None:
+                    raise ValueError(f"invalid JSON constant: {token}")
+
+                payload = json.loads(raw, parse_constant=_reject_constant)
+            except RecursionError as exc:
+                raise ValueError("JSON nesting is too deep") from exc
             if not isinstance(payload, dict):
                 raise ValueError("record request must be an object")
+            payload.pop("scope", None)
             from unimem.api_schema import validate_request
 
-            name = request.path_params["operation"]
-            if name in (
+            schema_name = f"record-{action}" if action in ("put", "search", "forget", "reap-due") else action
+            if schema_name in (
                 "record-put",
                 "record-search",
                 "record-forget",
                 "record-reap-due",
                 "turn",
                 "profile",
-                "search",
             ):
-                validate_request(name, payload)
+                validate_request(schema_name, payload)
             if "context" in payload:
                 context = payload["context"]
                 if not isinstance(context, list) or any(not isinstance(label, str) for label in context):

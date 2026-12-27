@@ -166,7 +166,7 @@ def _compare(root: str, query: str, trials: int, channel: str) -> dict[str, Any]
         "trials": trials,
         "baseline_median_ms": medians["baseline"],
         "candidate_median_ms": medians["candidate"],
-        "speedup": medians["baseline"] / medians["candidate"],
+        "speedup": (medians["baseline"] / medians["candidate"]) if medians["candidate"] > 0 else None,
         "warm_snapshot_loads": warm_snapshot_loads,
         "cache": fact_index.cache_info(),
         "scores_and_context_sha256": checksums["candidate"],

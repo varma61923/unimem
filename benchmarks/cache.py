@@ -293,27 +293,29 @@ class CostGuard:
             self.uncertain_calls += 1
 
     def snapshot(self) -> dict:
-        return {
-            "current_run_spend_usd": self.total_cost_usd,
-            "reserved_cost_usd": self.reserved_cost_usd,
-            "historical_cached_cost_usd": self.cached_cost_usd,
-            "calls": self.call_count,
-            "refused_calls": self.refused_calls,
-            "free_uncertain_calls": self.free_uncertain_calls,
-            "cache_hits": self.cached_count,
-            "uncertain_calls": self.uncertain_calls,
-            "max_cost_usd": self.max_cost_usd,
-        }
+        with self._lock:
+            return {
+                "current_run_spend_usd": self.total_cost_usd,
+                "reserved_cost_usd": self.reserved_cost_usd,
+                "historical_cached_cost_usd": self.cached_cost_usd,
+                "calls": self.call_count,
+                "refused_calls": self.refused_calls,
+                "free_uncertain_calls": self.free_uncertain_calls,
+                "cache_hits": self.cached_count,
+                "uncertain_calls": self.uncertain_calls,
+                "max_cost_usd": self.max_cost_usd,
+            }
 
     def record_call(self, cost_usd: float, is_cached: bool = False) -> None:
         if not math.isfinite(cost_usd) or cost_usd < 0:
             raise ValueError("reported cost must be finite and nonnegative")
-        self.call_count += 1
-        if is_cached:
-            self.cached_count += 1
-            self.cached_cost_usd += cost_usd
-        else:
-            self.total_cost_usd += cost_usd
+        with self._lock:
+            self.call_count += 1
+            if is_cached:
+                self.cached_count += 1
+                self.cached_cost_usd += cost_usd
+            else:
+                self.total_cost_usd += cost_usd
 
     def check_estimate(
         self,

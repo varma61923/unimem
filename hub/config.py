@@ -141,12 +141,12 @@ class HubConfig:
 
     ip_allowlist: tuple[str, ...] = ()
 
-    admin_token: str = ""
-    metrics_token: str = ""
+    admin_token: str = field(default="", repr=False)
+    metrics_token: str = field(default="", repr=False)
 
     operator_org_id: str = ""
 
-    console_secret: str = ""
+    console_secret: str = field(default="", repr=False)
 
     data_region: str = ""
     operator_legal_name: str = ""
@@ -170,20 +170,20 @@ class HubConfig:
     capability_directory: str = ""
     attestation_config: str = ""
 
-    stripe_secret_key: str = ""
-    stripe_webhook_secret: str = ""
+    stripe_secret_key: str = field(default="", repr=False)
+    stripe_webhook_secret: str = field(default="", repr=False)
     stripe_price_team: str = ""
     stripe_price_scale: str = ""
     stripe_price_growth: str = ""
     stripe_price_enterprise: str = ""
     stripe_price_pilot_12w: str = ""
 
-    ledger_signing_key: str = ""
+    ledger_signing_key: str = field(default="", repr=False)
     transparency_algorithm: str = "hmac-sha256"
 
     auth_cache_seconds: float = 0.0
-    encryption_key: str = ""
-    encryption_key_previous: str = ""
+    encryption_key: str = field(default="", repr=False)
+    encryption_key_previous: str = field(default="", repr=False)
 
     oidc_issuer: str = ""
     oidc_audience: str = ""

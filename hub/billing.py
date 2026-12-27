@@ -205,8 +205,7 @@ async def _apply_webhook_event_once(session: AsyncSession, settings: StripeSetti
             return f"ignored {event_type}: no such org {org_id}"
         org.plan = plan
         org.stripe_customer_id = customer_id
-        if subscription_id or plan != "pilot_12w":
-            org.stripe_subscription_id = subscription_id
+        org.stripe_subscription_id = subscription_id or None
         return f"org {org_id}: plan -> {plan} ({event_type})"
 
     if event_type == "checkout.session.async_payment_failed":

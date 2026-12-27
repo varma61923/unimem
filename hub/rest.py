@@ -555,7 +555,7 @@ def add_rest_routes(
             {
                 "org_id": authenticated.org_id,
                 "actor": _actor(authenticated),
-                "scopes": list(authenticated.scopes) if authenticated.scopes is not None else list(scopes.ALL_SCOPES),
+                "scopes": list(authenticated.scopes) if authenticated.scopes is not None else [],
                 "principal_type": "user" if isinstance(authenticated, auth.UserPrincipal) else "api_key",
                 **({"role": authenticated.role} if isinstance(authenticated, auth.UserPrincipal) else {}),
             }

@@ -290,7 +290,7 @@ def main() -> None:
         for i, first in enumerate(reports["baseline"][0]["results"]):
             base = [r["results"][i] for r in reports["baseline"]]
             new = [r["results"][i] for r in reports["candidate"]]
-            ratios = [a["median_ms"] / b["median_ms"] for a, b in zip(base, new)]
+            ratios = [a["median_ms"] / b["median_ms"] for a, b in zip(base, new) if b["median_ms"] > 0]
             parity = all(a["output_sha256"] == b["output_sha256"] for a, b in zip(base, new))
             cases.append(
                 {
@@ -298,9 +298,9 @@ def main() -> None:
                     "output_parity": parity,
                     "baseline_median_ms": statistics.median(r["median_ms"] for r in base),
                     "candidate_median_ms": statistics.median(r["median_ms"] for r in new),
-                    "speedup_median": statistics.median(ratios),
-                    "speedup_min": min(ratios),
-                    "speedup_max": max(ratios),
+                    "speedup_median": statistics.median(ratios) if ratios else None,
+                    "speedup_min": min(ratios) if ratios else None,
+                    "speedup_max": max(ratios) if ratios else None,
                 }
             )
         print(

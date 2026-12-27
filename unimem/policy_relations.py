@@ -27,7 +27,9 @@ CONFIG = "memory-relation-provider.json"
 MAX_IDS = 8192
 MAX_BYTES = 1024 * 1024
 NAMESPACES = {"facts", "traces", "lessons", "records"}
-_LOOKUP: ContextVar[dict[tuple[str, str, str], frozenset[str]]] = ContextVar("unimem_relation_lookup", default={})
+_LOOKUP: ContextVar[dict[tuple[str, str, str], frozenset[str]] | None] = ContextVar(
+    "unimem_relation_lookup", default=None
+)
 Transport = Callable[[str, dict[str, Any], str], bytes]
 
 
@@ -244,7 +246,7 @@ def pre_filter(root: str, namespace: str) -> frozenset[str] | None:
     principal, authority = memory_authority.bound_writer()
     actor = authority + ":" + principal
     key = (os.path.realpath(root), namespace, actor)
-    values = _LOOKUP.get().get(key)
+    values = (_LOOKUP.get() or {}).get(key)
     if values is None:
         config = load(root)
         if config is None:
@@ -272,10 +274,11 @@ def admission(root: str, namespace: str) -> Iterator[None]:
     if config is None:
         raise PermissionError("UniMem relationship enrollment disappeared during admission")
     key = (os.path.realpath(root), namespace, actor)
-    if key in _LOOKUP.get():
+    current = _LOOKUP.get() or {}
+    if key in current:
         yield
         return
-    token = _LOOKUP.set({**_LOOKUP.get(), key: lookup(config, namespace, actor)})
+    token = _LOOKUP.set({**current, key: lookup(config, namespace, actor)})
     try:
         yield
     finally:

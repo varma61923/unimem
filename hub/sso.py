@@ -191,7 +191,7 @@ class JWKSCache:
                 self._retry_not_before.clear()
 
 
-def _validate_remote_jwks_host(hostname: str, port: int) -> None:
+def _validate_remote_jwks_host(hostname: str, port: int) -> list[str]:
     import ipaddress
     import socket
 
@@ -202,13 +202,16 @@ def _validate_remote_jwks_host(hostname: str, port: int) -> None:
     except ValueError:
         try:
             answers = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
-        except OSError:
-            return
+        except OSError as exc:
+            raise ValueError(f"OIDC JWKS host lookup failed for {hostname!r}") from exc
         addresses = []
         for answer in answers:
             addr_raw = answer[4][0]
             if isinstance(addr_raw, str):
                 addresses.append(ipaddress.ip_address(addr_raw.split("%", 1)[0]))
+    if not addresses:
+        raise ValueError("OIDC JWKS URI did not resolve to any network address")
+    normalized: list[str] = []
     for raw_addr in addresses:
         addr = (
             raw_addr.ipv4_mapped
@@ -217,6 +220,8 @@ def _validate_remote_jwks_host(hostname: str, port: int) -> None:
         )
         if not (addr.is_global and not addr.is_multicast and not getattr(addr, "is_site_local", False)):
             raise ValueError("OIDC JWKS URI must resolve to public network addresses only")
+        normalized.append(str(addr))
+    return normalized
 
 
 def fetch_jwks(uri: str, *, timeout_seconds: float = 5.0) -> dict:
@@ -228,12 +233,52 @@ def fetch_jwks(uri: str, *, timeout_seconds: float = 5.0) -> dict:
         raise ValueError("OIDC JWKS URI must use https (or http for localhost)")
     if not parts.netloc:
         raise ValueError("OIDC JWKS URI must include a host")
+    addresses: list[str] = []
     if not is_loopback:
-        _validate_remote_jwks_host(hostname, parts.port or 443)
+        addresses = _validate_remote_jwks_host(hostname, parts.port or 443)
 
+    import httpcore
     import httpx
 
-    with httpx.Client(timeout=timeout_seconds, follow_redirects=False, trust_env=False) as client:
+    class _PinnedSyncBackend(httpcore.NetworkBackend):
+        def __init__(self, pinned_addresses: list[str]) -> None:
+            self._addresses = tuple(pinned_addresses)
+            self._backend = httpcore.SyncBackend()
+
+        def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            last_error: Exception | None = None
+            for address in self._addresses:
+                try:
+                    return self._backend.connect_tcp(
+                        address,
+                        port,
+                        timeout=timeout,
+                        local_address=local_address,
+                        socket_options=socket_options,
+                    )
+                except Exception as exc:  # noqa: BLE001 - try next validated address
+                    last_error = exc
+            if last_error is not None:
+                raise last_error
+            raise OSError("DNS returned no addresses for JWKS host")
+
+        def connect_unix_socket(self, path, timeout=None, socket_options=None):
+            raise OSError("Unix sockets are not allowed for remote JWKS fetch")
+
+        def sleep(self, seconds: float) -> None:
+            self._backend.sleep(seconds)
+
+    client_kwargs: dict = {
+        "timeout": timeout_seconds,
+        "follow_redirects": False,
+        "trust_env": False,
+    }
+    if addresses:
+        transport = httpx.HTTPTransport(trust_env=False)
+        transport._pool._network_backend = _PinnedSyncBackend(addresses)  # type: ignore[attr-defined]
+        client_kwargs["transport"] = transport
+
+    with httpx.Client(**client_kwargs) as client:
         with client.stream("GET", uri) as response:
             response.raise_for_status()
             buf = bytearray()

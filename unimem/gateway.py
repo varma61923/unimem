@@ -946,7 +946,8 @@ class Gateway:
         supplied = next((v for k, v in headers.items() if k.lower() == "x-request-id"), "")
         request_id = supplied if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", supplied or "") else telemetry.new_request_id()
         try:
-            container_tag = self._container_tag(headers)
+            raw_tag = self._container_tag(headers)
+            container_tag = self._validated_tag(raw_tag) if raw_tag else ""
         except ApiError:
             container_tag = ""
         path_label = urlsplit(target).path if (method, urlsplit(target).path) in self.routes else "other"
@@ -1862,9 +1863,9 @@ class Gateway:
             want = EVENTS_MAX_EVENTS
         ident = self._events_identity()
         events, cached = self._memoized_flag(
-            f"events:{want}", lambda: self._read_events(want, isolated=False), extra_key=ident
+            "events", lambda: self._read_events(EVENTS_MAX_EVENTS, isolated=False), extra_key=ident
         )
-        return list(events), cached, self._events_truncated()
+        return list(events[-want:]), cached, self._events_truncated()
 
     def _command_catalog(self, _body, _query) -> dict:
         from unimem import ui_commands
@@ -2540,6 +2541,9 @@ class Gateway:
         question = _text(req.get("question"), "question", limit=4000)
         agent = _ident(req["agent"], "agent") if req.get("agent") is not None else ""
         scoped = self._scoped_space(space)
+        now_raw = req.get("now")
+        if now_raw is not None and (not isinstance(now_raw, str) or len(now_raw) > 128):
+            raise _bad("now must be an ISO timestamp string (at most 128 chars)")
         try:
             out = working_memory.assemble(
                 self.root,
@@ -2549,7 +2553,7 @@ class Gateway:
                 budget=budget,
                 recent_turns=recent,
                 agent=agent,
-                now=req.get("now") or None,
+                now=now_raw or None,
                 refresh_summary=refresh,
                 # Tenants never read each other's session- or agent-scoped blocks.
                 block_namespace=scoped if scoped != space else "",
@@ -2997,6 +3001,8 @@ class Gateway:
         from unimem import marketplace
 
         listing = body.get("listing")
+        if not isinstance(listing, dict):
+            raise _bad("listing must be a JSON object")
         if len(json.dumps(listing).encode("utf-8")) > marketplace.MAX_LISTING_BYTES:
             raise _bad("listing exceeds 256 KiB")
         report = marketplace.verify(listing, marketplace.load_trust(self.root))
@@ -3009,14 +3015,15 @@ class Gateway:
         from unimem import marketplace
 
         self._acting()
-        wanted = str(body.get("id", ""))
+        wanted = body.get("id", "")
+        accept = body.get("accept_licence", "")
+        if not isinstance(wanted, str) or not isinstance(accept, str):
+            raise _bad("id and accept_licence must be strings")
         match = [x for x in marketplace.catalog(self.root) if marketplace.listing_id(x) == wanted]
         if not match:
             raise ApiError(404, "not_found", "no listing with that id")
         try:
-            return marketplace.install(
-                self.root, match[0], accept_licence=str(body.get("accept_licence", "")), actor="console"
-            )
+            return marketplace.install(self.root, match[0], accept_licence=accept, actor="console")
         except marketplace.MarketError as exc:
             raise ApiError(422, "market_refused", str(exc)) from None
 
@@ -3064,8 +3071,8 @@ class Gateway:
             raise _bad("offset must be a non-negative integer") from None
         if limit is not None and (not 1 <= limit <= 1000):
             raise _bad("limit must be between 1 and 1000")
-        if offset < 0:
-            raise _bad("offset must be a non-negative integer")
+        if not 0 <= offset <= 10000:
+            raise _bad("offset must be between 0 and 10000")
 
         scope = self._request_scope()
 
@@ -3158,6 +3165,8 @@ class Gateway:
             events = self._read_events(EVENTS_MAX_EVENTS, isolated=False)
             truncated = self._events_truncated()
             for e in events:
+                if not isinstance(e, dict):
+                    continue
                 who = e.get("agent_id") or "(unattributed)"
                 a = agents.setdefault(
                     who,
@@ -3174,9 +3183,10 @@ class Gateway:
                 )
                 if e.get("kind") == "recall":
                     a["recalls"] += 1
-                    a["withheld"] += int(e.get("withheld", 0))
-                    a["protected"] += int(e.get("protected", 0))
-                    a["quarantined"] += int(e.get("quarantined", 0))
+                    for field in ("withheld", "protected", "quarantined"):
+                        raw_count = e.get(field, 0)
+                        if isinstance(raw_count, int) and not isinstance(raw_count, bool) and raw_count > 0:
+                            a[field] += raw_count
                 elif e.get("kind") == "outcome":
                     a["outcomes"] += 1
                     a["succeeded"] += 1 if e.get("succeeded") else 0
