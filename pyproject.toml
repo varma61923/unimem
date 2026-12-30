@@ -28,7 +28,7 @@ ontology = [
 security = [
     "cryptography>=51.0.1,<52",
 ]
-policy-cedar = ["cedarpy>=4.12.2,<4.13"]
+policy-cedar = ["cedarpy>=4.12.3,<4.13"]
 extraction = [
     "gliner>=0.2.30,<1.0",
 ]
